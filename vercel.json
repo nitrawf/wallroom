@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "functions": {
+    "src/app/api/discover/route.ts": {
+      "maxDuration": 25
+    },
+    "src/app/api/proxy/route.ts": {
+      "maxDuration": 25
+    }
+  }
+}

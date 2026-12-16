@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+:root {
+  --bg-void: #0b0c0e;
+  --bg-stage: #000000;
+  --bg-panel: #111317;
+  --bg-raised: #171a20;
+  --bg-recessed: #090a0c;
+  --border-hairline: #232730;
+  --border-strong: #343a47;
+
+  --ink-primary: #eceef2;
+  --ink-secondary: #9aa2b1;
+  --ink-muted: #646c7b;
+
+  --accent: #e5a044;
+  --accent-dim: rgba(229, 160, 68, 0.14);
+  --ok: #3ecf8e;
+  --ok-dim: rgba(62, 207, 142, 0.14);
+  --warn: #f0b44c;
+  --danger: #ef5b4c;
+  --danger-dim: rgba(239, 91, 76, 0.14);
+  --oled-mint: #22f59e;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-void);
+    color: var(--ink-primary);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display), var(--font-inter), sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+
+/* Precision instrument range slider */
+input[type="range"].wr-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].wr-slider:focus {
+  outline: none;
+}
+
+input[type="range"].wr-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+input[type="range"].wr-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -5px;
+  border-radius: 2px;
+  background: var(--ink-primary);
+  border: 1px solid #000000;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+  transition: transform 0.08s ease, background-color 0.12s ease;
+}
+
+input[type="range"].wr-slider:hover::-webkit-slider-thumb {
+  background: var(--accent);
+}
+
+input[type="range"].wr-slider:active::-webkit-slider-thumb {
+  transform: scale(0.94);
+}
+
+input[type="range"].wr-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+input[type="range"].wr-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--ink-primary);
+  border: 1px solid #000000;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+/* Subtle darkroom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-void);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #272b34;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a404e;
+}
+
+/* Precision light-table subtle calibration grid for empty stage */
+.wr-darkroom-grid {
+  background-color: #000000;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
