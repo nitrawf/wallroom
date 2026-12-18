@@ -28,3 +28,15 @@ Judge like a picky desktop-setup enthusiast who actually sets 4K wallpapers on a
 ## Calibration Rules Learned From Human Grading
 <!-- Append concrete rules & few-shot corrections here on v2+ after human grading -->
 - *(v1 baseline — no human calibration overrides recorded yet.)*
+
+<!-- calibration-run:v1-baseline -->
+## Calibration Patch From Run `v1-baseline` (v1 -> next version)
+
+- **Graded:** 18/18 wallpapers
+- **Binary Agreement:** 100% | **Exact Match:** 94% | **Cohen's κ:** 1
+- **Hallucination / Too-Harsh Rate:** 0% | **Miss / Too-Lenient Rate:** 0%
+- **Sanity Verdict:** `sane`
+
+### Stop False Alarms (1 cases where Critic was TOO HARSH)
+- **[anime | konachan] "Animal Ears · Building · Cape"** (query: `anime night sky`) — Critic said `borderline` (cluttered_for_icons), Human ground truth: `keep`. Human note: "its not exactly my style and kinda doesnt match the query but the wallpaper is pretty high quality for someone who prefers anime girls"
+<!-- /calibration-run:v1-baseline -->

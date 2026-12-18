@@ -14,15 +14,24 @@ import {
   AI_SOURCE_HOST_PATTERNS,
   AI_TAG_PATTERNS,
   ALWAYS_BANNED_PATTERNS,
+  ART_DIGITAL_FANTASY_QUERY_RE,
   MAX_IMAGE_BYTES,
   NON_WALLPAPER_CATEGORY_PATTERNS,
+  RAW_CAMERA_DUMP_TITLE_RE,
+  SCREENSHOT_TAG_PATTERNS,
   SKETCHY_BANNED_PATTERNS,
+  WALLHAVEN_NON_TRADITIONAL_ART_TAG_RE,
+  WALLHAVEN_TRADITIONAL_FINE_ART_TAG_RE,
   detectMediaProfileFromQuery,
+  hasScreenshotTag,
+  inferWallhavenProfileFromTags,
   isAllowedProxyUrl,
   isBannedTitle,
   isSpaceQuery,
   stripHtml,
 } from "./filters";
+
+export { inferWallhavenProfileFromTags };
 
 export const WALLROOM_USER_AGENT =
   "Wallroom/1.0 (https://github.com/nitrawf/wallroom; wallpaper-curator)";
@@ -848,14 +857,34 @@ const CAR_QUERY_HINT_RE =
 const ANIME_QUERY_HINT_RE =
   /\b(anime|manga|ghibli|shinkai|kyoani|frieren|evangelion|naruto|genshin|honkai|vocaloid|miku|waifu|onepiece|one\s+piece|dragonball|berserk|chainsaw|makima|gojo|sukuna|cowboy\s+bebop|akira|suzume|totoro|mononoke|nier|vtuber|mecha)\b/i;
 
+const WALLHAVEN_ART_EXCLUSIONS = [
+  "-digital_art",
+  "-fantasy_art",
+  "-concept_art",
+  "-3d",
+  "-cyberpunk",
+] as const;
+
 export function buildWallhavenQueryString(
   qText: string,
   mediaProfile: MediaProfile = "photo",
   isEmptyUserQuery = false,
 ): string {
   const trimmed = qText.trim();
-  if (mediaProfile === "anime" || mediaProfile === "art") {
+  if (mediaProfile === "anime") {
     return trimmed;
+  }
+  if (mediaProfile === "art") {
+    if (ART_DIGITAL_FANTASY_QUERY_RE.test(trimmed)) {
+      return trimmed;
+    }
+    let acc = trimmed;
+    for (const tok of WALLHAVEN_ART_EXCLUSIONS) {
+      const next = acc ? `${acc} ${tok}` : tok;
+      if (next.length > 160) break;
+      acc = next;
+    }
+    return acc;
   }
 
   const negs: string[] = [];
@@ -1065,7 +1094,20 @@ export async function collectWallhavenCandidates(
   const likeId = normalizeLikeWallhavenId(payload.likeWallhavenId);
   const customQ = (payload.query ?? "").trim();
   const hasUserQuery = customQ.length > 0 || Boolean(likeId);
-  const effectiveTone = payload.tone;
+  const effectiveMinResolution: ResolutionTier = payload.minResolution === "2k" ? "2k" : "4k";
+  const isAutoProfile = !payload.mediaProfile || payload.mediaProfile === "auto";
+  const isExplicitPhotoProfile = payload.mediaProfile === "photo";
+  const isCuratedHome = !hasUserQuery && isAutoProfile;
+  const isTraditionalArtSearch =
+    resolvedProfile === "art" && !ART_DIGITAL_FANTASY_QUERY_RE.test(customQ);
+  const userAskedForScreenshot = SCREENSHOT_TAG_PATTERNS.test(customQ);
+  const queryWantsOled = /\b(?:oled|amoled|true\s+black|pure\s+black)\b/i.test(customQ);
+  const effectiveTone: ToneFilter | undefined =
+    payload.tone && payload.tone !== "any"
+      ? payload.tone
+      : queryWantsOled
+        ? "oled"
+        : payload.tone;
   const explicitColorHex = normalizeHex6(payload.colorHex);
   const hasPalette = Boolean(payload.palette && payload.palette.length > 0);
 
@@ -1073,7 +1115,50 @@ export async function collectWallhavenCandidates(
   if (likeId) {
     queries = [[`like:${likeId}`, ""]];
   } else if (customQ) {
-    queries = buildRelaxedQueries(customQ).map((q) => [q, ""] as [string, string]);
+    const basePairs: Array<[string, string]> = [];
+    const pushPair = (qStr: string, color: string) => {
+      const clean = qStr.trim().replace(/\s+/g, " ");
+      if (
+        clean &&
+        !basePairs.some(
+          ([existingQ, existingC]) =>
+            existingQ.toLowerCase() === clean.toLowerCase() && existingC === color,
+        )
+      ) {
+        basePairs.push([clean, color]);
+      }
+    };
+
+    if (queryWantsOled) {
+      // Wallhaven rarely uses literal "oled"/"amoled" tags; translate display intent
+      // into canonical Wallhaven tags + colors=000000 first so searches never return 0 hits.
+      const stripped = customQ
+        .replace(/\b(?:oled|amoled|true\s+black|pure\s+black)\b/gi, " ")
+        .replace(/\bminimal(?:ist)?\b/gi, "minimalism")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!stripped || /^minimalism$/i.test(stripped)) {
+        pushPair("minimalism dark", "000000");
+        pushPair("minimalism black", "000000");
+        pushPair("minimalism abstract", "000000");
+      } else {
+        pushPair(`${stripped} dark`, "000000");
+        pushPair(stripped, "000000");
+      }
+    }
+
+    for (const q of buildRelaxedQueries(customQ)) {
+      pushPair(q, effectiveTone === "oled" ? "000000" : "");
+      // Wallhaven's canonical tag is "minimalism" (10x more 4K results than bare "minimal")
+      if (/\bminimal\b/i.test(q) && !/\bminimalism\b/i.test(q)) {
+        pushPair(
+          q.replace(/\bminimal\b/gi, "minimalism"),
+          effectiveTone === "oled" ? "000000" : "",
+        );
+      }
+    }
+
+    queries = basePairs.slice(0, 4);
   } else if (payload.wallhavenQueries && payload.wallhavenQueries.length > 0) {
     queries = payload.wallhavenQueries.slice(0, 3);
   } else if (resolvedProfile === "anime") {
@@ -1101,17 +1186,17 @@ export async function collectWallhavenCandidates(
     queries =
       effectiveTone === "oled"
         ? [
-            ["minimalist oled black 3d", "000000"],
+            ["minimalism dark", "000000"],
             ["abstract geometric dark", "000000"],
           ]
         : [
             ["abstract 3d geometric", ""],
-            ["minimalist gradient render", ""],
+            ["minimalism gradient render", ""],
           ];
   } else if (effectiveTone === "oled") {
     queries = [
-      ["minimalist oled black", "000000"],
-      ["abstract dark minimal", "000000"],
+      ["minimalism dark", "000000"],
+      ["abstract dark", "000000"],
     ];
   } else if (effectiveTone === "light" || (!effectiveTone && payload.polarity === "light")) {
     queries = [
@@ -1253,6 +1338,25 @@ export async function collectWallhavenCandidates(
         pre = relevanceScore;
       }
 
+      // When OLED tone is active, boost candidates with primary #000000 swatches
+      // and demote bright non-black images so true OLED wallpapers lead the grid.
+      if (effectiveTone === "oled" && colorsHex.length > 0) {
+        const primaryBlack = colorsHex
+          .slice(0, 2)
+          .some((c) => c.trim().toLowerCase() === "#000000");
+        const anyBlack = colorsHex.some((c) => c.trim().toLowerCase() === "#000000");
+        if (primaryBlack) {
+          pre = Math.min(96.0, pre + 5.0);
+        } else if (!anyBlack && meanL !== null && meanL > 0.24) {
+          pre = Math.max(20.0, pre - 14.0);
+        }
+      }
+
+      // Keep generic Wallhaven uploads slightly below juried museum masters on traditional Fine Art searches
+      if (isTraditionalArtSearch) {
+        pre = Math.min(81.0, pre);
+      }
+
       const resolution = String(item.resolution || `${effW}x${effH}`);
       const rawThumb = item.thumbs?.large || item.thumbs?.original || "";
       const thumbUrl = rawThumb && isAllowedProxyUrl(rawThumb).ok ? rawThumb : imgUrl;
@@ -1366,7 +1470,9 @@ export async function collectWallhavenCandidates(
 
     const formattedQ = likeId
       ? rawQ
-      : buildWallhavenQueryString(rawQ, resolvedProfile, !hasUserQuery);
+      : resolvedProfile === "art" && !isTraditionalArtSearch
+        ? rawQ
+        : buildWallhavenQueryString(rawQ, resolvedProfile, !hasUserQuery);
 
     for (let passIdx = 0; passIdx < passes.length; passIdx++) {
       const pass = passes[passIdx];
@@ -1394,7 +1500,6 @@ export async function collectWallhavenCandidates(
   // Auto-mode fallback: when user searched a specific query and General-only ("100")
   // returned < 4 hits, retry with General+Anime ("110") and NO `-anime` token so niche
   // show/character/game queries still find matching artwork.
-  const isAutoProfile = !payload.mediaProfile || payload.mediaProfile === "auto";
   if (
     !likeId &&
     isAutoProfile &&
@@ -1464,17 +1569,72 @@ export async function collectWallhavenCandidates(
         return null;
       }
 
-      const era = parseCreatedEra(meta.createdAt);
       const tagsVerified = meta.tags.length > 0;
+
+      // Reject 4K TV/anime screenshot upscales; strongly demote on 2K fallback
+      let screenshotPenalty = 0.0;
+      if (tagsVerified && !userAskedForScreenshot && hasScreenshotTag(meta.tags)) {
+        if (effectiveMinResolution === "4k") {
+          if (stats) stats.lowResOrDensity++;
+          return null;
+        }
+        screenshotPenalty = -18.0;
+      }
+
+      // Exclude digital/fantasy/concept/3D/cyberpunk uploads from traditional Fine Art searches
+      // unless they also carry explicit traditional fine-art tags
+      const hasTraditionalFineArtTag =
+        tagsVerified && meta.tags.some((t) => WALLHAVEN_TRADITIONAL_FINE_ART_TAG_RE.test(t));
+      const hasNonTraditionalArtTag =
+        tagsVerified && meta.tags.some((t) => WALLHAVEN_NON_TRADITIONAL_ART_TAG_RE.test(t));
+      if (isTraditionalArtSearch && hasNonTraditionalArtTag && !hasTraditionalFineArtTag) {
+        if (stats) stats.nonWallpaper++;
+        return null;
+      }
+
+      // Deterministically classify true media profile from verified Wallhaven tags
+      const fallbackProfile = cand.provenance?.detectedProfile ?? resolvedProfile;
+      const inferredProfile = tagsVerified
+        ? inferWallhavenProfileFromTags(
+            meta.tags,
+            cand.provenance?.providerCategory,
+            fallbackProfile,
+          )
+        : fallbackProfile;
+
+      // In explicit Photos mode, exclude candidates whose verified tags reveal digital/vector/3D or anime art
+      if (
+        isExplicitPhotoProfile &&
+        tagsVerified &&
+        (inferredProfile === "digital" || inferredProfile === "anime")
+      ) {
+        if (stats) stats.nonWallpaper++;
+        return null;
+      }
+
+      const era = parseCreatedEra(meta.createdAt);
       const cleanTitle = tagsVerified
         ? buildWallhavenTagTitle(meta.tags, cand.title)
         : cand.title;
       const eraBoost = era.isPreAiEra ? 2.0 : tagsVerified ? 0.5 : 0.0;
 
+      let adjustedPre = cand.preScore + eraBoost + screenshotPenalty;
+      if (isTraditionalArtSearch) {
+        adjustedPre = hasTraditionalFineArtTag
+          ? Math.min(85.0, adjustedPre + 2.0)
+          : Math.min(81.0, adjustedPre);
+      } else if (isCuratedHome && tagsVerified && inferredProfile === "digital") {
+        // Keep digital/vector art cleanly labeled on Curated Home, behind flagship DSLR/Featured photography
+        adjustedPre = Math.min(82.0, adjustedPre - 10.0);
+      } else {
+        adjustedPre = Math.min(96.0, adjustedPre);
+      }
+      adjustedPre = Math.max(0.0, adjustedPre);
+
       return {
         ...cand,
         title: cleanTitle,
-        preScore: Math.round(Math.min(96.0, cand.preScore + eraBoost) * 10) / 10,
+        preScore: Math.round(adjustedPre * 10) / 10,
         attribution: cand.attribution || meta.uploader || undefined,
         provenance: {
           ...cand.provenance,
@@ -1485,6 +1645,7 @@ export async function collectWallhavenCandidates(
           fileSizeBytes: cand.fileSize,
           uploader: meta.uploader || undefined,
           sourceDomain: extractDomainFromUrl(meta.source),
+          detectedProfile: inferredProfile,
         },
       };
     });
@@ -1601,7 +1762,7 @@ function extractWikimediaDate(
 const WIKIMEDIA_AI_CATEGORY_RE = /(AI-generated|Midjourney|Stable\s+Diffusion)/i;
 const WIKIMEDIA_JURIED_RE = /\b(Featured pictures|Quality images)\b/i;
 const WIKIMEDIA_FINE_ART_CATEGORY_RE =
-  /\b(paintings?|ukiyo-e|woodblock|watercolors?|artwork|fine\s+art|frescoes?|drawings?|engraving|museum)\b/i;
+  /\b(paintings?|ukiyo-e|woodblock|watercolors?|artwork|fine\s+art|frescoes?|drawings?|engraving|museum|pd-art|oil\s+on\s+canvas|impressionis(?:m|t))\b/i;
 const WIKIMEDIA_SPACE_CATEGORY_RE = /\b(astronomy|nebula|nebulae|galaxy|galaxies|astrophotography|space)\b/i;
 
 function parseWikimediaPages(
@@ -1733,11 +1894,32 @@ function parseWikimediaPages(
     const era = parseCreatedEra(rawDate);
     const isHumanJuried =
       WIKIMEDIA_JURIED_RE.test(categoriesStr) || Boolean(opts.fromFeaturedCategory);
+    const hasFineArtCategory = WIKIMEDIA_FINE_ART_CATEGORY_RE.test(categoriesStr);
+    const isArchivalPainting =
+      hasFineArtCategory &&
+      (isHumanJuried ||
+        /\b(?:PD-Art|museums?|galleries|oil\s+on\s+canvas)\b/i.test(categoriesStr) ||
+        Boolean(era.isPreAiEra));
+    const hasCameraDumpToken =
+      RAW_CAMERA_DUMP_TITLE_RE.test(rawFileTitle) || RAW_CAMERA_DUMP_TITLE_RE.test(cleanTitle);
 
-    // Differentiated preScore based on juried status, real Camera EXIF, era, resolution, density
+    // Differentiated preScore favoring human-juried (Featured/Quality) & archival fine-art masters
+    // over un-juried casual self-published camera-dump snapshots
     let pre = 66.0;
-    if (isHumanJuried) pre += 10.0;
-    if (camera) pre += 8.0;
+    if (isHumanJuried) {
+      pre += 14.0;
+    } else if (!isArchivalPainting) {
+      pre -= 3.0;
+    }
+    if (!isHumanJuried && hasCameraDumpToken) {
+      pre -= 6.0;
+    }
+    if (camera) {
+      pre += 7.0;
+    } else if (isArchivalPainting) {
+      // Museum painting reproductions rarely carry DSLR camera EXIF; reward archival provenance
+      pre += 6.0;
+    }
     if (era.isPreAiEra) pre += 2.5;
     if (w >= 5120) pre += 4.5;
     else if (w >= 3840) pre += 3.0;
@@ -1757,7 +1939,7 @@ function parseWikimediaPages(
       width: w,
       height: h,
       fileSize: size,
-      preScore: Math.round(Math.min(95.0, pre) * 10) / 10,
+      preScore: Math.round(Math.max(40.0, Math.min(95.0, pre)) * 10) / 10,
       license: licenseStr || "Wikimedia Commons",
       attribution: artistStr || undefined,
       sourceUrl,
@@ -1931,7 +2113,14 @@ export async function collectWikimediaCandidates(
       }
     }
 
-    out.sort((a, b) => b.preScore - a.preScore);
+    out.sort((a, b) => {
+      const aj = a.provenance?.isHumanJuried ? 1 : 0;
+      const bj = b.provenance?.isHumanJuried ? 1 : 0;
+      if (aj !== bj && Math.abs(b.preScore - a.preScore) < 6) {
+        return bj - aj;
+      }
+      return b.preScore - a.preScore;
+    });
     return out.slice(0, maxItems);
   }
 
@@ -2588,7 +2777,7 @@ export async function collectClevelandCandidates(
     const sourceUrl = String(art.url ?? "").trim() || `https://www.clevelandart.org/art/${encodeURIComponent(id)}`;
 
     const resBonus = w >= 3200 ? 4.0 : w >= 2600 ? 2.5 : 1.0;
-    const pre = Math.max(76.0, Math.min(93.0, 86.0 + resBonus - idx * 0.7));
+    const pre = Math.max(78.0, Math.min(94.0, 88.0 + resBonus - idx * 0.7));
 
     out.push({
       uid: `cma-${id}`,
@@ -3202,8 +3391,25 @@ export async function discoverWallpapers(
     }
   }
 
-  // Order non-empty buckets so providers with stronger top hits lead score-gated mixing
-  buckets.sort((a, b) => (b[0]?.preScore ?? 0) - (a[0]?.preScore ?? 0));
+  const isTraditionalArtSearch =
+    resolvedMediaProfile === "art" && !ART_DIGITAL_FANTASY_QUERY_RE.test(userQuery);
+  const artBucketPriority = (provider?: ProviderId): number => {
+    if (provider === "cleveland") return 0;
+    if (provider === "wikimedia") return 1;
+    if (provider === "wallhaven") return 2;
+    return 3;
+  };
+
+  // Order non-empty buckets: preserve museum master priority (cleveland + wikimedia) on traditional
+  // fine-art searches, and otherwise sort by strongest top hit for score-gated mixing.
+  buckets.sort((a, b) => {
+    if (isTraditionalArtSearch) {
+      const pa = artBucketPriority(a[0]?.provider);
+      const pb = artBucketPriority(b[0]?.provider);
+      if (pa !== pb) return pa - pb;
+    }
+    return (b[0]?.preScore ?? 0) - (a[0]?.preScore ?? 0);
+  });
 
   // Never freeze transient provider errors (e.g. HTTP 429) in the 5-minute discovery cache
   if (buckets.length > 0 && !hasTransientError) {

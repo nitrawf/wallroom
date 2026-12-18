@@ -181,6 +181,146 @@ function gridColsClass(aspect: AspectRatioId): string {
   return "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4";
 }
 
+const CAMERA_BRAND_MAP: Record<string, string> = {
+  olympus: "Olympus",
+  nikon: "Nikon",
+  sony: "Sony",
+  canon: "Canon",
+  fujifilm: "Fujifilm",
+  panasonic: "Panasonic",
+  pentax: "Pentax",
+  leica: "Leica",
+  hasselblad: "Hasselblad",
+  ricoh: "Ricoh",
+  sigma: "Sigma",
+  kodak: "Kodak",
+  minolta: "Minolta",
+  samsung: "Samsung",
+  apple: "Apple",
+  google: "Google",
+  phase: "Phase",
+};
+
+const SONY_ILCE_MAP: Record<string, string> = {
+  "1": "A1",
+  "9": "A9",
+  "9M2": "A9 II",
+  "9M3": "A9 III",
+  "7": "A7",
+  "7M2": "A7 II",
+  "7M3": "A7 III",
+  "7M4": "A7 IV",
+  "7C": "A7C",
+  "7CM2": "A7C II",
+  "7CR": "A7CR",
+  "7R": "A7R",
+  "7RM2": "A7R II",
+  "7RM3": "A7R III",
+  "7RM3A": "A7R III",
+  "7RM4": "A7R IV",
+  "7RM4A": "A7R IV",
+  "7RM5": "A7R V",
+  "7S": "A7S",
+  "7SM2": "A7S II",
+  "7SM3": "A7S III",
+};
+
+function formatCameraLabel(raw: string): string {
+  const trimmed = raw.replace(/\s+/g, " ").trim();
+  if (!trimmed) return "";
+
+  let s = trimmed
+    .replace(
+      /\b(?:IMAGING\s+CORP(?:ORATION)?|OPTICAL\s+CO\.?,?\s*LTD|CAMERA\s+AG|IMAGING\s+COMPANY,?\s*LTD|DIGITAL\s+SOLUTIONS|CORPORATION|CORP|CO\.?,?\s*LTD|INC|LTD)\b\.?/gi,
+      " "
+    )
+    .replace(/[.,]+(?=\s|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!s) return trimmed;
+
+  const tokens = s.split(" ").filter(Boolean);
+  // Deduplicate repeated leading manufacturer tokens (e.g. "NIKON NIKON D800")
+  if (tokens.length >= 2 && tokens[0].toLowerCase() === tokens[1].toLowerCase()) {
+    tokens.splice(1, 1);
+  }
+  if (
+    tokens.length >= 2 &&
+    tokens[0].toLowerCase() === "ricoh" &&
+    tokens[1].toLowerCase() === "pentax"
+  ) {
+    tokens.shift();
+  }
+  if (
+    tokens.length >= 2 &&
+    tokens[0].toLowerCase() === "om" &&
+    tokens[1].toLowerCase().startsWith("om-")
+  ) {
+    tokens.shift();
+  }
+
+  if (tokens.length > 0) {
+    const mapped = CAMERA_BRAND_MAP[tokens[0].toLowerCase()];
+    if (mapped) {
+      tokens[0] = mapped;
+    }
+  }
+
+  s = tokens.join(" ");
+
+  // Compact, human-readable model normalization
+  s = s.replace(/^Sony\s+DSC-/i, "Sony ");
+  s = s.replace(/^Sony\s+ILCE-([A-Z0-9]+)\b/i, (_, code: string) => {
+    const upper = code.toUpperCase();
+    if (SONY_ILCE_MAP[upper]) return `Sony ${SONY_ILCE_MAP[upper]}`;
+    if (/^\d{4}$/.test(upper)) return `Sony A${upper}`;
+    return `Sony ILCE-${upper}`;
+  });
+  s = s.replace(/^Canon\s+EOS\s+/i, "Canon ");
+  s = s.replace(/\bMark\s+([IVX\d]+)\b/gi, "Mk $1");
+  s = s.replace(/([A-Za-z0-9])Mark\s*([IVX\d]+)\b/g, "$1 Mk $2");
+  s = s.replace(/^Panasonic\s+(?:DMC|DC)-/i, "Panasonic ");
+
+  return s.replace(/\s+/g, " ").trim() || trimmed;
+}
+
+function formatResolutionBadge(
+  width?: number,
+  height?: number,
+  fallbackHint?: string
+): { tier: string | null; dims: string } | null {
+  let w = width;
+  let h = height;
+  if ((!w || !h) && fallbackHint) {
+    const m = /(\d{3,5})\s*[x×]\s*(\d{3,5})/i.exec(fallbackHint);
+    if (m) {
+      w = Number(m[1]);
+      h = Number(m[2]);
+    }
+  }
+  if (!w || !h) {
+    return fallbackHint ? { tier: null, dims: fallbackHint } : null;
+  }
+
+  const longEdge = Math.max(w, h);
+  const shortEdge = Math.min(w, h);
+  let tier: string | null = null;
+  if (longEdge >= 7600) {
+    tier = "8K";
+  } else if (longEdge >= 6000) {
+    tier = "6K";
+  } else if (longEdge >= 5000) {
+    tier = "5K";
+  } else if (longEdge >= 3800 && shortEdge >= 2000) {
+    tier = "4K";
+  } else if (longEdge >= 2560 && longEdge < 3200 && shortEdge >= 1400) {
+    tier = "2K";
+  }
+
+  return { tier, dims: `${w}×${h}` };
+}
+
 function detectUserScreenProfile(): { aspect: AspectRatioId; res: ResolutionTier } {
   if (typeof window === "undefined") return { aspect: "16:9", res: "4k" };
   const dpr = window.devicePixelRatio || 1;
@@ -1331,17 +1471,17 @@ export function CuratorView({
   const compactHeader = Boolean(activeQuery || likeWallhavenId);
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto bg-[var(--bg-void)]">
+    <div className="flex min-w-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto bg-[var(--bg-void)]">
       {/* Search & Filter Header (collapses cleanly when searching so artwork owns the viewport!) */}
       <section
-        className={`border-b border-[var(--border-hairline)] bg-[var(--bg-panel)] px-4 ${
-          compactHeader ? "py-3" : "pt-5 pb-3.5"
+        className={`w-full min-w-0 border-b border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 sm:px-4 ${
+          compactHeader ? "py-2 sm:py-3" : "pt-2.5 pb-2 sm:pt-5 sm:pb-3.5"
         }`}
       >
-        <div className="mx-auto max-w-[1440px] space-y-3">
-          <div className="mx-auto max-w-3xl space-y-2.5 text-center">
+        <div className="mx-auto w-full min-w-0 max-w-[1440px] space-y-2 sm:space-y-3">
+          <div className="mx-auto w-full min-w-0 max-w-3xl space-y-1.5 text-center sm:space-y-2.5">
             {!compactHeader && (
-              <h1 className="font-display text-lg font-semibold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+              <h1 className="font-display text-[15px] leading-snug font-semibold tracking-tight text-[var(--ink-primary)] sm:text-xl sm:leading-normal">
                 Find real 4K wallpapers. Zero AI slop, zero blurry upscales.
               </h1>
             )}
@@ -1351,17 +1491,17 @@ export function CuratorView({
                 e.preventDefault();
                 triggerFreshSearch({ query: queryInput, likeId: null });
               }}
-              className="flex items-center gap-2"
+              className="flex w-full min-w-0 items-center gap-1.5 sm:gap-2"
             >
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)] sm:left-3.5" />
                 <input
                   ref={searchInputRef}
                   type="text"
                   value={queryInput}
                   onChange={(e) => setQueryInput(e.target.value)}
                   placeholder="Search anything (press / ) — misty mountains, anime night sky, Monet, OLED abstract…"
-                  className="w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-recessed)] py-2 pr-9 pl-10 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none"
+                  className="min-w-0 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-recessed)] py-1.5 pr-8 pl-9 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none sm:py-2 sm:pr-9 sm:pl-10"
                 />
                 {(queryInput || likeWallhavenId) && (
                   <button
@@ -1372,7 +1512,7 @@ export function CuratorView({
                       setColorHex("");
                       triggerFreshSearch({ query: "", color: "", likeId: null });
                     }}
-                    className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] sm:right-2.5"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1382,7 +1522,7 @@ export function CuratorView({
               <button
                 type="submit"
                 disabled={loading}
-                className="flex h-[38px] shrink-0 items-center gap-2 rounded-[8px] bg-[var(--accent)] px-4 text-sm font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="flex h-[36px] shrink-0 items-center gap-1.5 rounded-[8px] bg-[var(--accent)] px-3 text-xs font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-50 sm:h-[38px] sm:gap-2 sm:px-4 sm:text-sm"
               >
                 {loading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1393,9 +1533,9 @@ export function CuratorView({
               </button>
             </form>
 
-            {/* Quick Human Topic Pills (compact single wrap) */}
+            {/* Quick Human Topic Pills (compact wrap) */}
             {!compactHeader && (
-              <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <div className="flex w-full min-w-0 flex-wrap items-center justify-center gap-1 sm:gap-1.5">
                 {QUICK_PROMPTS.map((chip) => {
                   const isSelected =
                     activeQuery.trim().toLowerCase() === chip.query.toLowerCase();
@@ -1416,7 +1556,7 @@ export function CuratorView({
                           likeId: null,
                         });
                       }}
-                      className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                      className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors sm:px-2.5 sm:text-xs ${
                         isSelected
                           ? "border-[var(--accent)]/70 bg-[var(--accent-dim)] font-medium text-[var(--accent)]"
                           : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
@@ -1431,12 +1571,12 @@ export function CuratorView({
           </div>
 
           {/* Clean Single-Row Human Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2 sm:gap-2 sm:pt-2.5">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               <SlidersHorizontal className="hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:inline" />
 
               {/* 4 Tailored Media Profiles */}
-              <div className="flex items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
+              <div className="flex max-w-full flex-wrap items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
                 {MEDIA_PROFILE_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
@@ -1446,7 +1586,7 @@ export function CuratorView({
                       setMediaProfile(opt.id);
                       triggerFreshSearch({ profile: opt.id });
                     }}
-                    className={`rounded-[3px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    className={`rounded-[3px] px-1.5 py-0.5 text-[11px] font-medium transition-colors sm:px-2 ${
                       mediaProfile === opt.id
                         ? "bg-[var(--bg-raised)] text-[var(--accent)]"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -1466,7 +1606,7 @@ export function CuratorView({
                   setAspectRatio(next);
                   triggerFreshSearch({ aspect: next });
                 }}
-                className="rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-xs text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
+                className="min-w-0 max-w-full rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-1.5 py-1 text-[11px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none sm:px-2 sm:text-xs"
               >
                 {ASPECT_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -1484,7 +1624,7 @@ export function CuratorView({
                   triggerFreshSearch({ aspect: detected.aspect, minRes: detected.res });
                   onNotify(`Matched your screen: ${detected.aspect} · ${detected.res.toUpperCase()}`);
                 }}
-                className="flex items-center gap-1 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                className="flex shrink-0 items-center gap-1 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
                 title="Auto-detect your display aspect ratio & resolution"
               >
                 <Monitor className="h-3 w-3" />
@@ -1492,7 +1632,7 @@ export function CuratorView({
               </button>
 
               {/* Resolution Tier */}
-              <div className="flex items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
+              <div className="flex shrink-0 items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
                 {(["4k", "2k"] as const).map((tier) => (
                   <button
                     key={tier}
@@ -1502,7 +1642,7 @@ export function CuratorView({
                       setMinResolution(tier);
                       triggerFreshSearch({ minRes: tier });
                     }}
-                    className={`rounded-[3px] px-2 py-0.5 font-mono-tabular text-[11px] font-medium uppercase transition-colors ${
+                    className={`rounded-[3px] px-1.5 py-0.5 font-mono-tabular text-[11px] font-medium uppercase transition-colors sm:px-2 ${
                       minResolution === tier
                         ? "bg-[var(--bg-raised)] text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -1514,7 +1654,7 @@ export function CuratorView({
               </div>
 
               {/* Tone Filter */}
-              <div className="flex items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
+              <div className="flex max-w-full flex-wrap items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
                 {TONE_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
@@ -1524,7 +1664,7 @@ export function CuratorView({
                       setTone(opt.id);
                       triggerFreshSearch({ tone: opt.id });
                     }}
-                    className={`rounded-[3px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    className={`rounded-[3px] px-1.5 py-0.5 text-[11px] font-medium transition-colors sm:px-2 ${
                       tone === opt.id
                         ? "bg-[var(--bg-raised)] text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -1581,7 +1721,7 @@ export function CuratorView({
                   setSourceFilter(next);
                   triggerFreshSearch({ source: next });
                 }}
-                className="rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-xs text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
+                className="min-w-0 max-w-[140px] truncate rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-1.5 py-1 text-[11px] text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none sm:max-w-none sm:px-2 sm:text-xs"
               >
                 <option value="all">All Sources</option>
                 <option value="wallhaven">Wallhaven</option>
@@ -1595,7 +1735,7 @@ export function CuratorView({
             </div>
 
             {/* Right Controls: Optional SFW Toggle + Auto-Verify Toggle */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex max-w-full flex-wrap items-center gap-1.5 lg:ml-auto">
               <button
                 type="button"
                 aria-pressed={allowSketchy}
@@ -1604,7 +1744,7 @@ export function CuratorView({
                   setAllowSketchy(next);
                   triggerFreshSearch({ sketchy: next });
                 }}
-                className={`flex items-center gap-1 rounded-[5px] border px-2 py-1 text-[11px] font-medium transition-colors ${
+                className={`flex shrink-0 items-center gap-1 rounded-[5px] border px-2 py-1 text-[11px] font-medium transition-colors ${
                   allowSketchy
                     ? "border-[var(--warn)]/60 bg-[var(--warn)]/12 text-[var(--warn)]"
                     : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
@@ -1615,7 +1755,7 @@ export function CuratorView({
                     : "Strict SFW mode ON (click to allow mild sketchy results)"
                 }
               >
-                <Flame className="h-3 w-3" />
+                <Flame className="h-3 w-3 shrink-0" />
                 <span>{allowSketchy ? "SFW: Relaxed" : "SFW"}</span>
               </button>
 
@@ -1627,14 +1767,14 @@ export function CuratorView({
                   setStrictVerify(next);
                   triggerFreshSearch({ strict: next });
                 }}
-                className={`flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`flex shrink-0 items-center gap-1 rounded-[5px] border px-2 py-1 text-[11px] font-medium transition-colors sm:gap-1.5 sm:px-2.5 sm:text-xs ${
                   strictVerify
                     ? "border-[var(--ok)]/50 bg-[var(--ok-dim)] text-[var(--ok)]"
                     : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
                 }`}
                 title="Automatically audit visible wallpapers for 1:1 sharpness, JPEG blockiness, banding & stealth AI metadata"
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
                 <span>{strictVerify ? "Auto-Verify: ON" : "Fast Browse"}</span>
               </button>
             </div>
@@ -1643,28 +1783,34 @@ export function CuratorView({
       </section>
 
       {/* Main Gallery Area */}
-      <div className="mx-auto w-full max-w-[1440px] flex-1 space-y-3.5 px-4 py-4">
+      <div className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 space-y-2.5 px-3 py-2.5 sm:space-y-3.5 sm:px-4 sm:py-4">
         {/* Live Verification & Transparency Strip */}
         {!loading && (cards.length > 0 || totalFilteredCount > 0) && (
           <div
             aria-live="polite"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3.5 py-2 text-xs"
+            className="flex w-full min-w-0 flex-wrap items-center justify-between gap-1.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs sm:gap-2 sm:px-3.5 sm:py-2"
           >
-            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[var(--ink-secondary)] sm:gap-2">
               {verifyingCount > 0 ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                  <span>
-                    Checking visible wallpapers at 1:1…{" "}
-                    <strong className="font-mono-tabular text-[var(--ink-primary)]">
-                      {verifiedCount} verified
-                    </strong>
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                  <span className="min-w-0 break-words">
+                    {verifiedCount === 0 ? (
+                      "Auditing top wallpapers at 1:1…"
+                    ) : (
+                      <>
+                        Auditing wallpapers at 1:1…{" "}
+                        <strong className="font-mono-tabular text-[var(--ink-primary)]">
+                          {verifiedCount} verified
+                        </strong>
+                      </>
+                    )}
                   </span>
                 </>
               ) : (
                 <>
-                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--ok)]" />
-                  <span>
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+                  <span className="min-w-0 break-words">
                     Showing{" "}
                     <strong className="font-mono-tabular text-[var(--ink-primary)]">
                       {visibleCards.length}
@@ -1711,7 +1857,7 @@ export function CuratorView({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex max-w-full flex-wrap items-center gap-1.5">
               {hasUnsortedScores && verifiedCount >= 3 && (
                 <button
                   type="button"
@@ -1747,7 +1893,7 @@ export function CuratorView({
         {/* Expandable Rejected Slop Audit Drawer */}
         {showFilteredDrawer && rejectedCards.length > 0 && (
           <div className="space-y-3 rounded-[6px] border border-[var(--danger)]/30 bg-[var(--bg-panel)] p-3.5">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
               <span className="font-medium text-[var(--ink-primary)]">
                 Automatically Filtered Out ({rejectedCards.length})
               </span>
@@ -1759,7 +1905,7 @@ export function CuratorView({
               {rejectedCards.map((rc) => (
                 <div
                   key={rc.candidate.uid}
-                  className="flex items-center gap-3 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-2"
+                  className="flex min-w-0 items-center gap-3 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-2"
                 >
                   <div className="h-14 w-24 shrink-0 overflow-hidden rounded-[3px] bg-black opacity-60">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1794,26 +1940,26 @@ export function CuratorView({
 
         {/* Errors & Provider Warnings */}
         {error && (
-          <div className="flex items-center gap-2 rounded-[6px] border border-[var(--danger)]/40 bg-[var(--danger-dim)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
+          <div className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--danger)]/40 bg-[var(--danger-dim)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            <span className="min-w-0 break-words">{error}</span>
           </div>
         )}
 
         {warnings.length > 0 && (
-          <div className="flex items-center gap-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-muted)]">
+          <div className="flex min-w-0 items-center gap-2 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-muted)]">
             <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]" />
-            <span>{warnings.join(" · ")}</span>
+            <span className="min-w-0 break-words">{warnings.join(" · ")}</span>
           </div>
         )}
 
         {/* Loading Skeleton */}
         {loading ? (
-          <div className={`grid gap-3.5 ${gridColsClass(aspectRatio)}`}>
+          <div className={`grid w-full min-w-0 gap-3 sm:gap-3.5 ${gridColsClass(aspectRatio)}`}>
             {Array.from({ length: 9 }).map((_, idx) => (
               <div
                 key={idx}
-                className="overflow-hidden rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-panel)]"
+                className="min-w-0 overflow-hidden rounded-[8px] border border-[var(--border-hairline)] bg-[var(--bg-panel)]"
               >
                 <div
                   className={`${aspectCardClass(aspectRatio)} animate-pulse bg-[var(--bg-raised)]`}
@@ -1873,12 +2019,13 @@ export function CuratorView({
         ) : (
           <>
             {/* Clean Full-Bleed Wallpaper Gallery (Frozen order — zero teleportation!) */}
-            <div className={`grid gap-3.5 ${gridColsClass(aspectRatio)}`}>
+            <div className={`grid w-full min-w-0 gap-3 sm:gap-3.5 ${gridColsClass(aspectRatio)}`}>
               {visibleCards.map((item) => {
                 const { candidate, status, report, learningAdj } = item;
                 const isPinned = pinnedUids.has(candidate.uid);
                 const isDownloading = downloadingUid === candidate.uid;
                 const camera = report?.forensics?.camera || candidate.provenance?.camera;
+                const cameraLabel = camera ? formatCameraLabel(camera) : "";
                 const isPreAi = Boolean(
                   report?.forensics?.isPreAiExif || candidate.provenance?.isPreAiEra
                 );
@@ -1886,10 +2033,12 @@ export function CuratorView({
                   learningAdj?.calibratedTechScore ??
                   report?.humanQualityScore ??
                   report?.totalScore;
-                const resLabel =
-                  report?.width && report?.height
-                    ? `${report.width}×${report.height}`
-                    : candidate.resolutionHint;
+                const resBadge = formatResolutionBadge(
+                  report?.width ?? candidate.width,
+                  report?.height ?? candidate.height,
+                  candidate.resolutionHint
+                );
+                const resLabel = resBadge?.dims || candidate.resolutionHint;
 
                 return (
                   <article
@@ -1906,7 +2055,7 @@ export function CuratorView({
                         openCardLightbox(item);
                       }
                     }}
-                    className="group relative cursor-pointer overflow-hidden rounded-[8px] border border-[var(--border-hairline)] bg-black transition-all hover:border-[var(--border-strong)] hover:shadow-[0_14px_40px_rgba(0,0,0,0.65)] focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)] focus:outline-none"
+                    className="group relative min-w-0 w-full cursor-pointer overflow-hidden rounded-[8px] border border-[var(--border-hairline)] bg-black transition-all hover:border-[var(--border-strong)] hover:shadow-[0_14px_40px_rgba(0,0,0,0.65)] focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)] focus:outline-none"
                   >
                     <div
                       className={`relative w-full overflow-hidden bg-black ${aspectCardClass(aspectRatio)}`}
@@ -1920,15 +2069,15 @@ export function CuratorView({
                       />
 
                       {/* Subtle Top-Left Status Badge */}
-                      <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                      <div className="absolute top-2.5 left-2.5 flex max-w-[calc(100%-3.5rem)] flex-wrap items-center gap-1.5">
                         {status === "verifying" ? (
                           <span className="flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-white/85 backdrop-blur-sm">
-                            <Loader2 className="h-2.5 w-2.5 animate-spin text-[var(--accent)]" />
+                            <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-[var(--accent)]" />
                             Checking
                           </span>
                         ) : status === "verified" ? (
                           <span className="flex items-center gap-1 rounded-full border border-[var(--ok)]/35 bg-black/80 px-2 py-0.5 text-[10px] font-medium text-[var(--ok)] backdrop-blur-sm">
-                            <ShieldCheck className="h-2.5 w-2.5" />
+                            <ShieldCheck className="h-2.5 w-2.5 shrink-0" />
                             Verified
                           </span>
                         ) : status === "caution" ? (
@@ -1952,18 +2101,18 @@ export function CuratorView({
                             className="flex items-center gap-1 rounded-full border border-[var(--warn)]/50 bg-black/85 px-2 py-0.5 text-[10px] text-[var(--warn)] backdrop-blur-sm hover:bg-black"
                             title={item.rejectReason || "Verification failed — click to retry"}
                           >
-                            <RefreshCw className="h-2.5 w-2.5" />
+                            <RefreshCw className="h-2.5 w-2.5 shrink-0" />
                             Retry check
                           </button>
                         ) : null}
 
-                        {camera ? (
+                        {cameraLabel ? (
                           <span
                             className="hidden items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-white/90 backdrop-blur-sm md:flex"
                             title={`Shot on ${camera}`}
                           >
-                            <Camera className="h-2.5 w-2.5 text-[var(--accent)]" />
-                            <span className="max-w-[100px] truncate">{camera}</span>
+                            <Camera className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
+                            <span className="max-w-[140px] truncate">{cameraLabel}</span>
                           </span>
                         ) : isPreAi ? (
                           <span className="hidden rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-white/85 backdrop-blur-sm sm:inline">
@@ -1982,9 +2131,23 @@ export function CuratorView({
                         </div>
                       )}
 
+                      {/* Subtle Persistent Resolution Pill (Desktop resting state; fades out cleanly on hover) */}
+                      {resBadge && (
+                        <div className="pointer-events-none absolute right-2.5 bottom-2.5 hidden items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 font-mono-tabular text-[10px] text-white/85 backdrop-blur-sm transition-opacity sm:flex sm:group-hover:opacity-0 sm:group-focus-within:opacity-0">
+                          {resBadge.tier && (
+                            <span className="font-semibold text-white">
+                              {resBadge.tier}
+                            </span>
+                          )}
+                          <span className={resBadge.tier ? "text-white/65" : "text-white/90"}>
+                            {resBadge.dims}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Clean Bottom Hover Bar */}
                       <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/95 via-black/60 to-transparent px-3 pt-9 pb-2.5 opacity-95 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <h3 className="truncate text-xs font-medium text-white">
                             {candidate.title}
                           </h3>

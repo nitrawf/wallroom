@@ -833,13 +833,13 @@ const AI_TEXT_RULES: readonly PatternRule[] = [
   { label: "Draw Things", regex: /\bdraw\s+things\b/i },
   { label: "DreamStudio", regex: /\bdreamstudio\b/i },
   { label: "Adobe Firefly", regex: /\badobe[\s_-]+firefly\b/i },
-  { label: "Ideogram", regex: /\bideogram\b/i },
+  { label: "Ideogram", regex: /\b(?:ideogram\.ai|ideogram[\s_-]+(?:ai|v?\d+(?:\.\d+)?))\b/i },
   { label: "Leonardo AI", regex: /\bleonardo[\s.]ai\b/i },
   {
     label: "Flux / Black Forest Labs",
     regex: /\b(?:flux[\s._-]*(?:1|2|dev|pro|schnell|kontext)|black\s+forest\s+labs)\b/i,
   },
-  { label: "Recraft", regex: /\brecraft\b/i },
+  { label: "Recraft", regex: /\b(?:recraft\.ai|recraft[\s_-]+(?:ai|v?\d+(?:\.\d+)?))\b/i },
   { label: "Krea AI", regex: /\bkrea[\s_-]+ai\b/i },
   { label: "Playground AI", regex: /\bplayground[\s_-]+ai\b/i },
   { label: "NightCafe", regex: /\bnightcafe\b/i },
@@ -958,6 +958,11 @@ function isNovelAiCommentJson(text: string): boolean {
   );
 }
 
+const SOFTWARE_ONLY_AI_RULES: readonly PatternRule[] = [
+  { label: "Ideogram", regex: /\bideogram\b/i },
+  { label: "Recraft", regex: /\brecraft\b/i },
+];
+
 function isForgeSoftwareToken(text: string): boolean {
   if (!/\bforge\b/i.test(text)) return false;
   if (/\b(?:fontforge|sourceforge|sound\s*forge|curseforge)\b/i.test(text)) return false;
@@ -1015,8 +1020,11 @@ function inspectStructuredText(
     ) {
       addUnique(aiReasons, "Midjourney Job ID");
     }
-    if (kwLower === "software" && isForgeSoftwareToken(val)) {
-      addUnique(aiReasons, "SD WebUI Forge");
+    if (kwLower === "software" || kwLower === "creator" || kwLower === "creation tool") {
+      if (isForgeSoftwareToken(val)) {
+        addUnique(aiReasons, "SD WebUI Forge");
+      }
+      scanRules(val, SOFTWARE_ONLY_AI_RULES, aiReasons);
     }
     if (isNovelAiCommentJson(val)) {
       addUnique(aiReasons, "NovelAI Comment JSON");
@@ -1029,6 +1037,7 @@ function inspectStructuredText(
 function inspectC2paSnippet(text: string, aiReasons: string[], upscalerReasons: string[]): void {
   if (!text) return;
   scanRules(text, AI_TEXT_RULES, aiReasons);
+  scanRules(text, SOFTWARE_ONLY_AI_RULES, aiReasons);
   scanRules(text, UPSCALER_TEXT_RULES, upscalerReasons);
   if (/c2pa\.created/i.test(text) && C2PA_AI_GENERATOR_RE.test(text)) {
     addUnique(aiReasons, "C2PA c2pa.created AI generator");
@@ -1192,6 +1201,7 @@ function evaluateMetadata(meta: ExtractedMetadata): ForensicsReport {
     if (isForgeSoftwareToken(meta.exif.software)) {
       addUnique(aiReasons, "SD WebUI Forge");
     }
+    scanRules(meta.exif.software, SOFTWARE_ONLY_AI_RULES, aiReasons);
   }
   if (meta.exif.imageDescription) scanPool.push(meta.exif.imageDescription);
   if (meta.exif.userComment) {
@@ -1202,6 +1212,18 @@ function evaluateMetadata(meta: ExtractedMetadata): ForensicsReport {
   }
   for (const snippet of meta.textSnippets) {
     scanPool.push(snippet);
+    const creatorToolMatch = snippet.match(
+      /<(?:xmp:CreatorTool|tiff:Software)[^>]*>([^<]{1,160})<\/(?:xmp:CreatorTool|tiff:Software)>/i,
+    );
+    if (creatorToolMatch?.[1]) {
+      scanRules(creatorToolMatch[1], SOFTWARE_ONLY_AI_RULES, aiReasons);
+    }
+    const creatorToolAttr = snippet.match(
+      /(?:xmp:CreatorTool|tiff:Software)\s*=\s*["']([^"']{1,160})["']/i,
+    );
+    if (creatorToolAttr?.[1]) {
+      scanRules(creatorToolAttr[1], SOFTWARE_ONLY_AI_RULES, aiReasons);
+    }
   }
 
   for (const text of scanPool) {

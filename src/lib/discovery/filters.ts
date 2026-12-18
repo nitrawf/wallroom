@@ -54,7 +54,7 @@ const ANIME_PROFILE_QUERY_RE =
   /\b(?:anime|manga|studio[\s-]+ghibli|ghibli|shinkai|kyoani|frieren|evangelion|naruto|one[\s-]?piece|demon[\s-]+slayer|jujutsu|cowboy[\s-]+bebop|akira|genshin|honkai|vocaloid|miku|berserk|chainsaw|violet[\s-]+evergarden|spirited[\s-]+away|your[\s-]+name|suzume|cyberpunk[\s-]+edgerunners|cel[\s-]+shaded|vtuber|waifu|mecha|samurai[\s-]+champloo|mononoke|totoro|nier|jrpg|lofi[\s-]+anime)\b/i;
 
 const ART_PROFILE_QUERY_RE =
-  /\b(?:oil[\s-]+paintings?|watercolor|gouache|ukiyo[\s-]?e|woodblock|impressionism|baroque|renaissance|fine[\s-]+art|museum|paintings?|monet|hokusai|hiroshige|van[\s-]+gogh|vermeer|rembrandt|turner|friedrich|sumi[\s-]?e|ink[\s-]+wash|fresco|canvas[\s-]+art|concept[\s-]+art)\b/i;
+  /\b(?:oil[\s-]+paintings?|watercolor|gouache|ukiyo[\s-]?e|woodblock|impressionism|impressionist|baroque|renaissance|fine[\s-]+art|museum|paintings?|monet|hokusai|hiroshige|van[\s-]+gogh|vermeer|rembrandt|turner|friedrich|sumi[\s-]?e|ink[\s-]+wash|fresco|canvas[\s-]+art|concept[\s-]+art)\b/i;
 
 const DIGITAL_PROFILE_QUERY_RE =
   /\b(?:3d[\s-]+render(?:s|ing)?|blender|octane|cinema[\s-]*4d|c4d|houdini|bauhaus|geometric|minimalist[\s-]+abstract|oled|amoled|pure[\s-]+black|abstract[\s-]+3d|vector|synthwave|vaporwave|isometric|low[\s-]+poly|fractal|shader|gradient[\s-]+minimal(?:ist)?|glass[\s-]+ribbon)\b/i;
@@ -67,6 +67,93 @@ export function detectMediaProfileFromQuery(query: string): MediaProfile {
   if (DIGITAL_PROFILE_QUERY_RE.test(trimmed)) return "digital";
   return "photo";
 }
+
+/** Matches queries that explicitly ask for digital/fantasy/concept/3D/cyberpunk artwork. */
+export const ART_DIGITAL_FANTASY_QUERY_RE =
+  /\b(?:digital[\s_-]*art|fantasy(?:[\s_-]*art)?|concept[\s_-]*art|3d|cyberpunk|sci[\s_-]*fi|vector(?:[\s_-]*art)?|cgi|render(?:ing|s)?|blender|synthwave|vaporwave|pixel[\s_-]*art)\b/i;
+
+/** Wallhaven tags indicating non-traditional digital, fantasy, 3D, vector, or sci-fi artwork. */
+export const WALLHAVEN_NON_TRADITIONAL_ART_TAG_RE =
+  /\b(?:digital[\s_-]+art|digital[\s_-]+painting|fantasy[\s_-]+art|concept[\s_-]+art|vector[\s_-]+art|cyberpunk|sci[\s_-]*fi|science[\s_-]+fiction|3d(?:[\s_-]+abstract|[\s_-]+render|[\s_-]+art)?|render(?:ing|s)?|cgi|blender|cinema[\s_-]*4d|octane[\s_-]+render|synthwave|vaporwave|pixel[\s_-]+art)\b/i;
+
+/** Wallhaven tags explicitly denoting traditional physical fine-art media or movements. */
+export const WALLHAVEN_TRADITIONAL_FINE_ART_TAG_RE =
+  /\b(?:oil[\s_-]+painting|watercolor|watercolour|gouache|impressionism|impressionist|ukiyo[\s_-]?e|woodblock(?:[\s_-]+print)?|renaissance|baroque|fine[\s_-]+art|classic(?:al)?[\s_-]+art|traditional[\s_-]+art|fresco|sumi[\s_-]?e|ink[\s_-]+wash)\b/i;
+
+const WALLHAVEN_ANIME_PROFILE_TAG_RE =
+  /\b(?:anime|manga|anime[\s_-]+girls?|anime[\s_-]+boys?|anime[\s_-]+landscape|anime[\s_-]+scenery|moescape|pixiv|studio[\s_-]+ghibli|ghibli|makoto[\s_-]+shinkai|shinkai|vocaloid|hatsune[\s_-]+miku|vtuber|chibi|cel[\s_-]*shaded|jrpg|visual[\s_-]+novel)\b/i;
+
+const WALLHAVEN_ART_PROFILE_TAG_RE =
+  /\b(?:oil[\s_-]+painting|watercolor|watercolour|gouache|impressionism|impressionist|ukiyo[\s_-]?e|woodblock(?:[\s_-]+print)?|renaissance|baroque|fine[\s_-]+art|classic(?:al)?[\s_-]+art|traditional[\s_-]+art|fresco|sumi[\s_-]?e|ink[\s_-]+wash|painting)\b/i;
+
+const WALLHAVEN_DIGITAL_OVERRIDE_ART_TAG_RE =
+  /\b(?:digital[\s_-]+art|digital[\s_-]+painting|vector(?:[\s_-]+art)?|3d(?:[\s_-]+abstract|[\s_-]+render|[\s_-]+art)?|render(?:ing|s)?|cgi|blender|cinema[\s_-]*4d|octane[\s_-]+render|cyberpunk|synthwave|vaporwave|sci[\s_-]*fi|pixel[\s_-]+art)\b/i;
+
+const WALLHAVEN_DIGITAL_PROFILE_TAG_RE =
+  /\b(?:digital[\s_-]+art|digital[\s_-]+painting|vector(?:[\s_-]+art)?|3d(?:[\s_-]+abstract|[\s_-]+render|[\s_-]+art)?|abstract|render(?:ing|s)?|cgi|blender|cinema[\s_-]*4d|octane[\s_-]+render|cyberpunk|synthwave|vaporwave|minimalism|gradient|geometric|illustration|fantasy[\s_-]+art|concept[\s_-]+art|artwork|sci[\s_-]*fi|pixel[\s_-]+art)\b/i;
+
+const WALLHAVEN_PHOTO_PROFILE_TAG_RE =
+  /\b(?:photography|photographs?|dslr|nature[\s_-]+photography|landscape[\s_-]+photography|aerial[\s_-]+photography|street[\s_-]+photography|night[\s_-]+photography|macro[\s_-]+photography|wildlife[\s_-]+photography|long[\s_-]+exposure|film[\s_-]+photography)\b/i;
+
+/**
+ * Deterministic media-profile classifier for Wallhaven candidates using verified API tags
+ * and Wallhaven's top-level category.
+ */
+export function inferWallhavenProfileFromTags(
+  tags: string[],
+  category: string | undefined,
+  fallback: MediaProfile,
+): MediaProfile {
+  const cat = (category ?? "").trim().toLowerCase();
+  if (cat === "anime") {
+    return "anime";
+  }
+
+  const cleanTags = (tags ?? []).map((t) => String(t ?? "").trim()).filter(Boolean);
+  if (cleanTags.length === 0) {
+    return fallback;
+  }
+
+  if (cleanTags.some((t) => WALLHAVEN_ANIME_PROFILE_TAG_RE.test(t))) {
+    return "anime";
+  }
+
+  const hasDigitalArtOverride = cleanTags.some((t) =>
+    WALLHAVEN_DIGITAL_OVERRIDE_ART_TAG_RE.test(t),
+  );
+  if (
+    cleanTags.some((t) => WALLHAVEN_ART_PROFILE_TAG_RE.test(t)) &&
+    !hasDigitalArtOverride
+  ) {
+    return "art";
+  }
+
+  const hasPhotoTag = cleanTags.some((t) => WALLHAVEN_PHOTO_PROFILE_TAG_RE.test(t));
+  if (
+    cleanTags.some((t) => WALLHAVEN_DIGITAL_PROFILE_TAG_RE.test(t)) &&
+    !hasPhotoTag
+  ) {
+    return "digital";
+  }
+
+  if (hasPhotoTag) {
+    return "photo";
+  }
+
+  return fallback;
+}
+
+/** Detects TV/anime/video-game screenshot and screencap tags (frequently 720p/1080p upscales). */
+export const SCREENSHOT_TAG_PATTERNS =
+  /\b(?:anime[\s_-]+screenshot|anime[\s_-]+screencap|tv[\s_-]+screenshot|video[\s_-]+game[\s_-]+screenshot|screenshots?|screencaps?)\b/i;
+
+export function hasScreenshotTag(tags: string[]): boolean {
+  return (tags ?? []).some((t) => SCREENSHOT_TAG_PATTERNS.test(String(t ?? "")));
+}
+
+/** Detects un-curated raw camera filename dump tokens (e.g. R16 05490, IMG_4821, DSC01234, P1040291). */
+export const RAW_CAMERA_DUMP_TITLE_RE =
+  /(?:^|[\s_\-(])(?:(?:IMG|DSC[NF]?|CIMG|SAM|PXL|MVIMG|DCIM)[\s_-]*\d{3,}|P1[0-9]\d{4,}|P10[\s_-]+\d{2,}|[A-Z]\d{2}[\s_-]+\d{4,}|(?:19|20)\d{6}[\s_-]\d{6})(?:$|[\s_\-).])/i;
 
 export const ALLOWED_PROXY_HOSTS: ReadonlySet<string> = new Set([
   "w.wallhaven.cc",

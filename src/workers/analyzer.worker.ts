@@ -3,6 +3,7 @@ import {
   analyzeImageData,
   buildForensicsEarlyRejectReport,
   computeSalientCropRectsFromSmall,
+  detectThinFrameBorderFromStrips,
   recomputeWidgetQuietScore,
   type NativeCropBuffer,
 } from "../lib/analyzer";
@@ -260,6 +261,48 @@ async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promis
       });
     }
 
+    // Sample 4 tiny native-depth outer edge strips (~48 KiB total) to catch thin 2..20px
+    // screenshot bezels that get averaged away on the 480x270 preview.
+    let hasThinFrameBorder = false;
+    const minDim = Math.min(w, h);
+    const stripDepth = Math.min(24, Math.floor(minDim / 8));
+    const sampleLen = Math.min(256, minDim);
+    if (stripDepth >= 8 && sampleLen >= 32) {
+      const hStripCanvas = new OffscreenCanvas(sampleLen, stripDepth);
+      const hStripCtx = hStripCanvas.getContext("2d", { willReadFrequently: true });
+      const vStripCanvas = new OffscreenCanvas(stripDepth, sampleLen);
+      const vStripCtx = vStripCanvas.getContext("2d", { willReadFrequently: true });
+      if (hStripCtx && vStripCtx) {
+        hStripCtx.imageSmoothingEnabled = false;
+        vStripCtx.imageSmoothingEnabled = false;
+
+        hStripCtx.clearRect(0, 0, sampleLen, stripDepth);
+        hStripCtx.drawImage(bitmap, 0, 0, w, stripDepth, 0, 0, sampleLen, stripDepth);
+        const top = hStripCtx.getImageData(0, 0, sampleLen, stripDepth).data;
+
+        hStripCtx.clearRect(0, 0, sampleLen, stripDepth);
+        hStripCtx.drawImage(bitmap, 0, h - stripDepth, w, stripDepth, 0, 0, sampleLen, stripDepth);
+        const bottom = hStripCtx.getImageData(0, 0, sampleLen, stripDepth).data;
+
+        vStripCtx.clearRect(0, 0, stripDepth, sampleLen);
+        vStripCtx.drawImage(bitmap, 0, 0, stripDepth, h, 0, 0, stripDepth, sampleLen);
+        const left = vStripCtx.getImageData(0, 0, stripDepth, sampleLen).data;
+
+        vStripCtx.clearRect(0, 0, stripDepth, sampleLen);
+        vStripCtx.drawImage(bitmap, w - stripDepth, 0, stripDepth, h, 0, 0, stripDepth, sampleLen);
+        const right = vStripCtx.getImageData(0, 0, stripDepth, sampleLen).data;
+
+        hasThinFrameBorder = detectThinFrameBorderFromStrips({
+          top,
+          bottom,
+          left,
+          right,
+          sampleLen,
+          stripDepth,
+        });
+      }
+    }
+
     return analyzeCuratorCrops(
       {
         smallRgba,
@@ -271,6 +314,7 @@ async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promis
         fileSize: msg.blob.size,
         mimeType: msg.blob.type,
         precomputedForensics: forensics,
+        hasThinFrameBorder,
       },
       {
         tone: msg.tone,

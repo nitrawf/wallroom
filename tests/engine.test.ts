@@ -28,6 +28,7 @@ import {
   classifyMediaProfile,
   computeDhash,
   computeSalientCropRectsFromSmall,
+  detectThinFrameBorderFromStrips,
   getDefaultThresholdsForProfile,
   hammingDistance,
   kmeansOklab,
@@ -2553,5 +2554,314 @@ describe("4-Media-Profile Classifier, New Signal Detectors & Crop Parity", () =>
     expect(rep.edgeRingingScore).toBeGreaterThanOrEqual(68);
     expect(rep.rejected).toBe(true);
     expect(rep.rejectedByGate).toBe("edge_ringing");
+  });
+
+  it("does not false-reject natural sunlit ridge/foliage highlights on edge_ringing or oversampled 8.8K camera panoramas", () => {
+    const cropW = 512;
+    const cropH = 512;
+
+    // 1. Dark rock/foliage against bright mist with thin 3px sunlit highlights (overBright > 0.15, overDark = 0)
+    //    Reproduces the exact bright-only false positive that previously scored 88/100 on 8.8K Zhangjiajie.
+    const mistPillar = new Uint8ClampedArray(cropW * cropH * 4);
+    for (let y = 0; y < cropH; y++) {
+      for (let x = 0; x < cropW; x++) {
+        // Dark karst pillar left of x=240, soft bright mist right of x=240, plus 3px sunlit ridge rim
+        let v: number;
+        if (x < 236) {
+          v = 56 + (((x * 13 + y * 29) ^ (x * 5)) & 7) - 3;
+        } else if (x < 240) {
+          // Thin bright sunlit foliage/rock highlight (one-sided bright peak, no dark undershoot)
+          v = 212;
+        } else {
+          v = 148 + (((x * 7 + y * 11) ^ (y * 3)) & 3) - 1;
+        }
+        // Add scattered 3px sunlit pine needles in the dark rock region
+        if (x < 210 && x % 47 >= 20 && x % 47 <= 22 && y % 31 >= 10 && y % 31 <= 16) {
+          v = 185;
+        }
+        const off = (y * cropW + x) * 4;
+        mistPillar[off] = v;
+        mistPillar[off + 1] = Math.min(255, v + 4);
+        mistPillar[off + 2] = Math.max(0, v - 3);
+        mistPillar[off + 3] = 255;
+      }
+    }
+
+    const repMist = analyzeImageData(
+      { rgba: mistPillar, width: cropW, height: cropH, fileSize: 420_000, mimeType: "image/jpeg" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "photo", strict: true },
+    );
+    expect(repMist.edgeRingingScore).toBeLessThan(20);
+    expect(repMist.rejectedByGate).not.toBe("edge_ringing");
+
+    // 2. Oversampled 8.8K (8841x4415) Nikon D800 panorama: mild 1px optical AA rolloff at 1:1 (ratio1x ~0.50)
+    //    but genuinely crisp at 4K-equivalent half-scale (4420x2207) -> must verify cleanly!
+    const baseCrop = makeNonPeriodicRichPhoto(cropW, cropH);
+    const aaSoftened = boxBlurRgba(baseCrop, cropW, cropH, 1);
+    // Blend 65% native + 35% 1px optical-LPF to mimic real 36MP Nikon D800 sensor MTF (~0.52 at 1:1, >0.80 at 4K)
+    const d800Crop = new Uint8ClampedArray(cropW * cropH * 4);
+    for (let i = 0; i < cropW * cropH * 4; i += 4) {
+      d800Crop[i] = Math.round(baseCrop[i] * 0.42 + aaSoftened[i] * 0.58);
+      d800Crop[i + 1] = Math.round(baseCrop[i + 1] * 0.42 + aaSoftened[i + 1] * 0.58);
+      d800Crop[i + 2] = Math.round(baseCrop[i + 2] * 0.42 + aaSoftened[i + 2] * 0.58);
+      d800Crop[i + 3] = 255;
+    }
+
+    const smallRgba = makeSyntheticLandscape(480, 270, { sunlitBright: true, fineDetailAmp: 16 });
+    const d800Exif = buildSyntheticJpeg([
+      {
+        marker: 0xe1,
+        payload: concatBytes([
+          asciiBytes("Exif\0\0"),
+          buildTiffExif({
+            littleEndian: true,
+            make: "NIKON CORPORATION",
+            model: "NIKON D800",
+            software: "Adobe Photoshop CC (Windows)",
+            dateTimeOriginal: "2012:10:09 13:25:33",
+          }),
+        ]),
+      },
+    ]);
+
+    const panoRep = analyzeCuratorCrops(
+      {
+        smallRgba,
+        smallW: 480,
+        smallH: 270,
+        crops: [
+          { rgba: d800Crop, w: cropW, h: cropH, x0: 4164, y0: 1951 },
+          { rgba: d800Crop, w: cropW, h: cropH, x0: 1401, y0: 1068 },
+        ],
+        width: 8841,
+        height: 4415,
+        fileSize: 21_819_546,
+        mimeType: "image/jpeg",
+        rawBytes: d800Exif,
+      },
+      {
+        tone: "any",
+        strict: true,
+        mediaProfile: "auto",
+        provenance: {
+          camera: "NIKON D800",
+          createdYear: 2012,
+          isPreAiEra: true,
+          isHumanJuried: true,
+          detectedProfile: "photo",
+        },
+      },
+    );
+
+    expect(panoRep.rejectReason).toBe("");
+    expect(panoRep.rejected).toBe(false);
+    expect(panoRep.verdict).toBe("verified");
+    expect(panoRep.sharpness).toBeGreaterThanOrEqual(0.68);
+    expect(panoRep.edgeRingingScore).toBeLessThan(25);
+    expect(panoRep.badges).toContain("5K+");
+    expect(panoRep.badges).toContain("Pre-AI");
+
+    // 3. Contrast: a genuinely blurry 4x upscaled 8K image (ratio1x < 0.46) must STILL be rejected!
+    const blurry8kCrop = bilinearUpscaleRgba(
+      makeNonPeriodicRichPhoto(128, 128),
+      128,
+      128,
+      cropW,
+      cropH,
+    );
+    const blurry8kRep = analyzeCuratorCrops(
+      {
+        smallRgba,
+        smallW: 480,
+        smallH: 270,
+        crops: [{ rgba: blurry8kCrop, w: cropW, h: cropH, x0: 4000, y0: 2000 }],
+        width: 8841,
+        height: 4415,
+        fileSize: 21_819_546,
+        mimeType: "image/jpeg",
+      },
+      { tone: "any", strict: true, mediaProfile: "photo" },
+    );
+    expect(blurry8kRep.rejected).toBe(true);
+    expect(blurry8kRep.rejectedByGate).toBe("sharpness");
+  });
+
+  it("ignores low-frequency 1/f macro scene waves in FFT resampling detection while preserving true 2x spike detection", () => {
+    const w = 512;
+    const h = 512;
+    const macroScene = makeNonPeriodicRichPhoto(w, h);
+    // Superimpose strong low-frequency macro clouds/hills (period ~42px, k=12 in 512-pt FFT)
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        const wave = Math.round(28 * Math.sin((2 * Math.PI * 12 * x) / w) + 22 * Math.cos((2 * Math.PI * 9 * y) / h));
+        macroScene[off] = Math.max(0, Math.min(255, macroScene[off] + wave));
+        macroScene[off + 1] = Math.max(0, Math.min(255, macroScene[off + 1] + wave));
+        macroScene[off + 2] = Math.max(0, Math.min(255, macroScene[off + 2] + wave));
+      }
+    }
+
+    const rep = analyzeImageData(
+      { rgba: macroScene, width: w, height: h, fileSize: 520_000, mimeType: "image/jpeg" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "photo", strict: true },
+    );
+    expect(rep.resamplingSpikeSnr).toBeLessThan(12);
+    expect(rep.rejected).toBe(false);
+  });
+
+  it("rejects thin 4-edge screenshot bezels and upscaled 4K TV anime screenshots (both tagged and untagged)", () => {
+    // 1. Thin 5px solid dark navy border around all 4 edges of a bright cel anime scene
+    const w = 640;
+    const h = 360;
+    const cleanAnime = makeCleanCelAnime(w, h);
+    const framedAnime = new Uint8ClampedArray(cleanAnime);
+    const borderPx = 5;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (x < borderPx || x >= w - borderPx || y < borderPx || y >= h - borderPx) {
+          const off = (y * w + x) * 4;
+          framedAnime[off] = 0;
+          framedAnime[off + 1] = 0;
+          framedAnime[off + 2] = 46; // RGB(0,0,46) dark navy bezel matching TV screenshot border
+          framedAnime[off + 3] = 255;
+        }
+      }
+    }
+
+    const cleanRep = analyzeImageData(
+      { rgba: cleanAnime, width: w, height: h, fileSize: 220_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "anime", strict: true },
+    );
+    expect(cleanRep.rejected).toBe(false);
+
+    const framedRep = analyzeImageData(
+      { rgba: framedAnime, width: w, height: h, fileSize: 220_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "anime", strict: true },
+    );
+    expect(framedRep.rejected).toBe(true);
+    expect(framedRep.rejectedByGate).toBe("museum_border");
+    expect(framedRep.rejectReason.toLowerCase()).toContain("frame border");
+
+    // 2. Direct strip helper sanity: dark OLED minimal canvas must NOT false-trigger thin frame border
+    const sampleLen = 64;
+    const stripDepth = 16;
+    const oledStrip = new Uint8ClampedArray(sampleLen * stripDepth * 4);
+    for (let i = 0; i < oledStrip.length; i += 4) {
+      oledStrip[i] = 10;
+      oledStrip[i + 1] = 10;
+      oledStrip[i + 2] = 12;
+      oledStrip[i + 3] = 255;
+    }
+    expect(
+      detectThinFrameBorderFromStrips({
+        top: oledStrip,
+        bottom: oledStrip,
+        left: oledStrip,
+        right: oledStrip,
+        sampleLen,
+        stripDepth,
+      }),
+    ).toBe(false);
+
+    // 3. 4K upscaled TV anime screenshot: banded sky + ultra-flat denoised noiseFloor (even WITHOUT border!)
+    const smallAnime = makeCleanCelAnime(480, 270);
+    const bandedSkyCrop = makeBandedMidtoneGradient(512, 512, false);
+    const taggedRep = analyzeCuratorCrops(
+      {
+        smallRgba: smallAnime,
+        smallW: 480,
+        smallH: 270,
+        crops: [{ rgba: bandedSkyCrop, w: 512, h: 512, x0: 1664, y0: 824 }],
+        width: 3840,
+        height: 2160,
+        fileSize: 4_045_246,
+        mimeType: "image/png",
+      },
+      {
+        tone: "any",
+        strict: true,
+        mediaProfile: "anime",
+        provenance: {
+          tags: ["Frieren", "anime", "anime screenshot"],
+          providerCategory: "anime",
+          detectedProfile: "anime",
+        },
+      },
+    );
+    expect(taggedRep.rejected).toBe(true);
+    expect(taggedRep.rejectedByGate).toBe("upscaled_fft");
+
+    // Same 4K over-denoised + heavily banded anime upscale WITHOUT provenance tags -> still rejected!
+    const untaggedRep = analyzeCuratorCrops(
+      {
+        smallRgba: smallAnime,
+        smallW: 480,
+        smallH: 270,
+        crops: [{ rgba: bandedSkyCrop, w: 512, h: 512, x0: 1664, y0: 824 }],
+        width: 3840,
+        height: 2160,
+        fileSize: 4_045_246,
+        mimeType: "image/png",
+      },
+      { tone: "any", strict: true, mediaProfile: "anime" },
+    );
+    expect(untaggedRep.rejected).toBe(true);
+    expect(untaggedRep.rejectedByGate).toBe("banding");
+  });
+
+  it("does not false-flag free-text EXIF/XMP museum captions containing English word 'ideogram', while still catching Ideogram AI software", () => {
+    const captionJpeg = buildSyntheticJpeg([
+      {
+        marker: 0xe1,
+        payload: concatBytes([
+          asciiBytes("Exif\0\0"),
+          buildTiffExif({
+            littleEndian: true,
+            make: "NIKON CORPORATION",
+            model: "NIKON D800",
+            software: "Adobe Photoshop CC (Windows)",
+            imageDescription: "Ancient stone tablet with carved Chinese ideogram in Zhangjiajie",
+            dateTimeOriginal: "2012:10:09 13:25:33",
+          }),
+        ]),
+      },
+    ]);
+    const captionRes = inspectImageForensics(captionJpeg);
+    expect(captionRes.aiDetected).toBe(false);
+    expect(captionRes.camera).toBe("NIKON D800");
+    expect(captionRes.isPreAiExif).toBe(true);
+
+    const ideogramSoftJpeg = buildSyntheticJpeg([
+      {
+        marker: 0xe1,
+        payload: concatBytes([
+          asciiBytes("Exif\0\0"),
+          buildTiffExif({
+            littleEndian: true,
+            software: "Ideogram 2.0",
+          }),
+        ]),
+      },
+    ]);
+    expect(inspectImageForensics(ideogramSoftJpeg).aiDetected).toBe(true);
+
+    const ideogramXmpJpeg = buildSyntheticJpeg([
+      {
+        marker: 0xe1,
+        payload: concatBytes([
+          asciiBytes("http://ns.adobe.com/xap/1.0/\0"),
+          utf8Bytes("<x:xmpmeta><xmp:CreatorTool>Ideogram</xmp:CreatorTool></x:xmpmeta>"),
+        ]),
+      },
+    ]);
+    expect(inspectImageForensics(ideogramXmpJpeg).aiDetected).toBe(true);
   });
 });

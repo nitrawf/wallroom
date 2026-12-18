@@ -9,7 +9,11 @@ import {
   MAX_IMAGE_BYTES,
   MIN_IMAGE_BYTES,
   NON_WALLPAPER_CATEGORY_PATTERNS,
+  RAW_CAMERA_DUMP_TITLE_RE,
+  SCREENSHOT_TAG_PATTERNS,
   detectMediaProfileFromQuery,
+  hasScreenshotTag,
+  inferWallhavenProfileFromTags,
   isAllowedImageContentType,
   isAllowedProxyUrl,
   isAllowedUnsplashTrackUrl,
@@ -1343,7 +1347,15 @@ describe("multi-profile discovery, color snapping, Konachan, Cleveland Museum, a
 
     // Check buildWallhavenQueryString rules directly
     expect(buildWallhavenQueryString("frieren night", "anime", false)).toBe("frieren night");
-    expect(buildWallhavenQueryString("monet painting", "art", false)).toBe("monet painting");
+    const artSearch = buildWallhavenQueryString("monet painting", "art", false);
+    expect(artSearch).toContain("-digital_art");
+    expect(artSearch).toContain("-fantasy_art");
+    expect(artSearch).toContain("-concept_art");
+    expect(artSearch).toContain("-3d");
+    expect(artSearch).toContain("-cyberpunk");
+    expect(artSearch).not.toContain("-anime");
+    expect(artSearch).not.toContain("-car");
+    expect(buildWallhavenQueryString("fantasy concept art", "art", false)).toBe("fantasy concept art");
     const photoSearch = buildWallhavenQueryString("misty mountains", "photo", false);
     expect(photoSearch).toContain("-anime");
     expect(photoSearch).not.toContain("-girl");
@@ -1901,5 +1913,747 @@ describe("multi-profile discovery, color snapping, Konachan, Cleveland Museum, a
     });
     expect(secondTry.warnings).toHaveLength(0);
     expect(secondTry.candidates.some((c) => c.uid === "wh-recov1")).toBe(true);
+  });
+});
+
+describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, anime screenshots, and juried Wikimedia ranking", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+  });
+
+  it("P0: excludes Wallhaven digital/fantasy art on fine-art searches and ranks museum masters (Cleveland + Wikimedia) ahead of Wallhaven", async () => {
+    const requestedUrls: string[] = [];
+
+    // 1. Query-string exclusion checks + safe length cap
+    const impQuery = buildWallhavenQueryString("impressionist landscape painting", "art", false);
+    expect(impQuery).toBe(
+      "impressionist landscape painting -digital_art -fantasy_art -concept_art -3d -cyberpunk",
+    );
+    expect(buildWallhavenQueryString("digital art fantasy castle", "art", false)).toBe(
+      "digital art fantasy castle",
+    );
+    expect(buildWallhavenQueryString("cyberpunk concept art", "art", false)).toBe(
+      "cyberpunk concept art",
+    );
+    const longArtQuery = buildWallhavenQueryString("a".repeat(130), "art", false);
+    expect(longArtQuery.length).toBeLessThanOrEqual(160);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "oxlo85",
+                path: "https://w.wallhaven.cc/full/ox/wallhaven-oxlo85.jpg",
+                url: "https://wallhaven.cc/w/oxlo85",
+                category: "general",
+                file_size: 4_200_000,
+                favorites: 1600,
+                colors: ["#445566", "#8899aa"],
+                resolution: "5120x2880",
+                dimension_x: 5120,
+                dimension_y: 2880,
+              },
+              {
+                id: "oil001",
+                path: "https://w.wallhaven.cc/full/oi/wallhaven-oil001.jpg",
+                url: "https://wallhaven.cc/w/oil001",
+                category: "general",
+                file_size: 3_600_000,
+                favorites: 950,
+                colors: ["#445566", "#8899aa"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "hyb002",
+                path: "https://w.wallhaven.cc/full/hy/wallhaven-hyb002.jpg",
+                url: "https://wallhaven.cc/w/hyb002",
+                category: "general",
+                file_size: 3_100_000,
+                favorites: 400,
+                colors: ["#445566", "#8899aa"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/api/v1/w/oxlo85")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "digital art" },
+                { name: "artwork" },
+                { name: "fantasy art" },
+                { name: "clouds" },
+                { name: "silhouette" },
+                { name: "ladder" },
+              ],
+              source: "https://www.deviantart.com/artist/art/ladder-clouds",
+              uploader: { username: "wh_fantasy" },
+              created_at: "2020-05-01 10:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/api/v1/w/oil001")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "oil painting" },
+                { name: "impressionism" },
+                { name: "landscape" },
+              ],
+              source: "",
+              uploader: { username: "classic_curator" },
+              created_at: "2019-04-12 08:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/api/v1/w/hyb002")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "digital art" },
+                { name: "oil painting" },
+                { name: "impressionism" },
+              ],
+              source: "",
+              uploader: { username: "museum_scan" },
+              created_at: "2020-01-10 08:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("openaccess-api.clevelandart.org")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 88001,
+                title: "The Goat Herd at Ville-d'Avray",
+                creation_date: "1865",
+                creation_date_earliest: 1865,
+                type: "Painting",
+                creators: [{ description: "Jean-Baptiste-Camille Corot" }],
+                images: {
+                  print: {
+                    url: "https://openaccess-cdn.clevelandart.org/1865.1/1865.1_print.jpg",
+                    width: "3400",
+                    height: "2100",
+                    filesize: "4600000",
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "701": {
+                  title: "File:Claude_Monet_-_The_Magpie_(La_Pie).jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/7/71/La_Pie_de_Monet.jpg",
+                      width: 4200,
+                      height: 2700,
+                      size: 4_200_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "Claude Monet" },
+                        LicenseShortName: { value: "Public domain" },
+                        Categories: {
+                          value: "Featured pictures of paintings|PD-Art|Paintings by Claude Monet",
+                        },
+                        DateTimeOriginal: { value: "1869" },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "impressionist landscape painting",
+      mediaProfile: "art",
+      limit: 10,
+    });
+
+    // Wallhaven query sent negative digital/fantasy art exclusions
+    const whUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search")) ?? "";
+    const whQ = new URL(whUrl).searchParams.get("q") ?? "";
+    expect(whQ).toContain("-digital_art");
+    expect(whQ).toContain("-fantasy_art");
+    expect(whQ).toContain("-concept_art");
+
+    // Digital/fantasy art wh-oxlo85 was excluded, while explicit traditional fine-art Wallhaven items survived
+    const uids = res.candidates.map((c) => c.uid);
+    expect(uids).not.toContain("wh-oxlo85");
+    expect(uids).toContain("wh-oil001");
+    expect(uids).toContain("wh-hyb002");
+    expect(res.filteredStats?.nonWallpaper).toBeGreaterThanOrEqual(1);
+
+    // Museum masters (Cleveland #1, Wikimedia #2) reliably lead ahead of Wallhaven (#3)
+    expect(res.candidates[0].provider).toBe("cleveland");
+    expect(res.candidates[1].provider).toBe("wikimedia");
+    expect(res.candidates[2].provider).toBe("wallhaven");
+
+    const cmaCand = res.candidates.find((c) => c.provider === "cleveland")!;
+    const wmCand = res.candidates.find((c) => c.provider === "wikimedia")!;
+    const whCand = res.candidates.find((c) => c.uid === "wh-oil001")!;
+    expect(cmaCand.preScore).toBeGreaterThan(whCand.preScore);
+    expect(wmCand.preScore).toBeGreaterThan(whCand.preScore);
+    expect(whCand.preScore).toBeLessThanOrEqual(85);
+  });
+
+  it("P1: inferWallhavenProfileFromTags classifies digital/vector/art/anime/photo accurately, excludes digital art from explicit Photos mode, and keeps Curated Home photo-led", async () => {
+    // 1. Direct unit tests for inferWallhavenProfileFromTags
+    expect(
+      inferWallhavenProfileFromTags(
+        ["Kvacm", "digital art", "vector art", "cyberpunk", "cyber", "stars"],
+        "general",
+        "photo",
+      ),
+    ).toBe("digital");
+    expect(inferWallhavenProfileFromTags(["Frieren", "sky", "clouds"], "anime", "photo")).toBe(
+      "anime",
+    );
+    expect(inferWallhavenProfileFromTags(["moescape", "sunset"], "general", "photo")).toBe("anime");
+    expect(
+      inferWallhavenProfileFromTags(
+        ["oil painting", "impressionism", "landscape"],
+        "general",
+        "photo",
+      ),
+    ).toBe("art");
+    expect(
+      inferWallhavenProfileFromTags(["ukiyo-e", "woodblock", "waves"], "general", "photo"),
+    ).toBe("art");
+    expect(
+      inferWallhavenProfileFromTags(["digital art", "painting", "fantasy art"], "general", "photo"),
+    ).toBe("digital");
+    expect(
+      inferWallhavenProfileFromTags(["3d abstract", "blender", "octane render"], "general", "photo"),
+    ).toBe("digital");
+    expect(
+      inferWallhavenProfileFromTags(
+        ["minimalism", "mountains", "nature photography"],
+        "general",
+        "photo",
+      ),
+    ).toBe("photo");
+    expect(
+      inferWallhavenProfileFromTags(["mountains", "mist", "forest"], "general", "photo"),
+    ).toBe("photo");
+
+    // 2. Mock Wallhaven (kvacm vector art + real landscape photo) and Wikimedia Featured landscape photo
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "k81776",
+                path: "https://w.wallhaven.cc/full/k8/wallhaven-k81776.jpg",
+                url: "https://wallhaven.cc/w/k81776",
+                category: "general",
+                file_size: 3_900_000,
+                favorites: 2400,
+                colors: ["#0b0e18", "#5b6ee1", "#8c5cd6"],
+                resolution: "5120x2880",
+                dimension_x: 5120,
+                dimension_y: 2880,
+              },
+              {
+                id: "nat001",
+                path: "https://w.wallhaven.cc/full/na/wallhaven-nat001.jpg",
+                url: "https://wallhaven.cc/w/nat001",
+                category: "general",
+                file_size: 3_400_000,
+                favorites: 320,
+                colors: ["#0f1620", "#223344", "#445566"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/k81776")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "Kvacm" },
+                { name: "digital art" },
+                { name: "vector art" },
+                { name: "cyberpunk" },
+                { name: "cyber" },
+                { name: "stars" },
+              ],
+              source: "https://www.deviantart.com/kvacm/art/cyber-stars",
+              uploader: { username: "kvacm_fan" },
+              created_at: "2020-07-01 12:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/nat001")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "mountains" },
+                { name: "fjord" },
+                { name: "nature photography" },
+              ],
+              source: "https://unsplash.com/photos/fjord",
+              uploader: { username: "nordic_lens" },
+              created_at: "2020-09-12 09:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "801": {
+                  title: "File:Lofoten_Winter_Night_Alpenglow.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/8/81/Lofoten_Winter_Night_Alpenglow.jpg",
+                      width: 5120,
+                      height: 2880,
+                      size: 6_200_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "Henrik Nord" },
+                        LicenseShortName: { value: "CC BY-SA 4.0" },
+                        Categories: { value: "Featured pictures of night scenes|Lofoten" },
+                      },
+                      metadata: [
+                        { name: "Make", value: "SONY" },
+                        { name: "Model", value: "ILCE-7RM4" },
+                        { name: "DateTimeOriginal", value: "2021:02:14 21:10:00" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Explicit Photos mode MUST filter out wh-k81776 (digital/vector art) and increment nonWallpaper
+    const explicitPhotoRes = await discoverWallpapers({
+      query: "night landscape",
+      mediaProfile: "photo",
+      sources: ["wallhaven"],
+      strictAiFilter: true,
+      limit: 10,
+    });
+    expect(explicitPhotoRes.candidates.map((c) => c.uid)).toEqual(["wh-nat001"]);
+    expect(explicitPhotoRes.candidates[0].provenance?.detectedProfile).toBe("photo");
+    expect(explicitPhotoRes.filteredStats?.nonWallpaper).toBeGreaterThanOrEqual(1);
+
+    // Empty-query Curated Home MUST label wh-k81776 as "digital" and lead with true DSLR/Featured photography
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+    const curatedHomeRes = await discoverWallpapers({
+      mediaProfile: "auto",
+      tone: "dark",
+      sources: ["wallhaven", "wikimedia"],
+      strictAiFilter: true,
+      limit: 10,
+    });
+    const kvacmCand = curatedHomeRes.candidates.find((c) => c.uid === "wh-k81776");
+    expect(kvacmCand).toBeDefined();
+    expect(kvacmCand!.provenance?.detectedProfile).toBe("digital");
+    expect(kvacmCand!.preScore).toBeLessThanOrEqual(82);
+
+    // Flagship photography leads Curated Home ahead of kvacm digital vector art
+    expect(curatedHomeRes.candidates[0].provenance?.detectedProfile).toBe("photo");
+    expect(curatedHomeRes.candidates[1].provenance?.detectedProfile).toBe("photo");
+    const kvacmRank = curatedHomeRes.candidates.findIndex((c) => c.uid === "wh-k81776");
+    expect(kvacmRank).toBeGreaterThanOrEqual(2);
+  });
+
+  it("P1: rejects Wallhaven anime screenshot / TV-cap upscales at 4K and strongly demotes (-18) at 2K", async () => {
+    expect(SCREENSHOT_TAG_PATTERNS.test("anime screenshot")).toBe(true);
+    expect(SCREENSHOT_TAG_PATTERNS.test("tv screenshot")).toBe(true);
+    expect(SCREENSHOT_TAG_PATTERNS.test("anime screencap")).toBe(true);
+    expect(SCREENSHOT_TAG_PATTERNS.test("video game screenshot")).toBe(true);
+    expect(SCREENSHOT_TAG_PATTERNS.test("widescreen")).toBe(false);
+    expect(hasScreenshotTag(["Frieren", "anime", "anime screenshot"])).toBe(true);
+    expect(hasScreenshotTag(["Frieren", "anime", "landscape"])).toBe(false);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "m3okl8",
+                path: "https://w.wallhaven.cc/full/m3/wallhaven-m3okl8.jpg",
+                url: "https://wallhaven.cc/w/m3okl8",
+                category: "anime",
+                file_size: 2_800_000,
+                favorites: 900,
+                colors: ["#222233", "#667788"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "fri002",
+                path: "https://w.wallhaven.cc/full/fr/wallhaven-fri002.jpg",
+                url: "https://wallhaven.cc/w/fri002",
+                category: "anime",
+                file_size: 2_600_000,
+                favorites: 350,
+                colors: ["#223344", "#557799"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/m3okl8")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "Frieren" },
+                { name: "Sousou no Frieren" },
+                { name: "anime" },
+                { name: "anime screenshot" },
+              ],
+              source: "",
+              uploader: { username: "tv_upscaler" },
+              created_at: "2024-02-01 12:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/fri002")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [
+                { name: "Frieren" },
+                { name: "anime" },
+                { name: "night sky" },
+                { name: "scenery" },
+              ],
+              source: "https://www.pixiv.net/artworks/99999",
+              uploader: { username: "illust_curator" },
+              created_at: "2024-02-05 12:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // At 4K (strictAiFilter !== false), anime screenshot wh-m3okl8 is hard-rejected into lowResOrDensity
+    const res4k = await discoverWallpapers({
+      query: "frieren",
+      sources: ["wallhaven"],
+      minResolution: "4k",
+      strictAiFilter: true,
+      limit: 10,
+    });
+    expect(res4k.candidates.map((c) => c.uid)).toEqual(["wh-fri002"]);
+    expect(res4k.filteredStats?.lowResOrDensity).toBeGreaterThanOrEqual(1);
+
+    // At 2K, wh-m3okl8 is kept as fallback but demoted by -18 behind clean illustration wh-fri002
+    clearDiscoveryCache();
+    const res2k = await discoverWallpapers({
+      query: "frieren",
+      sources: ["wallhaven"],
+      minResolution: "2k",
+      strictAiFilter: true,
+      limit: 10,
+    });
+    expect(res2k.candidates.map((c) => c.uid)).toEqual(["wh-fri002", "wh-m3okl8"]);
+    expect(res2k.candidates[0].preScore - res2k.candidates[1].preScore).toBeGreaterThanOrEqual(10);
+
+    // Explicit user query containing "screenshot" preserves the screenshot candidate even at 4K
+    clearDiscoveryCache();
+    const explicitShotRes = await discoverWallpapers({
+      query: "frieren anime screenshot",
+      sources: ["wallhaven"],
+      minResolution: "4k",
+      strictAiFilter: true,
+      limit: 10,
+    });
+    expect(explicitShotRes.candidates.some((c) => c.uid === "wh-m3okl8")).toBe(true);
+  });
+
+  it("P2: juried Wikimedia photos clearly outrank un-juried casual snapshots and penalize raw camera-dump filenames", async () => {
+    // 1. Direct unit checks for RAW_CAMERA_DUMP_TITLE_RE
+    for (const dumpTitle of [
+      "Tokyo_Balcony_R16_05490.jpg",
+      "Kyoto street R16 05490",
+      "IMG_4821.jpg",
+      "DSC_0412.jpg",
+      "DSCF1234 Sunset.jpg",
+      "P1040291.jpg",
+      "Balcony_P10_0452.jpg",
+    ]) {
+      expect(
+        RAW_CAMERA_DUMP_TITLE_RE.test(dumpTitle),
+        `expected camera-dump match for "${dumpTitle}"`,
+      ).toBe(true);
+    }
+    for (const cleanTitle of [
+      "Dolomites_Autumn_Alpenglow_Sunrise.jpg",
+      "Nikon_P1000_Moon.jpg",
+      "Classic_Landscape_1875.jpg",
+      "La_Pie_de_Monet.jpg",
+    ]) {
+      expect(
+        RAW_CAMERA_DUMP_TITLE_RE.test(cleanTitle),
+        `unexpected camera-dump match for "${cleanTitle}"`,
+      ).toBe(false);
+    }
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "901": {
+                  title: "File:Tokyo_Shibuya_Rain_Night.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/9/91/Tokyo_Shibuya_Rain_Night.jpg",
+                      width: 4000,
+                      height: 2250,
+                      size: 2_600_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "Kenji Sato" },
+                        LicenseShortName: { value: "CC BY-SA 4.0" },
+                        Categories: { value: "Quality images|Rain in Tokyo" },
+                      },
+                    },
+                  ],
+                },
+                "902": {
+                  title: "File:Tokyo_Street_Rain_Evening.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/9/92/Tokyo_Street_Rain_Evening.jpg",
+                      width: 5120,
+                      height: 2880,
+                      size: 6_000_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "Casual Photog" },
+                        LicenseShortName: { value: "CC BY 4.0" },
+                        Categories: { value: "Rain in Tokyo" },
+                      },
+                      metadata: [
+                        { name: "Make", value: "SONY" },
+                        { name: "Model", value: "ILCE-7RM3" },
+                        { name: "DateTimeOriginal", value: "2020:10:05 19:30:00" },
+                      ],
+                    },
+                  ],
+                },
+                "903": {
+                  title: "File:Tokyo_Balcony_Wires_R16_05490.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/9/93/Tokyo_Balcony_Wires_R16_05490.jpg",
+                      width: 5120,
+                      height: 2880,
+                      size: 6_000_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "Casual Photog" },
+                        LicenseShortName: { value: "CC BY 4.0" },
+                        Categories: { value: "Rain in Tokyo" },
+                      },
+                      metadata: [
+                        { name: "Make", value: "SONY" },
+                        { name: "Model", value: "ILCE-7RM3" },
+                        { name: "DateTimeOriginal", value: "2020:10:05 19:30:00" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "tokyo rain",
+      sources: ["wikimedia"],
+      limit: 10,
+    });
+
+    expect(res.candidates).toHaveLength(3);
+    // #1: Juried Quality image beats both 5K EXIF un-juried snapshots even without EXIF
+    expect(res.candidates[0].title).toBe("Tokyo Shibuya Rain Night");
+    expect(res.candidates[0].provenance?.isHumanJuried).toBe(true);
+    // #2: Un-juried clean-titled photo beats un-juried camera-dump snapshot (#3) by 6 points
+    expect(res.candidates[1].title).toBe("Tokyo Street Rain Evening");
+    expect(res.candidates[2].title).toBe("Tokyo Balcony Wires R16 05490");
+    expect(res.candidates[0].preScore).toBeGreaterThan(res.candidates[1].preScore);
+    expect(res.candidates[1].preScore - res.candidates[2].preScore).toBeCloseTo(6.0, 1);
+  });
+
+  it("translates 'minimal oled' display-intent queries into canonical Wallhaven minimalism + colors=000000 and boosts true-black swatches", async () => {
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get("q") ?? "";
+        const colors = parsed.searchParams.get("colors") ?? "";
+        // Simulate real Wallhaven: literal "oled" returns 0 results, while "minimalism dark" + 000000 returns true-black art
+        if (/\boled\b/i.test(q)) {
+          return new Response(JSON.stringify({ data: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (q.toLowerCase().includes("minimalism") && colors === "000000") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "oled01",
+                  url: "https://wallhaven.cc/w/oled01",
+                  path: "https://w.wallhaven.cc/full/ol/wallhaven-oled01.png",
+                  thumbs: { large: "https://th.wallhaven.cc/lg/ol/oled01.jpg" },
+                  resolution: "3840x2160",
+                  dimension_x: 3840,
+                  dimension_y: 2160,
+                  file_size: 1_500_000,
+                  favorites: 420,
+                  category: "general",
+                  colors: ["#000000", "#000000", "#424153", "#0066cc", "#999999"],
+                },
+                {
+                  id: "purp02",
+                  url: "https://wallhaven.cc/w/purp02",
+                  path: "https://w.wallhaven.cc/full/pu/wallhaven-purp02.png",
+                  thumbs: { large: "https://th.wallhaven.cc/lg/pu/purp02.jpg" },
+                  resolution: "3840x2160",
+                  dimension_x: 3840,
+                  dimension_y: 2160,
+                  file_size: 2_500_000,
+                  favorites: 420,
+                  category: "general",
+                  colors: ["#993399", "#ea4c88", "#663399", "#cccccc", "#ffffff"],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url.includes("wallhaven.cc/api/v1/w/")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              created_at: "2023-05-01 10:00:00",
+              tags: [{ name: "minimalism" }, { name: "dark" }, { name: "abstract" }],
+              uploader: { username: "oledmaker" },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "minimal oled",
+      mediaProfile: "auto",
+      sources: ["wallhaven"],
+      tone: "any",
+      limit: 10,
+    });
+
+    expect(res.candidates.length).toBeGreaterThanOrEqual(2);
+    expect(res.candidates[0].uid).toBe("wh-oled01");
+    expect(res.candidates[0].preScore).toBeGreaterThan(res.candidates[1].preScore);
+
+    const firstWhUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search"))!;
+    const sp = new URL(firstWhUrl).searchParams;
+    expect(sp.get("colors")).toBe("000000");
+    expect(sp.get("q")?.toLowerCase()).toContain("minimalism");
   });
 });

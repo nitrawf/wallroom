@@ -763,7 +763,11 @@ interface SharpnessCropZone {
   ratio: number;
 }
 
-function evaluateCropZones(crops: NativeCropBuffer[]): {
+function evaluateCropZones(
+  crops: NativeCropBuffer[],
+  fullW: number,
+  fullH: number,
+): {
   sharpness: number;
   noiseFloorLap: number;
   centralCrop: SharpnessCropZone;
@@ -771,6 +775,9 @@ function evaluateCropZones(crops: NativeCropBuffer[]): {
   zones: SharpnessCropZone[];
 } {
   const zones: SharpnessCropZone[] = [];
+  // True ~2x linear / ~4x area oversampled (>6.8K) originals naturally show softer 1:1 sensor/lens MTF
+  // while remaining razor-sharp when downsampled to 4K (~w/2 x h/2 >= 3400x1900).
+  const isOversampled8kClass = fullW >= 6800 && fullH >= 3800;
 
   for (const crop of crops) {
     const gray = rgbaBufferToGray01(crop.rgba, crop.w, crop.h);
@@ -788,7 +795,24 @@ function evaluateCropZones(crops: NativeCropBuffer[]): {
       adjLapLo = Math.max(0.0, lapLo - Math.min(lapLo * 0.35, 3.5 * noiseVar));
     }
 
-    const ratio = Math.min(2.0, Math.sqrt(adjLapHi) / (Math.sqrt(adjLapLo) + 1e-5));
+    const ratio1x = Math.min(2.0, Math.sqrt(adjLapHi) / (Math.sqrt(adjLapLo) + 1e-5));
+    let ratio = ratio1x;
+
+    // Only promote oversampled 8K-class photos whose 1:1 ratio already rules out blurry 2x/4x upscaling (>= 0.46)
+    if (isOversampled8kClass && crop.w >= 128 && crop.h >= 128 && ratio1x >= 0.46) {
+      const qtr = downsampleGrayHalf(lo.data, lo.w, lo.h);
+      const lapQtr = laplacianVariance(qtr.data, qtr.w, qtr.h);
+      let adjLapQtr = lapQtr;
+      if (noiseFloor > 0.006) {
+        const noiseVar = noiseFloor * noiseFloor;
+        adjLapQtr = Math.max(0.0, lapQtr - Math.min(lapQtr * 0.2, 0.85 * noiseVar));
+      }
+      const ratioHalf = Math.min(2.0, Math.sqrt(adjLapLo) / (Math.sqrt(adjLapQtr) + 1e-5));
+      if (ratioHalf >= 0.65) {
+        ratio = Math.max(ratio1x, Math.min(ratioHalf * 0.92, ratio1x + 0.25));
+      }
+    }
+
     zones.push({
       rgba: crop.rgba,
       gray,
@@ -896,7 +920,7 @@ function measureCropBlockiness(crop: SharpnessCropZone): {
     return { ratio: 1.0, activity };
   }
 
-  const ratio = clamp((boundaryMean + 0.0015) / (interiorMean + 0.0015), 0.5, 5.0);
+  const ratio = clamp((boundaryMean + 0.0025) / (interiorMean + 0.0025), 0.5, 5.0);
   return { ratio, activity };
 }
 
@@ -1160,9 +1184,11 @@ function computeProfileFftSnr(profile: Float64Array, n: number): number {
     return false;
   };
 
-  // Compute robust spectral median outside DC/low-freq (<8) and N/8 grid multiples
+  // Exclude DC & low-frequency 1/f macro scene envelope (wavelengths > 16px, k < N/16)
+  // while keeping all Gallagher/Kirchner resampling periodicities (1.07x..16x) in [kMin..N/2]
+  const kMin = Math.max(8, n >> 4);
   const bgVals: number[] = [];
-  for (let k = 8; k < half; k++) {
+  for (let k = kMin; k < half; k++) {
     if (!isNearMult8(k)) {
       bgVals.push(mag[k]);
     }
@@ -1181,7 +1207,7 @@ function computeProfileFftSnr(profile: Float64Array, n: number): number {
   const hasJpegGrid = jpegFundPeak > 3.0 * median;
 
   let maxPeak = 0.0;
-  for (let k = 8; k <= half; k++) {
+  for (let k = kMin; k <= half; k++) {
     // Always mask odd multiples of N/8 (N/8, 3*N/8) — native 8x8 JPEG block grid
     if (Math.abs(k - step8) <= 1 || Math.abs(k - 3 * step8) <= 1) {
       continue;
@@ -1314,7 +1340,7 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
     }
     const negFarMean = negFarSum / 6.0;
     negFarHf /= 6.0;
-    const negFarCalm = negFarMax - negFarMin < 0.042 && negFarHf < 0.005;
+    const negFarCalm = negFarMax - negFarMin < 0.028 && negFarHf < 0.003;
 
     if (negFarCalm) {
       let negNearHf = 0.0;
@@ -1324,6 +1350,8 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
       let negNearMaxStep = 0.0;
       let negOscCount = 0;
       let negOuterOsc = false;
+      let negReversals = 0;
+      let negPrevSign = 0;
       for (let k = -5; k <= -2; k++) {
         const v = sample(k);
         const l = sample(k - 1);
@@ -1333,30 +1361,37 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
         if (v > negNearMax) negNearMax = v;
         const localHf = Math.abs(v - 0.5 * (l + r));
         negNearHf += localHf;
-        if (localHf >= 0.0045) {
+        if (localHf >= 0.005) {
           negOscCount++;
           if (k <= -4) negOuterOsc = true;
         }
-        const st = Math.max(Math.abs(v - l), Math.abs(v - r));
+        const dl = v - l;
+        if (Math.abs(dl) >= 0.004) {
+          const s = dl > 0 ? 1 : -1;
+          if (negPrevSign !== 0 && s !== negPrevSign) negReversals++;
+          negPrevSign = s;
+        }
+        const st = Math.max(Math.abs(dl), Math.abs(v - r));
         if (st > negNearMaxStep) negNearMaxStep = st;
       }
       negNearHf *= 0.25;
       const negNearMean = negNearSum * 0.25;
-      // Exclude crossing into a textured object/sliver or another strong line inside 2..5px
+      // Exclude crossing into a textured object/brushstroke/sliver inside 2..5px
       if (
-        negNearMaxStep < 0.16 &&
-        negNearMax - negNearMin < 0.18 &&
-        Math.abs(negNearMean - negFarMean) < 0.045
+        negNearMaxStep < 0.11 &&
+        negNearMax - negNearMin < 0.14 &&
+        Math.abs(negNearMean - negFarMean) < 0.032
       ) {
         calmSideCount++;
         const ratio = (negNearHf + 0.0008) / (negFarHf + 0.0008);
         const excess = Math.max(0.0, negNearHf - negFarHf);
         const trueBipolarRing =
-          negNearMax > negFarMean + 0.005 &&
-          negNearMin < negFarMean - 0.005 &&
+          negNearMax > negFarMean + 0.0055 &&
+          negNearMin < negFarMean - 0.0055 &&
           negOscCount >= 2 &&
+          negReversals >= 2 &&
           negOuterOsc;
-        if (trueBipolarRing && negNearHf >= 0.0055 && ratio >= 2.2) {
+        if (trueBipolarRing && negNearHf >= 0.006 && ratio >= 2.8) {
           mosquitoSideCount++;
           mosquitoExcessSum += excess;
           mosquitoRatioSum += ratio;
@@ -1378,7 +1413,7 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
     }
     const posFarMean = posFarSum / 6.0;
     posFarHf /= 6.0;
-    const posFarCalm = posFarMax - posFarMin < 0.042 && posFarHf < 0.005;
+    const posFarCalm = posFarMax - posFarMin < 0.028 && posFarHf < 0.003;
 
     if (posFarCalm) {
       let posNearHf = 0.0;
@@ -1388,6 +1423,8 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
       let posNearMaxStep = 0.0;
       let posOscCount = 0;
       let posOuterOsc = false;
+      let posReversals = 0;
+      let posPrevSign = 0;
       for (let k = 3; k <= 6; k++) {
         const v = sample(k);
         const l = sample(k - 1);
@@ -1397,29 +1434,36 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
         if (v > posNearMax) posNearMax = v;
         const localHf = Math.abs(v - 0.5 * (l + r));
         posNearHf += localHf;
-        if (localHf >= 0.0045) {
+        if (localHf >= 0.005) {
           posOscCount++;
           if (k >= 5) posOuterOsc = true;
         }
-        const st = Math.max(Math.abs(v - l), Math.abs(v - r));
+        const dl = v - l;
+        if (Math.abs(dl) >= 0.004) {
+          const s = dl > 0 ? 1 : -1;
+          if (posPrevSign !== 0 && s !== posPrevSign) posReversals++;
+          posPrevSign = s;
+        }
+        const st = Math.max(Math.abs(dl), Math.abs(v - r));
         if (st > posNearMaxStep) posNearMaxStep = st;
       }
       posNearHf *= 0.25;
       const posNearMean = posNearSum * 0.25;
       if (
-        posNearMaxStep < 0.16 &&
-        posNearMax - posNearMin < 0.18 &&
-        Math.abs(posNearMean - posFarMean) < 0.045
+        posNearMaxStep < 0.11 &&
+        posNearMax - posNearMin < 0.14 &&
+        Math.abs(posNearMean - posFarMean) < 0.032
       ) {
         calmSideCount++;
         const ratio = (posNearHf + 0.0008) / (posFarHf + 0.0008);
         const excess = Math.max(0.0, posNearHf - posFarHf);
         const trueBipolarRing =
-          posNearMax > posFarMean + 0.005 &&
-          posNearMin < posFarMean - 0.005 &&
+          posNearMax > posFarMean + 0.0055 &&
+          posNearMin < posFarMean - 0.0055 &&
           posOscCount >= 2 &&
+          posReversals >= 2 &&
           posOuterOsc;
-        if (trueBipolarRing && posNearHf >= 0.0055 && ratio >= 2.2) {
+        if (trueBipolarRing && posNearHf >= 0.006 && ratio >= 2.8) {
           mosquitoSideCount++;
           mosquitoExcessSum += excess;
           mosquitoRatioSum += ratio;
@@ -1477,12 +1521,16 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
       overDark = Math.max(0.0, hiPlat.min - Math.min(p1, p2, p3));
     }
 
-    // Require bipolar ringing (both bright overshoot & dark undershoot) OR bright overshoot halo,
-    // so genuine dark anime ink outlines between two cel fills never false-trigger as sharpening halos!
-    const isHalo = (overBright > 0.02 && overDark > 0.02) || overBright > 0.045;
+    // Require genuine BIPOLAR ringing (both bright overshoot AND dark undershoot, bounded
+    // relative to step height) so thin sunlit leaves/pine needles/stars/specular edges
+    // and dark anime ink outlines never false-trigger as sharpening halos.
+    const isHalo =
+      overBright > 0.025 &&
+      overDark > 0.025 &&
+      Math.max(overBright, overDark) <= stepH * 1.15;
     const over = isHalo ? overBright + overDark : 0.0;
     const rel = over / (stepH + 0.04);
-    if (rel > 0.065) {
+    if (rel > 0.1) {
       overshootEdgeCount++;
       overshootSum += rel;
     }
@@ -1536,26 +1584,28 @@ function computeEdgeRingingScore(crop: SharpnessCropZone): number {
   }
 
   let haloScore = 0.0;
-  if (stepEdgeCount >= 16) {
+  if (stepEdgeCount >= 24) {
     const frac = overshootEdgeCount / stepEdgeCount;
     const meanRel = overshootEdgeCount > 0 ? overshootSum / overshootEdgeCount : 0.0;
+    const edgeConf = clamp((stepEdgeCount - 20) / 80.0, 0.0, 1.0);
+    const effFrac = clamp((frac - 0.08) / 0.82, 0.0, 1.0);
     haloScore = clamp(
-      frac * 92.0 +
-        clamp((meanRel - 0.065) * 260.0, 0.0, 45.0) * clamp(frac * 2.5, 0.0, 1.0),
+      (effFrac * 70.0 + clamp((meanRel - 0.12) * 90.0, 0.0, 35.0) * effFrac) * edgeConf,
       0.0,
       100.0,
     );
   }
 
   let mosquitoScore = 0.0;
-  if (calmSideCount >= 20 && mosquitoSideCount > 0) {
+  if (calmSideCount >= 32 && mosquitoSideCount > 0) {
     const mFrac = mosquitoSideCount / calmSideCount;
     const meanExcess = mosquitoExcessSum / mosquitoSideCount;
     const meanRatio = mosquitoRatioSum / mosquitoSideCount;
-    const ampPart = clamp((meanExcess - 0.003) * 2800.0, 0.0, 56.0);
-    const ratioPart = clamp((meanRatio - 2.0) * 14.0, 0.0, 44.0);
-    const coverageScale = clamp(mFrac / 0.22, 0.0, 1.0);
-    mosquitoScore = clamp((ampPart + ratioPart) * coverageScale, 0.0, 100.0);
+    const calmConf = clamp((calmSideCount - 24) / 76.0, 0.0, 1.0);
+    const ampPart = clamp((meanExcess - 0.004) * 2400.0, 0.0, 56.0);
+    const ratioPart = clamp((meanRatio - 2.4) * 14.0, 0.0, 44.0);
+    const coverageScale = clamp((mFrac - 0.08) / 0.36, 0.0, 1.0);
+    mosquitoScore = clamp((ampPart + ratioPart) * coverageScale * calmConf, 0.0, 100.0);
   }
 
   return round1(
@@ -1809,6 +1859,238 @@ function detectMuseumBorder(rgbaSmall: Uint8ClampedArray, sw: number, sh: number
     (Math.abs(mid.mean - borderMean) > 0.06 || mid.std > maxEdgeStd * 4.0);
 
   return all4UniformMat;
+}
+
+// ---------------------------------------------------------------------------
+// Native-Resolution Thin 4-Edge Frame Border Detector (2..20px Screenshot Bezel)
+// ---------------------------------------------------------------------------
+
+export interface NativeEdgeStrips {
+  /** Top strip: width = sampleLen, height = stripDepth (row 0 = top outer edge) */
+  top: Uint8ClampedArray;
+  /** Bottom strip: width = sampleLen, height = stripDepth (row stripDepth-1 = bottom outer edge) */
+  bottom: Uint8ClampedArray;
+  /** Left strip: width = stripDepth, height = sampleLen (col 0 = left outer edge) */
+  left: Uint8ClampedArray;
+  /** Right strip: width = stripDepth, height = sampleLen (col stripDepth-1 = right outer edge) */
+  right: Uint8ClampedArray;
+  sampleLen: number;
+  stripDepth: number;
+}
+
+function extractNativeEdgeStripsFromRgba(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): NativeEdgeStrips | undefined {
+  const minDim = Math.min(width, height);
+  const stripDepth = Math.min(24, Math.floor(minDim / 8));
+  const sampleLen = Math.min(256, minDim);
+  if (stripDepth < 8 || sampleLen < 32) {
+    return undefined;
+  }
+
+  const top = new Uint8ClampedArray(sampleLen * stripDepth * 4);
+  const bottom = new Uint8ClampedArray(sampleLen * stripDepth * 4);
+  const left = new Uint8ClampedArray(stripDepth * sampleLen * 4);
+  const right = new Uint8ClampedArray(stripDepth * sampleLen * 4);
+
+  for (let d = 0; d < stripDepth; d++) {
+    const topRowOff = d * width * 4;
+    const botRowOff = (height - stripDepth + d) * width * 4;
+    const dstRowOff = d * sampleLen * 4;
+    for (let i = 0; i < sampleLen; i++) {
+      const sx = Math.min(width - 1, Math.floor(((i + 0.5) * width) / sampleLen));
+      const tSrc = topRowOff + sx * 4;
+      const bSrc = botRowOff + sx * 4;
+      const dst = dstRowOff + i * 4;
+      top[dst] = rgba[tSrc];
+      top[dst + 1] = rgba[tSrc + 1];
+      top[dst + 2] = rgba[tSrc + 2];
+      top[dst + 3] = 255;
+      bottom[dst] = rgba[bSrc];
+      bottom[dst + 1] = rgba[bSrc + 1];
+      bottom[dst + 2] = rgba[bSrc + 2];
+      bottom[dst + 3] = 255;
+    }
+  }
+
+  for (let i = 0; i < sampleLen; i++) {
+    const sy = Math.min(height - 1, Math.floor(((i + 0.5) * height) / sampleLen));
+    const srcRowOff = sy * width * 4;
+    const dstRowOff = i * stripDepth * 4;
+    for (let d = 0; d < stripDepth; d++) {
+      const lSrc = srcRowOff + d * 4;
+      const rSrc = srcRowOff + (width - stripDepth + d) * 4;
+      const dst = dstRowOff + d * 4;
+      left[dst] = rgba[lSrc];
+      left[dst + 1] = rgba[lSrc + 1];
+      left[dst + 2] = rgba[lSrc + 2];
+      left[dst + 3] = 255;
+      right[dst] = rgba[rSrc];
+      right[dst + 1] = rgba[rSrc + 1];
+      right[dst + 2] = rgba[rSrc + 2];
+      right[dst + 3] = 255;
+    }
+  }
+
+  return { top, bottom, left, right, sampleLen, stripDepth };
+}
+
+/**
+ * Detect a thin (2..20px) uniform matte dark/light frame border surrounding all 4
+ * outer edges at native pixel resolution (e.g. TV anime screenshot bezels that get
+ * averaged away on a 480x270 preview). Requires a sharp inward step discontinuity into
+ * actual image content so dark OLED wallpapers and night skies never false-trigger.
+ */
+export function detectThinFrameBorderFromStrips(strips: NativeEdgeStrips | undefined): boolean {
+  if (!strips) return false;
+  const { top, bottom, left, right, sampleLen, stripDepth } = strips;
+  if (stripDepth < 8 || sampleLen < 32) return false;
+
+  const inv255 = 1.0 / 255.0;
+
+  interface EdgeLineStat {
+    r: number;
+    g: number;
+    b: number;
+    luma: number;
+    std: number;
+  }
+
+  const measureSide = (
+    readPixel: (depthFromOuter: number, sampleIdx: number) => [number, number, number],
+  ) => {
+    const lines: EdgeLineStat[] = [];
+    for (let d = 0; d < stripDepth; d++) {
+      let rSum = 0.0;
+      let gSum = 0.0;
+      let bSum = 0.0;
+      let lSum = 0.0;
+      let lSqSum = 0.0;
+      for (let i = 0; i < sampleLen; i++) {
+        const [r8, g8, b8] = readPixel(d, i);
+        const r = r8 * inv255;
+        const g = g8 * inv255;
+        const b = b8 * inv255;
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        rSum += r;
+        gSum += g;
+        bSum += b;
+        lSum += l;
+        lSqSum += l * l;
+      }
+      const invN = 1.0 / sampleLen;
+      const luma = lSum * invN;
+      const std = Math.sqrt(Math.max(0.0, lSqSum * invN - luma * luma));
+      lines.push({ r: rSum * invN, g: gSum * invN, b: bSum * invN, luma, std });
+    }
+
+    const outer = lines[0];
+    if (outer.std >= 0.015) {
+      return null;
+    }
+
+    let thickness = 1;
+    for (let d = 1; d < stripDepth; d++) {
+      const ln = lines[d];
+      const colorDiff =
+        Math.abs(ln.r - outer.r) + Math.abs(ln.g - outer.g) + Math.abs(ln.b - outer.b);
+      if (ln.std < 0.015 && colorDiff < 0.045) {
+        thickness++;
+      } else {
+        break;
+      }
+    }
+
+    // Must be a thin frame (2..stripDepth-3 px) with real interior content immediately after it
+    if (thickness < 2 || thickness > stripDepth - 3) {
+      return null;
+    }
+
+    let maxJumpLuma = 0.0;
+    let maxInnerStd = 0.0;
+    const innerEnd = Math.min(stripDepth, thickness + 3);
+    for (let d = thickness; d < innerEnd; d++) {
+      const dl = Math.abs(lines[d].luma - outer.luma);
+      if (dl > maxJumpLuma) maxJumpLuma = dl;
+      if (lines[d].std > maxInnerStd) maxInnerStd = lines[d].std;
+    }
+
+    return {
+      r: outer.r,
+      g: outer.g,
+      b: outer.b,
+      luma: outer.luma,
+      std0: outer.std,
+      chromaSpan: Math.max(outer.r, outer.g, outer.b) - Math.min(outer.r, outer.g, outer.b),
+      thickness,
+      maxJumpLuma,
+      maxInnerStd,
+    };
+  };
+
+  const sTop = measureSide((d, i) => {
+    const o = (d * sampleLen + i) * 4;
+    return [top[o], top[o + 1], top[o + 2]];
+  });
+  const sBot = measureSide((d, i) => {
+    const o = ((stripDepth - 1 - d) * sampleLen + i) * 4;
+    return [bottom[o], bottom[o + 1], bottom[o + 2]];
+  });
+  const sLeft = measureSide((d, i) => {
+    const o = (i * stripDepth + d) * 4;
+    return [left[o], left[o + 1], left[o + 2]];
+  });
+  const sRight = measureSide((d, i) => {
+    const o = (i * stripDepth + (stripDepth - 1 - d)) * 4;
+    return [right[o], right[o + 1], right[o + 2]];
+  });
+
+  if (!sTop || !sBot || !sLeft || !sRight) {
+    return false;
+  }
+
+  const sides = [sTop, sBot, sLeft, sRight];
+  const minThick = Math.min(sTop.thickness, sBot.thickness, sLeft.thickness, sRight.thickness);
+  const maxThick = Math.max(sTop.thickness, sBot.thickness, sLeft.thickness, sRight.thickness);
+  if (maxThick > minThick * 3 + 2) {
+    return false;
+  }
+
+  let maxPairColorDiff = 0.0;
+  let maxChromaSpan = 0.0;
+  let avgLuma = 0.0;
+  let avgJump = 0.0;
+  let sharpSides = 0;
+
+  for (let i = 0; i < 4; i++) {
+    const si = sides[i];
+    if (si.chromaSpan > maxChromaSpan) maxChromaSpan = si.chromaSpan;
+    avgLuma += si.luma * 0.25;
+    avgJump += si.maxJumpLuma * 0.25;
+    if (si.maxJumpLuma >= 0.1 || si.maxInnerStd >= 0.05) {
+      sharpSides++;
+    }
+    for (let j = i + 1; j < 4; j++) {
+      const sj = sides[j];
+      const diff = Math.abs(si.r - sj.r) + Math.abs(si.g - sj.g) + Math.abs(si.b - sj.b);
+      if (diff > maxPairColorDiff) maxPairColorDiff = diff;
+    }
+  }
+
+  const isDarkOrLightBezel = maxChromaSpan < 0.25 && (avgLuma < 0.18 || avgLuma > 0.86);
+  const isCrispSolidFrame =
+    Math.max(sTop.std0, sBot.std0, sLeft.std0, sRight.std0) < 0.008 &&
+    maxPairColorDiff < 0.04 &&
+    sharpSides === 4 &&
+    avgJump >= 0.2;
+  return (
+    (isDarkOrLightBezel || isCrispSolidFrame) &&
+    maxPairColorDiff < 0.06 &&
+    sharpSides >= 3 &&
+    avgJump >= 0.15
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -3279,6 +3561,7 @@ interface PreparedPipelineInput {
   learnedThresholds?: LearnedThresholds;
   precomputedLabSmall?: Float32Array;
   precomputedTileGrid?: { tileActivities: Float32Array; activeTileRatio: number };
+  hasThinFrameBorder?: boolean;
 }
 
 function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
@@ -3425,7 +3708,7 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
 
   // 5. Native 1:1 Crop Metrics: Multi-Zone Sharpness, Immerkær Noise Floor,
   //    Multi-Period Blockiness, 1D FFT Resampling, Edge Ringing & Banding
-  const { sharpness, noiseFloorLap, centralCrop, bestCrop, zones } = evaluateCropZones(crops);
+  const { sharpness, noiseFloorLap, centralCrop, bestCrop, zones } = evaluateCropZones(crops, w, h);
   const { blockinessRatio, upscaledBlockPeriod } = computeBlockinessAndPeriod(
     centralCrop,
     bestCrop,
@@ -3511,6 +3794,7 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
 
   const hasMuseumBorder =
     resolvedProfile === "art" ? detectMuseumBorder(smallRgba, sw, sh) : false;
+  const hasThinFrameBorder = Boolean(p.hasThinFrameBorder);
 
   const letterboxPen = !theme.oledBlack && hasUniformLetterbox ? 18.0 : 0.0;
 
@@ -3748,6 +4032,12 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     let rejectReason = "";
     let rejectedByGate: RejectGateId | undefined;
 
+    const isTaggedAnimeScreenshot = Boolean(
+      provenance?.tags?.some((t) =>
+        /\b(?:anime\s+screenshot|tv\s+screenshot|screencap|screen\s*cap)\b/i.test(t),
+      ),
+    );
+
     if (forensics?.aiDetected) {
       rejectReason = `AI metadata detected (${forensics.aiReasons[0] ?? "AI signature"})`;
       rejectedByGate = "forensics_ai";
@@ -3787,6 +4077,24 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     } else if (resolvedProfile === "digital" && bandingIndex >= 65.0) {
       rejectReason = `Visible 8-bit gradient banding (${Math.round(bandingIndex)}/100)`;
       rejectedByGate = "banding";
+    } else if (
+      strict &&
+      resolvedProfile === "anime" &&
+      (w >= 3200 || h >= 1800) &&
+      isTaggedAnimeScreenshot &&
+      (hasThinFrameBorder || bandingIndex >= 35.0 || noiseFloorLap <= 0.0012 || sharpness < 0.48)
+    ) {
+      rejectReason = "Upscaled TV anime screenshot (synthetic/denoised 4K upscale)";
+      rejectedByGate = "upscaled_fft";
+    } else if (
+      strict &&
+      resolvedProfile === "anime" &&
+      (w >= 3200 || h >= 1800) &&
+      bandingIndex >= 55.0 &&
+      noiseFloorLap <= 0.0008
+    ) {
+      rejectReason = `Heavy gradient banding / over-denoised anime upscale (${Math.round(bandingIndex)}/100)`;
+      rejectedByGate = "banding";
     } else if (strict && (w >= 2560 || h >= 2560) && sharpness < thresholds.sharpnessMin) {
       rejectReason = `Upscaled or soft at native 1:1 (sharpness ${sharpness.toFixed(2)}×)`;
       rejectedByGate = "sharpness";
@@ -3798,8 +4106,11 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     ) {
       rejectReason = `Upscaled resampling artifact detected (FFT SNR ${resamplingSpikeSnr.toFixed(1)}×)`;
       rejectedByGate = "upscaled_fft";
-    } else if (strict && resolvedProfile === "art" && hasMuseumBorder) {
-      rejectReason = "Museum mat or picture frame border detected";
+    } else if (strict && (hasThinFrameBorder || (resolvedProfile === "art" && hasMuseumBorder))) {
+      rejectReason =
+        resolvedProfile === "art"
+          ? "Museum mat or picture frame border detected"
+          : "Thin frame border detected around image edges";
       rejectedByGate = "museum_border";
     } else if (tone === "dark" && meanLuma > 0.58) {
       rejectReason = `Too bright for Dark tone filter (luma ${Math.round(meanLuma * 100)}%)`;
@@ -4295,6 +4606,10 @@ export function analyzeImageData(
     y0: rect.y0,
   }));
 
+  const hasThinFrameBorder = detectThinFrameBorderFromStrips(
+    extractNativeEdgeStripsFromRgba(rgba, w, h),
+  );
+
   return runPreparedAnalysis({
     smallRgba,
     smallW: sw,
@@ -4324,6 +4639,7 @@ export function analyzeImageData(
     learnedThresholds: opts?.learnedThresholds,
     precomputedLabSmall: labSmall,
     precomputedTileGrid: tileGrid,
+    hasThinFrameBorder,
   });
 }
 
@@ -4338,6 +4654,7 @@ export interface AnalyzeCuratorCropsInput {
   mimeType?: string;
   rawBytes?: Uint8Array | ArrayBuffer;
   precomputedForensics?: ForensicsReport;
+  hasThinFrameBorder?: boolean;
 }
 
 export interface AnalyzeCuratorCropsOptions {
@@ -4419,6 +4736,7 @@ export function analyzeCuratorCrops(
     minWidth: opts?.minWidth,
     minHeight: opts?.minHeight,
     learnedThresholds: opts?.learnedThresholds,
+    hasThinFrameBorder: input.hasThinFrameBorder,
   });
 }
 
