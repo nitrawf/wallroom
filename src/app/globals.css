@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --bg-void: #0b0c0e;
   --bg-stage: #000000;
   --bg-panel: #111317;
@@ -10,8 +11,8 @@
   --border-strong: #343a47;
 
   --ink-primary: #eceef2;
-  --ink-secondary: #9aa2b1;
-  --ink-muted: #646c7b;
+  --ink-secondary: #a2aab8;
+  --ink-muted: #828b9c;
 
   --accent: #e5a044;
   --accent-dim: rgba(229, 160, 68, 0.14);

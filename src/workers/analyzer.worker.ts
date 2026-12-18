@@ -1,10 +1,22 @@
-import { analyzeImageData, recomputeWidgetQuietScore } from "../lib/analyzer";
+import {
+  analyzeCuratorCrops,
+  analyzeImageData,
+  buildForensicsEarlyRejectReport,
+  computeSalientCropRectsFromSmall,
+  recomputeWidgetQuietScore,
+  type NativeCropBuffer,
+} from "../lib/analyzer";
+import { inspectImageForensicsAsync } from "../lib/forensics";
 import { applyLutTrilinearRgb, buildOklabLut, encodePng16Bit } from "../lib/oklab";
 import type {
   HarmonizeSettings,
   LayoutPreset,
+  LearnedThresholds,
+  MediaProfileFilter,
+  ProvenanceInfo,
   QualityReport,
   ThemePaletteSpec,
+  ToneFilter,
 } from "../lib/types";
 
 export interface AnalyzeWorkerRequest {
@@ -15,10 +27,34 @@ export interface AnalyzeWorkerRequest {
   height: number;
   fileSize: number;
   mimeType?: string;
+  rawBytes?: ArrayBuffer;
   theme: ThemePaletteSpec;
   layout: LayoutPreset;
   allowSub4k?: boolean;
   computeGradedProjection?: boolean;
+  mode?: "curator" | "theme";
+  tone?: ToneFilter;
+  strict?: boolean;
+  mediaProfile?: MediaProfileFilter;
+  query?: string;
+  learnedThresholds?: LearnedThresholds;
+  provenance?: ProvenanceInfo;
+  minWidth?: number;
+  minHeight?: number;
+}
+
+export interface AuditBlobWorkerRequest {
+  id: number;
+  type: "auditBlob";
+  blob: Blob;
+  tone?: ToneFilter;
+  strict?: boolean;
+  mediaProfile?: MediaProfileFilter;
+  query?: string;
+  provenance?: ProvenanceInfo;
+  minWidth?: number;
+  minHeight?: number;
+  learnedThresholds?: LearnedThresholds;
 }
 
 export interface RecomputeLayoutWorkerRequest {
@@ -42,6 +78,7 @@ export interface Export16BitWorkerRequest {
 
 export type AnalyzerWorkerRequest =
   | AnalyzeWorkerRequest
+  | AuditBlobWorkerRequest
   | RecomputeLayoutWorkerRequest
   | Export16BitWorkerRequest;
 
@@ -109,6 +146,152 @@ function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
+async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promise<QualityReport> {
+  // 1. Read raw bytes & run full async binary forensics FIRST (zTXt/iTXt + stealth LSB + C2PA)
+  const rawBytes = await msg.blob.arrayBuffer();
+  const forensics = await inspectImageForensicsAsync(rawBytes);
+
+  if (forensics.aiDetected || forensics.upscalerDetected) {
+    return buildForensicsEarlyRejectReport(forensics, msg.blob.size, {
+      mediaProfile: msg.mediaProfile,
+    });
+  }
+
+  // 2. Decode off-main-thread via ImageBitmap + OffscreenCanvas (~3.5 MiB peak instead of 31-91 MiB)
+  if (typeof createImageBitmap === "undefined" || typeof OffscreenCanvas === "undefined") {
+    throw new Error("OFFSCREEN_CANVAS_UNAVAILABLE");
+  }
+
+  const bitmap = await createImageBitmap(msg.blob);
+  try {
+    const w = bitmap.width;
+    const h = bitmap.height;
+
+    if (
+      (msg.minWidth !== undefined && w < msg.minWidth) ||
+      (msg.minHeight !== undefined && h < msg.minHeight)
+    ) {
+      const reqW = msg.minWidth ?? 0;
+      const reqH = msg.minHeight ?? 0;
+      const reason = `Below minimum resolution (${w}x${h}, need ${reqW}x${reqH})`;
+      return {
+        width: w,
+        height: h,
+        fileSize: msg.blob.size,
+        dhash: "",
+        totalScore: 0,
+        qualityScore: 0,
+        conformityScore: 0,
+        gradedConformity: 0,
+        barLegibility: 0,
+        widgetQuietScore: 0,
+        sharpness: 0,
+        activeTileRatio: 0,
+        uniqueColorBins: 0,
+        meanLuma: 0,
+        darkRatio: 0,
+        pureBlackPct: 0,
+        meanChroma: 0,
+        oledBandingPct: 0,
+        lightGlarePct: 0,
+        kbPerMp:
+          msg.blob.size > 0
+            ? Math.round((msg.blob.size / 1024 / Math.max(1, (w * h) / 1_000_000)) * 10) / 10
+            : 0,
+        hasUniformLetterbox: false,
+        aiSubScores: { hyperSat: 0, neonPush: 0, plastic: 0, hdrGlare: 0 },
+        blockinessRatio: 1,
+        resamplingSpikeSnr: 0,
+        noiseFloorLap: 0,
+        edgeRingingScore: 0,
+        bandingIndex: 0,
+        logoSlabScore: 0,
+        aiSlopScore: 0,
+        negativeSpaceScore: 0,
+        warmCoolBias: 0,
+        humanQualityScore: 0,
+        forensics,
+        verdict: "rejected",
+        verdictReasons: [reason],
+        rejectedByGate: "resolution",
+        rejected: true,
+        rejectReason: reason,
+        badges: [],
+        hygieneNotes: [],
+        dominantHex: [],
+      };
+    }
+
+    // Draw 1 downscaled preview (480x270 landscape or 270x480 portrait -> ~0.5 MiB)
+    const isPortrait = h > w;
+    const sw = w > 560 || h > 320 ? (isPortrait ? 270 : 480) : Math.max(16, w);
+    const sh = w > 560 || h > 320 ? (isPortrait ? 480 : 270) : Math.max(10, h);
+
+    const smallCanvas = new OffscreenCanvas(sw, sh);
+    const smallCtx = smallCanvas.getContext("2d", { willReadFrequently: true });
+    if (!smallCtx) {
+      throw new Error("OFFSCREEN_CANVAS_UNAVAILABLE");
+    }
+    smallCtx.drawImage(bitmap, 0, 0, sw, sh);
+    const smallRgba = smallCtx.getImageData(0, 0, sw, sh).data;
+
+    // Pick center + top-2 salient 512x512 native 1:1 crops
+    const cropRects = computeSalientCropRectsFromSmall(smallRgba, sw, sh, w, h, 512);
+    const crops: NativeCropBuffer[] = [];
+
+    const maxCw = cropRects.reduce((m, r) => Math.max(m, r.cw), 1);
+    const maxCh = cropRects.reduce((m, r) => Math.max(m, r.ch), 1);
+    const cropCanvas = new OffscreenCanvas(maxCw, maxCh);
+    const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: true });
+    if (!cropCtx) {
+      throw new Error("OFFSCREEN_CANVAS_UNAVAILABLE");
+    }
+
+    for (const rect of cropRects) {
+      cropCtx.clearRect(0, 0, rect.cw, rect.ch);
+      cropCtx.drawImage(bitmap, rect.x0, rect.y0, rect.cw, rect.ch, 0, 0, rect.cw, rect.ch);
+      const data = cropCtx.getImageData(0, 0, rect.cw, rect.ch).data;
+      crops.push({
+        rgba: data,
+        w: rect.cw,
+        h: rect.ch,
+        x0: rect.x0,
+        y0: rect.y0,
+      });
+    }
+
+    return analyzeCuratorCrops(
+      {
+        smallRgba,
+        smallW: sw,
+        smallH: sh,
+        crops,
+        width: w,
+        height: h,
+        fileSize: msg.blob.size,
+        mimeType: msg.blob.type,
+        precomputedForensics: forensics,
+      },
+      {
+        tone: msg.tone,
+        strict: msg.strict,
+        mediaProfile: msg.mediaProfile,
+        query: msg.query,
+        provenance: msg.provenance,
+        minWidth: msg.minWidth,
+        minHeight: msg.minHeight,
+        learnedThresholds: msg.learnedThresholds,
+      },
+    );
+  } finally {
+    try {
+      bitmap.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
 workerScope.onmessage = async (event: MessageEvent<AnalyzerWorkerRequest>) => {
@@ -134,8 +317,29 @@ workerScope.onmessage = async (event: MessageEvent<AnalyzerWorkerRequest>) => {
           {
             allowSub4k: msg.allowSub4k,
             computeGradedProjection: msg.computeGradedProjection,
-          }
+            mode: msg.mode,
+            tone: msg.tone,
+            strict: msg.strict,
+            mediaProfile: msg.mediaProfile,
+            query: msg.query,
+            learnedThresholds: msg.learnedThresholds,
+            rawBytes: msg.rawBytes,
+            provenance: msg.provenance,
+            minWidth: msg.minWidth,
+            minHeight: msg.minHeight,
+          },
         );
+        const response: AnalyzeWorkerSuccess = {
+          id: msg.id,
+          ok: true,
+          report,
+        };
+        workerScope.postMessage(response);
+        break;
+      }
+
+      case "auditBlob": {
+        const report = await auditBlobWithOffscreenCanvas(msg);
         const response: AnalyzeWorkerSuccess = {
           id: msg.id,
           ok: true,
@@ -151,7 +355,7 @@ workerScope.onmessage = async (event: MessageEvent<AnalyzerWorkerRequest>) => {
           rgba,
           msg.width,
           msg.height,
-          msg.layout
+          msg.layout,
         );
         const response: RecomputeLayoutWorkerSuccess = {
           id: msg.id,
@@ -186,7 +390,7 @@ workerScope.onmessage = async (event: MessageEvent<AnalyzerWorkerRequest>) => {
           msg.height,
           lut,
           EXPORT_LUT_GRID_SIZE,
-          { oledBlack: msg.settings.oledBlack }
+          { oledBlack: msg.settings.oledBlack },
         );
 
         const pngBytes = await encodePng16Bit(rgbFloat, msg.width, msg.height);

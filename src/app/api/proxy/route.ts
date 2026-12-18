@@ -15,6 +15,37 @@ const PROXY_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 3;
 const MAGIC_PEEK_BYTES = 16;
 
+function isLocalHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+}
+
+function validateSameOriginHeader(
+  rawHeader: string,
+  requestHost: string,
+): { ok: true; origin: string } | { ok: false } {
+  const trimmed = rawHeader.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") {
+    return { ok: false };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false };
+  }
+  if (
+    parsed.host.toLowerCase() === requestHost.toLowerCase() ||
+    isLocalHostname(parsed.hostname)
+  ) {
+    return { ok: true, origin: parsed.origin };
+  }
+  return { ok: false };
+}
+
 function fireUnsplashTrackPing(trackParam: string | null): void {
   if (!trackParam) return;
   const accessKey = (process.env.UNSPLASH_ACCESS_KEY ?? "").trim();
@@ -55,7 +86,7 @@ async function fetchWithValidatedRedirects(
       method: "GET",
       headers: {
         "User-Agent": WALLROOM_USER_AGENT,
-        Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+        Accept: "image/webp,image/png,image/jpeg,image/*;q=0.8",
       },
       redirect: "manual",
       signal,
@@ -113,7 +144,34 @@ function resolveResponseContentType(upstreamHeader: string | null, head: Uint8Ar
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const { searchParams } = new URL(req.url);
+  const reqUrl = new URL(req.url);
+  const reqHost = reqUrl.host;
+
+  let validatedOrigin: string | null = null;
+  const originHeader = req.headers.get("origin");
+  if (originHeader !== null && originHeader.trim() !== "") {
+    const originCheck = validateSameOriginHeader(originHeader, reqHost);
+    if (!originCheck.ok) {
+      return NextResponse.json(
+        { error: "Cross-origin proxy requests are forbidden" },
+        { status: 403 },
+      );
+    }
+    validatedOrigin = originCheck.origin;
+  }
+
+  const refererHeader = req.headers.get("referer");
+  if (refererHeader !== null && refererHeader.trim() !== "") {
+    const refererCheck = validateSameOriginHeader(refererHeader, reqHost);
+    if (!refererCheck.ok) {
+      return NextResponse.json(
+        { error: "Cross-site proxy requests are forbidden" },
+        { status: 403 },
+      );
+    }
+  }
+
+  const { searchParams } = reqUrl;
   const rawUrl = searchParams.get("url");
 
   if (!rawUrl) {
@@ -301,10 +359,14 @@ export async function GET(req: NextRequest): Promise<Response> {
 
   const headers = new Headers({
     "Content-Type": contentType,
-    "Access-Control-Allow-Origin": "*",
     "Cache-Control": "public, max-age=86400, s-maxage=86400",
     "X-Content-Type-Options": "nosniff",
+    Vary: "Origin",
   });
+
+  if (validatedOrigin) {
+    headers.set("Access-Control-Allow-Origin", validatedOrigin);
+  }
 
   if (parsedContentLength !== null && !upstreamRes.headers.get("content-encoding")) {
     headers.set("Content-Length", String(parsedContentLength));

@@ -2,17 +2,16 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Undo2, X } from "lucide-react";
-import { DiscoveryView } from "@/components/DiscoveryView";
+import { CuratorView } from "@/components/CuratorView";
 import { InspectorRail } from "@/components/InspectorRail";
+import { LearningInspectorDrawer } from "@/components/LearningInspectorDrawer";
 import { LightTableCanvas } from "@/components/LightTableCanvas";
 import { SavedView } from "@/components/SavedView";
 import { TopBar, type AppTab } from "@/components/TopBar";
 import { GRADE_PRESETS, getLayoutById } from "@/lib/layouts";
+import { getLearningSummary } from "@/lib/learning/engine";
 import { buildOklabLut } from "@/lib/oklab";
-import {
-  extractThemeFromScreenshot,
-  getThemeById,
-} from "@/lib/palettes";
+import { extractThemeFromScreenshot, getThemeById } from "@/lib/palettes";
 import { SAMPLE_ARTWORKS, renderSampleToBlob } from "@/lib/sampleArtwork";
 import {
   blockEntry,
@@ -32,9 +31,11 @@ import {
 import type {
   BlocklistState,
   DiscoveryCandidate,
+  ExplicitFeedbackReason,
   HarmonizeSettings,
   HeatmapMode,
   LayoutPreset,
+  MediaProfile,
   PinnedRecord,
   StudioItem,
   ThemePaletteSpec,
@@ -53,13 +54,17 @@ interface ToastState {
   message: string;
   undoLabel?: string;
   onUndo?: () => void;
+  reasonUpgrades?: Array<{
+    reason: ExplicitFeedbackReason;
+    label: string;
+    onSelect: () => void;
+  }>;
 }
 
 const LUT_GRID_SIZE = 33;
+const MAX_DECODED_LRU = 3;
 
-function decodeBlobToImageAndRgba(
-  url: string
-): Promise<DecodedCacheEntry> {
+function decodeBlobToImageAndRgba(url: string): Promise<DecodedCacheEntry> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -77,6 +82,8 @@ function decodeBlobToImageAndRgba(
         }
         ctx.drawImage(img, 0, 0, w, h);
         const imageData = ctx.getImageData(0, 0, w, h);
+        canvas.width = 0;
+        canvas.height = 0;
         resolve({
           img,
           rgba: imageData.data,
@@ -104,7 +111,12 @@ function triggerDownload(blob: Blob, filename: string): void {
 }
 
 export default function WallroomPage() {
-  const [activeTab, setActiveTab] = useState<AppTab>("studio");
+  const [activeTab, setActiveTab] = useState<AppTab>("curate");
+  const [learningDrawerOpen, setLearningDrawerOpen] = useState(false);
+  const [feedbackCount, setFeedbackCount] = useState(0);
+  const [learningRevision, setLearningRevision] = useState(0);
+
+  // Optional Darkroom state (moved cleanly to the back)
   const [theme, setTheme] = useState<ThemePaletteSpec>(() =>
     getThemeById("oled-continuum")
   );
@@ -131,8 +143,8 @@ export default function WallroomPage() {
   const [blocklist, setBlocklist] = useState<BlocklistState>({
     uids: [],
     dhashes: [],
+    entries: [],
   });
-  const [inspectingUid, setInspectingUid] = useState<string | null>(null);
   const [exporting8, setExporting8] = useState(false);
   const [exporting16, setExporting16] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -140,9 +152,29 @@ export default function WallroomPage() {
   const decodedCacheRef = useRef<Map<string, DecodedCacheEntry>>(new Map());
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
+  const samplesBootedRef = useRef(false);
+
+  // Strict 3-entry LRU cache for heavy Darkroom decoded RGBA buffers
+  const setDecodedLru = useCallback((id: string, entry: DecodedCacheEntry) => {
+    const map = decodedCacheRef.current;
+    if (map.has(id)) {
+      map.delete(id);
+    } else if (map.size >= MAX_DECODED_LRU) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    map.set(id, entry);
+  }, []);
 
   const showToast = useCallback(
-    (message: string, opts?: { undoLabel?: string; onUndo?: () => void }) => {
+    (
+      message: string,
+      opts?: {
+        undoLabel?: string;
+        onUndo?: () => void;
+        reasonUpgrades?: ToastState["reasonUpgrades"];
+      }
+    ) => {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -151,33 +183,41 @@ export default function WallroomPage() {
         message,
         undoLabel: opts?.undoLabel,
         onUndo: opts?.onUndo,
+        reasonUpgrades: opts?.reasonUpgrades,
       });
-      toastTimerRef.current = window.setTimeout(() => {
-        setToast(null);
-      }, 4800);
+      toastTimerRef.current = window.setTimeout(
+        () => {
+          setToast(null);
+        },
+        opts?.reasonUpgrades ? 6000 : 4500
+      );
     },
     []
   );
 
-  // Cleanup blob URLs on unmount
+  const refreshFeedbackCount = useCallback(() => {
+    void getLearningSummary()
+      .then((s) => setFeedbackCount(s.totalFeedback))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     const urls = objectUrlsRef.current;
     return () => {
-      for (const u of urls) {
-        URL.revokeObjectURL(u);
-      }
+      for (const u of urls) URL.revokeObjectURL(u);
       urls.clear();
     };
   }, []);
 
-  // Load persisted pins & blocklist from IndexedDB
+  // Load persisted pins, blocklist & learning signal count
   useEffect(() => {
     let alive = true;
-    Promise.all([loadPins(), loadBlocklist()])
-      .then(([loadedPins, loadedBl]) => {
+    Promise.all([loadPins(), loadBlocklist(), getLearningSummary()])
+      .then(([loadedPins, loadedBl, summary]) => {
         if (!alive) return;
         setPins(loadedPins);
         setBlocklist(loadedBl);
+        setFeedbackCount(summary.totalFeedback);
       })
       .catch(() => {});
     return () => {
@@ -185,8 +225,8 @@ export default function WallroomPage() {
     };
   }, []);
 
-  // Build 33^3 OKLab 3D-LUT synchronously (LRU cached, ~8ms on miss, <0.01ms on hit)
   const lutData = useMemo(() => {
+    if (activeTab !== "darkroom") return null;
     if (
       harmonize.preset === "off" ||
       (harmonize.strength <= 0.001 && !harmonize.oledBlack)
@@ -202,9 +242,8 @@ export default function WallroomPage() {
       chromaScale: harmonize.chromaScale,
       linearBlend: true,
     });
-  }, [theme.palette, harmonize]);
+  }, [activeTab, theme.palette, harmonize]);
 
-  // Filter out any item whose UID or dHash matches blocklist
   const visibleItems = useMemo(
     () =>
       items.filter(
@@ -218,11 +257,13 @@ export default function WallroomPage() {
   );
 
   const activeItem = useMemo(
-    () => visibleItems.find((it) => it.id === activeItemId) ?? visibleItems[0] ?? null,
+    () =>
+      visibleItems.find((it) => it.id === activeItemId) ??
+      visibleItems[0] ??
+      null,
     [visibleItems, activeItemId]
   );
 
-  // Sync active HTMLImageElement from cache when activeItem changes
   useEffect(() => {
     if (!activeItem) {
       setActiveImage(null);
@@ -231,10 +272,16 @@ export default function WallroomPage() {
     const cached = decodedCacheRef.current.get(activeItem.id);
     if (cached) {
       setActiveImage(cached.img);
+    } else if (activeItem.objectUrl) {
+      void decodeBlobToImageAndRgba(activeItem.objectUrl)
+        .then((decoded) => {
+          setDecodedLru(activeItem.id, decoded);
+          setActiveImage(decoded.img);
+        })
+        .catch(() => {});
     }
-  }, [activeItem]);
+  }, [activeItem, setDecodedLru]);
 
-  // Run perceptual audit for a single item
   const analyzeItemById = useCallback(
     async (
       itemId: string,
@@ -277,13 +324,14 @@ export default function WallroomPage() {
     []
   );
 
-  // Bootstrap 3 procedural high-detail sample artworks on initial load
+  // Lazy-boot sample artworks ONLY if user opens Darkroom with no items loaded
   useEffect(() => {
+    if (activeTab !== "darkroom" || samplesBootedRef.current || items.length > 0) {
+      return;
+    }
+    samplesBootedRef.current = true;
     let cancelled = false;
     async function bootSamples() {
-      const initialTheme = getThemeById("oled-continuum");
-      const initialLayout = getLayoutById("hyprland-top");
-
       for (let i = 0; i < SAMPLE_ARTWORKS.length; i++) {
         const meta = SAMPLE_ARTWORKS[i];
         try {
@@ -295,7 +343,7 @@ export default function WallroomPage() {
           if (cancelled) return;
 
           const id = `sample-${meta.id}`;
-          decodedCacheRef.current.set(id, decoded);
+          setDecodedLru(id, decoded);
 
           const item: StudioItem = {
             id,
@@ -315,8 +363,8 @@ export default function WallroomPage() {
             return [...prev, item];
           });
           if (i === 0) {
-            setActiveItemId(id);
-            setActiveImage(decoded.img);
+            setActiveItemId((curr) => curr ?? id);
+            setActiveImage((curr) => curr ?? decoded.img);
           }
 
           void analyzeItemById(
@@ -324,11 +372,11 @@ export default function WallroomPage() {
             decoded,
             blob.size,
             blob.type || "image/png",
-            initialTheme,
-            initialLayout
+            theme,
+            layout
           );
         } catch {
-          // Ignore individual sample render failure
+          // ignore
         }
       }
     }
@@ -336,9 +384,9 @@ export default function WallroomPage() {
     return () => {
       cancelled = true;
     };
-  }, [analyzeItemById]);
+  }, [activeTab, analyzeItemById, items.length, layout, setDecodedLru, theme]);
 
-  // Re-audit all loaded studio items whenever the target Theme changes
+  // Re-audit Darkroom items when theme changes
   const prevThemeSigRef = useRef<string>("");
   useEffect(() => {
     const sig = `${theme.id}:${theme.polarity}:${theme.oledBlack}:${theme.palette.join(",")}`;
@@ -365,7 +413,6 @@ export default function WallroomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme]);
 
-  // Recompute widget quietness & bar legibility live when layout changes or widgets are dragged
   const layoutTimerRef = useRef<number | null>(null);
   const scheduleLayoutRecompute = useCallback(
     (nextLayout: LayoutPreset) => {
@@ -447,15 +494,14 @@ export default function WallroomPage() {
     }));
   }, []);
 
-  // Upload one or multiple local images (drag-and-drop, file input, or Ctrl+V paste)
   const handleUploadFiles = useCallback(
     async (fileList: FileList | File[], sourceKind: "upload" | "paste" = "upload") => {
-      const files = Array.from(fileList).filter((f) =>
-        f.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(f.name)
+      const files = Array.from(fileList).filter(
+        (f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(f.name)
       );
       if (files.length === 0) return;
 
-      setActiveTab("studio");
+      setActiveTab("darkroom");
       let firstNewId: string | null = null;
       let firstDecoded: DecodedCacheEntry | null = null;
 
@@ -465,7 +511,7 @@ export default function WallroomPage() {
         try {
           const decoded = await decodeBlobToImageAndRgba(objectUrl);
           const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          decodedCacheRef.current.set(id, decoded);
+          setDecodedLru(id, decoded);
 
           const item: StudioItem = {
             id,
@@ -505,16 +551,17 @@ export default function WallroomPage() {
         setActiveImage(firstDecoded.img);
         showToast(
           files.length > 1
-            ? `Loaded & ranking ${files.length} wallpapers locally`
-            : `Auditing ${files[0].name || "clipboard image"}`
+            ? `Loaded ${files.length} wallpapers into Darkroom`
+            : `Loaded ${files[0].name || "clipboard image"} into Darkroom`
         );
       }
     },
-    [analyzeItemById, layout, showToast, theme]
+    [analyzeItemById, layout, setDecodedLru, showToast, theme]
   );
 
-  // Global Ctrl+V clipboard paste listener
+  // Scoped Ctrl+V paste listener ONLY when actively in Darkroom (never hijacks Curator!)
   useEffect(() => {
+    if (activeTab !== "darkroom") return;
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -537,9 +584,8 @@ export default function WallroomPage() {
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [handleUploadFiles]);
+  }, [activeTab, handleUploadFiles]);
 
-  // Extract UI theme palette directly from a desktop/terminal screenshot
   const handleExtractScreenshot = useCallback(
     async (file: File) => {
       const url = URL.createObjectURL(file);
@@ -552,7 +598,7 @@ export default function WallroomPage() {
         );
         handleSelectTheme(extracted);
         showToast(
-          `Extracted ${extracted.polarity}-mode palette (${extracted.palette.length} colors) from screenshot`
+          `Extracted ${extracted.polarity}-mode palette (${extracted.palette.length} colors)`
         );
       } catch {
         showToast("Could not decode screenshot image");
@@ -563,36 +609,36 @@ export default function WallroomPage() {
     [handleSelectTheme, showToast]
   );
 
-  // Load a discovered 4K candidate via the SSRF-safe CORS /api/proxy into Studio
-  const loadRemoteIntoStudio = useCallback(
-    async (cand: {
-      uid: string;
-      name: string;
-      url: string;
-      thumbUrl?: string;
-      provider: DiscoveryCandidate["provider"];
-      license?: string;
-      attribution?: string;
-      sourceUrl?: string;
-      downloadLocation?: string;
-    }) => {
-      setInspectingUid(cand.uid);
+  const loadRemoteIntoDarkroom = useCallback(
+    async (
+      cand: {
+        uid: string;
+        name: string;
+        url: string;
+        thumbUrl?: string;
+        provider: DiscoveryCandidate["provider"];
+        license?: string;
+        attribution?: string;
+        sourceUrl?: string;
+        downloadLocation?: string;
+      },
+      cachedBlob?: Blob
+    ) => {
       try {
-        const proxyParams = new URLSearchParams({ url: cand.url });
-        if (cand.downloadLocation) {
-          proxyParams.set("track", cand.downloadLocation);
+        let blob = cachedBlob;
+        if (!blob) {
+          const proxyParams = new URLSearchParams({ url: cand.url });
+          const res = await fetch(`/api/proxy?${proxyParams.toString()}`);
+          if (!res.ok) throw new Error(`Image proxy returned ${res.status}`);
+          blob = await res.blob();
         }
-        const res = await fetch(`/api/proxy?${proxyParams.toString()}`);
-        if (!res.ok) {
-          throw new Error(`Image proxy returned ${res.status}`);
-        }
-        const blob = await res.blob();
+
         const objectUrl = URL.createObjectURL(blob);
         objectUrlsRef.current.add(objectUrl);
         const decoded = await decodeBlobToImageAndRgba(objectUrl);
 
         const id = `disc-${cand.uid}`;
-        decodedCacheRef.current.set(id, decoded);
+        setDecodedLru(id, decoded);
 
         const isPinned = pins.some((p) => p.uid === cand.uid);
         const item: StudioItem = {
@@ -616,7 +662,7 @@ export default function WallroomPage() {
         setItems((prev) => [item, ...prev.filter((p) => p.id !== id)]);
         setActiveItemId(id);
         setActiveImage(decoded.img);
-        setActiveTab("studio");
+        setActiveTab("darkroom");
 
         void analyzeItemById(
           id,
@@ -629,17 +675,14 @@ export default function WallroomPage() {
       } catch (err) {
         showToast(
           err instanceof Error
-            ? `Failed to fetch candidate: ${err.message}`
-            : "Failed to fetch candidate"
+            ? `Failed to open in Darkroom: ${err.message}`
+            : "Failed to open in Darkroom"
         );
-      } finally {
-        setInspectingUid(null);
       }
     },
-    [analyzeItemById, layout, pins, showToast, theme]
+    [analyzeItemById, layout, pins, setDecodedLru, showToast, theme]
   );
 
-  // Pin / Unpin handlers
   const pinnedUidSet = useMemo(() => new Set(pins.map((p) => p.uid)), [pins]);
 
   const handleTogglePinItem = useCallback(
@@ -651,7 +694,7 @@ export default function WallroomPage() {
         setItems((prev) =>
           prev.map((it) => (it.uid === item.uid ? { ...it, pinned: false } : it))
         );
-        showToast(`Unpinned ${item.name}`);
+        showToast(`Removed ${item.name} from Saved`);
       } else {
         const rec: PinnedRecord = {
           uid: item.uid,
@@ -674,25 +717,30 @@ export default function WallroomPage() {
         setItems((prev) =>
           prev.map((it) => (it.uid === item.uid ? { ...it, pinned: true } : it))
         );
-        showToast(`Pinned ${item.name}`);
+        showToast(`Saved ${item.name}`);
       }
     },
     [pinnedUidSet, showToast, theme.id]
   );
 
-  const handlePinCandidate = useCallback(
-    async (cand: DiscoveryCandidate) => {
+  const handleTogglePinCandidate = useCallback(
+    async (
+      cand: DiscoveryCandidate,
+      score?: number,
+      dhash?: string,
+      mediaProfile?: MediaProfile
+    ) => {
       if (pinnedUidSet.has(cand.uid)) {
         await removePin(cand.uid);
         setPins((prev) => prev.filter((p) => p.uid !== cand.uid));
-        showToast(`Unpinned ${cand.title}`);
+        showToast(`Removed ${cand.title} from Saved`);
         return;
       }
       const rec: PinnedRecord = {
         uid: cand.uid,
         name: cand.title,
-        dhash: "",
-        themeId: theme.id,
+        dhash: dhash || "",
+        themeId: "curated",
         provider: cand.provider,
         remoteUrl: cand.url,
         thumbUrl: cand.thumbUrl,
@@ -701,22 +749,29 @@ export default function WallroomPage() {
         license: cand.license,
         width: cand.width,
         height: cand.height,
-        totalScore: cand.preScore,
+        totalScore: score ?? cand.preScore,
+        mediaProfile,
         savedAt: Date.now(),
       };
       await savePin(rec);
       setPins((prev) => [rec, ...prev.filter((p) => p.uid !== rec.uid)]);
-      showToast(`Pinned ${cand.title}`);
+      showToast(`Saved ${cand.title}`);
     },
-    [pinnedUidSet, showToast, theme.id]
+    [pinnedUidSet, showToast]
   );
 
-  // Block + Undo handlers
   const handleBlockItem = useCallback(
     async (item: StudioItem) => {
       const dhash = item.report?.dhash || "";
-      const nextBl = await blockEntry({ uid: item.uid, dhash });
+      const nextBl = await blockEntry({
+        uid: item.uid,
+        dhash,
+        title: item.name,
+        thumbUrl: item.thumbUrl,
+        reason: "not_my_taste",
+      });
       setBlocklist(nextBl);
+      decodedCacheRef.current.delete(item.id);
       const removed = item;
       setItems((prev) => {
         const remaining = prev.filter((it) => it.id !== item.id);
@@ -725,7 +780,7 @@ export default function WallroomPage() {
         }
         return remaining;
       });
-      showToast(`Blocked ${item.name}`, {
+      showToast(`Hidden ${item.name}`, {
         undoLabel: "Undo",
         onUndo: () => {
           void unblockEntry({ uid: removed.uid, dhash }).then((restored) => {
@@ -739,21 +794,93 @@ export default function WallroomPage() {
     [activeItemId, showToast]
   );
 
+  // Hide-First, Categorize-Optional Toast (1-click reason upgrades!)
   const handleBlockCandidate = useCallback(
-    async (cand: DiscoveryCandidate) => {
-      const nextBl = await blockEntry({ uid: cand.uid });
+    async (
+      cand: DiscoveryCandidate,
+      opts?: {
+        dhash?: string;
+        reason?: ExplicitFeedbackReason;
+        feedbackEventId?: string;
+        onUpgradeReason?: (reason: ExplicitFeedbackReason) => void;
+      }
+    ) => {
+      const dhash = opts?.dhash;
+      const reason = opts?.reason ?? "not_my_taste";
+      const nextBl = await blockEntry({
+        uid: cand.uid,
+        dhash,
+        title: cand.title,
+        thumbUrl: cand.thumbUrl,
+        reason,
+      });
       setBlocklist(nextBl);
-      showToast(`Blocked ${cand.title}`, {
+
+      const quickUpgrades: ToastState["reasonUpgrades"] =
+        reason === "not_my_taste" && opts?.onUpgradeReason
+          ? (
+              [
+                { reason: "ai_slop", label: "AI Slop" },
+                { reason: "blurry_upscaled", label: "Blurry" },
+                { reason: "compression_artifacts", label: "Artifacts" },
+                { reason: "cluttered_wallpaper", label: "Cluttered" },
+                { reason: "off_topic", label: "Off-Topic" },
+              ] as Array<{ reason: ExplicitFeedbackReason; label: string }>
+            ).map((item) => ({
+              reason: item.reason,
+              label: item.label,
+              onSelect: () => {
+                opts.onUpgradeReason?.(item.reason);
+                void blockEntry({
+                  uid: cand.uid,
+                  dhash,
+                  title: cand.title,
+                  thumbUrl: cand.thumbUrl,
+                  reason: item.reason,
+                }).then(setBlocklist);
+              },
+            }))
+          : undefined;
+
+      const labelText =
+        reason !== "not_my_taste"
+          ? `Flagged (${reason.replace(/_/g, " ")}) & hidden`
+          : `Hidden · Why?`;
+
+      showToast(labelText, {
         undoLabel: "Undo",
         onUndo: () => {
-          void unblockEntry({ uid: cand.uid }).then(setBlocklist);
+          void unblockEntry({ uid: cand.uid, dhash }).then(setBlocklist);
         },
+        reasonUpgrades: quickUpgrades,
       });
     },
     [showToast]
   );
 
-  // Export 8-bit GPU PNG & 16-bit Lossless HDR PNG
+  const handleDownloadPinned = useCallback(
+    async (pin: PinnedRecord) => {
+      if (!pin.remoteUrl) return;
+      try {
+        const params = new URLSearchParams({ url: pin.remoteUrl });
+        const res = await fetch(`/api/proxy?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const ext = blob.type.includes("png") ? ".png" : ".jpg";
+        const safeName =
+          pin.name.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 60) || pin.uid;
+        triggerDownload(blob, `${safeName}${ext}`);
+        showToast(`Downloaded ${pin.name}`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? `Download failed: ${err.message}` : "Download failed"
+        );
+      }
+    },
+    [showToast]
+  );
+
+  // Darkroom Exports
   const handleExport8Bit = useCallback(async () => {
     if (!activeItem) return;
     const decoded = decodedCacheRef.current.get(activeItem.id);
@@ -811,15 +938,84 @@ export default function WallroomPage() {
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        activeTheme={theme}
-        activeLayout={layout}
-        studioCount={visibleItems.length}
         pinnedCount={pins.length}
-        blockedCount={blocklist.uids.length + blocklist.dhashes.length}
+        blockedCount={blocklist.uids.length}
+        studioCount={visibleItems.length}
+        feedbackCount={feedbackCount}
+        onOpenLearningInspector={() => setLearningDrawerOpen(true)}
         onUploadFiles={(files) => void handleUploadFiles(files, "upload")}
       />
 
-      {activeTab === "studio" && (
+      {/* Primary View: Search-First 4K Wallpaper Curator (pauses worker queue when hidden!) */}
+      <div className={activeTab === "curate" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+        <CuratorView
+          isActive={activeTab === "curate"}
+          learningRevision={learningRevision}
+          pinnedUids={pinnedUidSet}
+          blocklist={blocklist}
+          onTogglePin={(cand, score, dhash, profile) =>
+            void handleTogglePinCandidate(cand, score, dhash, profile)
+          }
+          onBlock={(cand, opts) => void handleBlockCandidate(cand, opts)}
+          onOpenInDarkroom={(cand, cachedBlob) =>
+            void loadRemoteIntoDarkroom(
+              {
+                uid: cand.uid,
+                name: cand.title,
+                url: cand.url,
+                thumbUrl: cand.thumbUrl,
+                provider: cand.provider,
+                license: cand.license,
+                attribution: cand.attribution,
+                sourceUrl: cand.sourceUrl,
+                downloadLocation: cand.downloadLocation,
+              },
+              cachedBlob
+            )
+          }
+          onFeedbackRecorded={refreshFeedbackCount}
+          onNotify={(msg) => showToast(msg)}
+        />
+      </div>
+
+      {activeTab === "saved" && (
+        <SavedView
+          pins={pins}
+          blocklist={blocklist}
+          onDownloadPinned={handleDownloadPinned}
+          onOpenPinnedInDarkroom={(pin) => {
+            if (!pin.remoteUrl) return;
+            void loadRemoteIntoDarkroom({
+              uid: pin.uid,
+              name: pin.name,
+              url: pin.remoteUrl,
+              thumbUrl: pin.thumbUrl,
+              provider:
+                (pin.provider as DiscoveryCandidate["provider"]) || "wallhaven",
+              license: pin.license,
+              attribution: pin.attribution,
+              sourceUrl: pin.sourceUrl,
+            });
+          }}
+          onRemovePin={(uid) => {
+            void removePin(uid).then(() => {
+              setPins((prev) => prev.filter((p) => p.uid !== uid));
+              setItems((prev) =>
+                prev.map((it) => (it.uid === uid ? { ...it, pinned: false } : it))
+              );
+            });
+          }}
+          onUnblockUid={(uid) => {
+            void unblockEntry({ uid }).then(setBlocklist);
+          }}
+          onUnblockDhash={(dhash) => {
+            void unblockEntry({ dhash }).then(setBlocklist);
+          }}
+        />
+      )}
+
+      {/* Optional Darkroom / Designer (Moved to the back) */}
+      {activeTab === "darkroom" && (
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           <LightTableCanvas
             items={visibleItems}
@@ -874,73 +1070,42 @@ export default function WallroomPage() {
         </main>
       )}
 
-      {activeTab === "discover" && (
-        <DiscoveryView
-          theme={theme}
-          defaultAspectRatio={layout.aspectRatio}
-          pinnedUids={pinnedUidSet}
-          blocklist={blocklist}
-          inspectingUid={inspectingUid}
-          onInspectCandidate={(cand) =>
-            void loadRemoteIntoStudio({
-              uid: cand.uid,
-              name: cand.title,
-              url: cand.url,
-              thumbUrl: cand.thumbUrl,
-              provider: cand.provider,
-              license: cand.license,
-              attribution: cand.attribution,
-              sourceUrl: cand.sourceUrl,
-              downloadLocation: cand.downloadLocation,
-            })
-          }
-          onPinCandidate={(cand) => void handlePinCandidate(cand)}
-          onBlockCandidate={(cand) => void handleBlockCandidate(cand)}
-        />
-      )}
+      {/* Scrutable "What Wallroom Learned" Inspector Drawer */}
+      <LearningInspectorDrawer
+        open={learningDrawerOpen}
+        onClose={() => setLearningDrawerOpen(false)}
+        onModelChanged={() => {
+          refreshFeedbackCount();
+          setLearningRevision((v) => v + 1);
+        }}
+        onNotify={(msg) => showToast(msg)}
+      />
 
-      {activeTab === "saved" && (
-        <SavedView
-          pins={pins}
-          blocklist={blocklist}
-          onOpenPinned={(pin) => {
-            if (!pin.remoteUrl) return;
-            void loadRemoteIntoStudio({
-              uid: pin.uid,
-              name: pin.name,
-              url: pin.remoteUrl,
-              thumbUrl: pin.thumbUrl,
-              provider: (pin.provider as DiscoveryCandidate["provider"]) || "wallhaven",
-              license: pin.license,
-              attribution: pin.attribution,
-              sourceUrl: pin.sourceUrl,
-            });
-          }}
-          onRemovePin={(uid) => {
-            void removePin(uid).then(() => {
-              setPins((prev) => prev.filter((p) => p.uid !== uid));
-              setItems((prev) =>
-                prev.map((it) => (it.uid === uid ? { ...it, pinned: false } : it))
-              );
-            });
-          }}
-          onUnblockUid={(uid) => {
-            void unblockEntry({ uid }).then(setBlocklist);
-          }}
-          onUnblockDhash={(dhash) => {
-            void unblockEntry({ dhash }).then(setBlocklist);
-          }}
-        />
-      )}
-
-      {/* Ephemeral Darkroom Toast with Undo */}
+      {/* Ephemeral Toast with 1-Click Reason Upgrades & Undo */}
       {toast && (
         <div
           key={toast.id}
           role="status"
-          className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3.5 py-2 text-xs text-[var(--ink-primary)] shadow-[0_12px_36px_rgba(0,0,0,0.75)]"
+          className="fixed bottom-4 left-1/2 z-50 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3.5 py-2 text-xs text-[var(--ink-primary)] shadow-[0_12px_36px_rgba(0,0,0,0.85)]"
         >
           <span>{toast.message}</span>
+          {toast.reasonUpgrades && (
+            <div className="flex flex-wrap items-center gap-1">
+              {toast.reasonUpgrades.map((u) => (
+                <button
+                  key={u.reason}
+                  type="button"
+                  onClick={() => {
+                    u.onSelect();
+                    setToast(null);
+                  }}
+                  className="rounded-[4px] border border-[var(--danger)]/45 bg-[var(--danger-dim)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/25"
+                >
+                  {u.label}
+                </button>
+              ))}
+            </div>
+          )}
           {toast.onUndo && (
             <button
               type="button"
@@ -948,7 +1113,7 @@ export default function WallroomPage() {
                 toast.onUndo?.();
                 setToast(null);
               }}
-              className="flex items-center gap-1 rounded-[3px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+              className="flex items-center gap-1 rounded-[4px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
             >
               <Undo2 className="h-3 w-3" />
               {toast.undoLabel || "Undo"}

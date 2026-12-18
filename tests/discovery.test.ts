@@ -2,21 +2,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import type { DiscoveryCandidate, PinnedRecord } from "@/lib/types";
 import {
+  AI_SOURCE_HOST_PATTERNS,
   AI_TAG_PATTERNS,
+  ALWAYS_BANNED_PATTERNS,
   BANNED_NAME_PATTERNS,
   MAX_IMAGE_BYTES,
   MIN_IMAGE_BYTES,
+  NON_WALLPAPER_CATEGORY_PATTERNS,
+  detectMediaProfileFromQuery,
   isAllowedImageContentType,
   isAllowedProxyUrl,
   isAllowedUnsplashTrackUrl,
+  isBannedTitle,
+  isSpaceQuery,
   isValidImageMagic,
   stripHtml,
 } from "@/lib/discovery/filters";
 import {
+  WALLHAVEN_COLOR_SWATCHES,
+  buildRelaxedQueries,
+  buildWallhavenQueryString,
   clearDiscoveryCache,
+  clearWallhavenMetaCache,
+  collectClevelandCandidates,
+  collectKonachanCandidates,
+  collectUnsplashCandidates,
   discoverWallpapers,
+  fetchWallhavenMeta,
   interleaveRoundRobin,
   oklabPreScoreSwatches,
+  snapToWallhavenColor,
 } from "@/lib/discovery/providers";
 import {
   blockEntry,
@@ -31,6 +46,7 @@ import {
 } from "@/lib/storage";
 import { GET as proxyGet } from "@/app/api/proxy/route";
 import { GET as discoverGet, POST as discoverPost } from "@/app/api/discover/route";
+import { POST as trackDownloadPost } from "@/app/api/track-download/route";
 
 describe("filters: isAllowedProxyUrl", () => {
   it("allows HTTPS URLs on all approved wallpaper CDNs", () => {
@@ -41,7 +57,9 @@ describe("filters: isAllowedProxyUrl", () => {
       "https://images-assets.nasa.gov/image/PIA25000/PIA25000~orig.jpg",
       "https://images.pexels.com/photos/12345/pexels-photo-12345.jpeg",
       "https://images.unsplash.com/photo-1234567890?w=3840&q=92&fm=jpg",
-      "https://raw.githubusercontent.com/dharmx/walls/main/calm/mist.png",
+      "https://openaccess-cdn.clevelandart.org/1916.1034/1916.1034_print.jpg",
+      "https://konachan.net/image/abc123/Konachan.com%20-%2012345.jpg",
+      "https://konachan.com/image/abc123/Konachan.com%20-%2012345.png",
     ];
     for (const raw of allowed) {
       const res = isAllowedProxyUrl(raw);
@@ -63,6 +81,7 @@ describe("filters: isAllowedProxyUrl", () => {
       "https://10.0.0.1/internal.png",
       "https://192.168.1.10/router.png",
       "https://evil.example.com/wallpaper.jpg",
+      "https://raw.githubusercontent.com/dharmx/walls/main/calm/mist.png",
       "https://w.wallhaven.cc.evil.com/full/ab.jpg",
       "https://fake-w.wallhaven.cc/full/ab.jpg",
       "https://user:pass@w.wallhaven.cc/full/ab/wallhaven-ab1234.jpg",
@@ -171,7 +190,8 @@ describe("filters: BANNED_NAME_PATTERNS & AI_TAG_PATTERNS", () => {
       "Stable Diffusion",
       "DALL-E 3",
       "ComfyUI",
-      "Flux",
+      "Flux.1",
+      "Flux Pro",
       "Generative AI",
     ];
     for (const tag of aiTags) {
@@ -322,11 +342,14 @@ describe("storage: pins, blocklist, and 64-bit dHash Hamming detection", () => {
     expect(isEntryBlocked(reloaded, { uid: "wh-other", dhash: dist8Hash })).toBe(true);
     expect(isEntryBlocked(reloaded, { uid: "wh-other", dhash: dist9Hash })).toBe(false);
 
-    // Unblock UID while leaving dhash, then unblock dhash
+    // Unblocking a linked UID removes both UID and its linked dHash
     const afterUidUnblock = await unblockEntry({ uid: "wh-bad" });
     expect(isEntryBlocked(afterUidUnblock, { uid: "wh-bad" })).toBe(false);
-    expect(isEntryBlocked(afterUidUnblock, { dhash: dist8Hash })).toBe(true);
+    expect(isEntryBlocked(afterUidUnblock, { dhash: dist8Hash })).toBe(false);
 
+    // Standalone dHash blocking and unblocking works independently
+    await blockEntry({ dhash: baseHash });
+    expect(isEntryBlocked(await loadBlocklist(), { dhash: dist8Hash })).toBe(true);
     const afterHashUnblock = await unblockEntry({ dhash: baseHash });
     expect(isEntryBlocked(afterHashUnblock, { dhash: dist8Hash })).toBe(false);
   });
@@ -361,30 +384,65 @@ describe("API routes: /api/proxy and /api/discover hardening", () => {
     expect(resBadMagic.status).toBe(415);
   });
 
-  it("/api/proxy streams valid PNG bytes with exact security & CORS headers", async () => {
+  it("/api/proxy streams valid PNG bytes without AVIF Accept and enforces same-origin CORS headers", async () => {
     const pngBytes = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
       0x52, 0x01, 0x02, 0x03, 0x04,
     ]);
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(pngBytes, {
+    let sentAcceptHeader = "";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const h = new Headers(init?.headers);
+      sentAcceptHeader = h.get("accept") ?? "";
+      return new Response(pngBytes, {
         status: 200,
         headers: { "content-type": "image/png", "content-length": String(pngBytes.byteLength) },
-      }),
-    );
+      });
+    });
 
+    // No Origin header -> omits Access-Control-Allow-Origin (never '*')
     const res = await proxyGet(
       new NextRequest(
         "http://localhost/api/proxy?url=https%3A%2F%2Fw.wallhaven.cc%2Ffull%2Fab%2Fwallhaven-ab1234.png",
       ),
     );
     expect(res.status).toBe(200);
+    expect(sentAcceptHeader).not.toContain("image/avif");
+    expect(sentAcceptHeader).toContain("image/webp");
     expect(res.headers.get("content-type")).toBe("image/png");
-    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    expect(res.headers.get("vary")).toContain("Origin");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     expect(res.headers.get("cache-control")).toContain("max-age=86400");
     const body = new Uint8Array(await res.arrayBuffer());
     expect(body).toEqual(pngBytes);
+
+    // Same-origin Origin header -> echoes validated same-origin
+    const resSameOrigin = await proxyGet(
+      new NextRequest(
+        "https://wallroom.app/api/proxy?url=https%3A%2F%2Fw.wallhaven.cc%2Ffull%2Fab%2Fwallhaven-ab1234.png",
+        { headers: { origin: "https://wallroom.app" } },
+      ),
+    );
+    expect(resSameOrigin.status).toBe(200);
+    expect(resSameOrigin.headers.get("access-control-allow-origin")).toBe("https://wallroom.app");
+
+    // Cross-origin Origin header -> 403 Forbidden
+    const resCrossOrigin = await proxyGet(
+      new NextRequest(
+        "https://wallroom.app/api/proxy?url=https%3A%2F%2Fw.wallhaven.cc%2Ffull%2Fab%2Fwallhaven-ab1234.png",
+        { headers: { origin: "https://evil.example.com" } },
+      ),
+    );
+    expect(resCrossOrigin.status).toBe(403);
+
+    // Cross-site Referer header -> 403 Forbidden
+    const resCrossReferer = await proxyGet(
+      new NextRequest(
+        "https://wallroom.app/api/proxy?url=https%3A%2F%2Fw.wallhaven.cc%2Ffull%2Fab%2Fwallhaven-ab1234.png",
+        { headers: { referer: "https://evil.example.com/hotlink.html" } },
+      ),
+    );
+    expect(resCrossReferer.status).toBe(403);
   });
 
   it("discoverWallpapers degrades gracefully with warnings when one provider fails", async () => {
@@ -455,5 +513,1393 @@ describe("API routes: /api/proxy and /api/discover hardening", () => {
     const healthJson = await healthRes.json();
     expect(healthJson.ok).toBe(true);
     expect(healthJson.keyedProvidersAvailable).toBeDefined();
+  });
+});
+
+describe("filters: expanded anti-AI, space routing, and query-aware isBannedTitle", () => {
+  it("detects expanded 2025/2026 AI/upscaler tags and AI generator host domains without false positives", () => {
+    const newAiTerms = [
+      "SDXL",
+      "Ideogram 2.0",
+      "Ideogram AI",
+      "Recraft v3",
+      "Recraft AI",
+      "Krea AI",
+      "OpenAI Sora",
+      "Sora AI",
+      "Adobe Firefly",
+      "Firefly AI",
+      "Flux.1",
+      "Flux.2",
+      "Flux Dev",
+      "Flux Schnell",
+      "Flux Kontext",
+      "DreamShaper",
+      "Artbreeder",
+      "CivitAI",
+      "SeaArt",
+      "NightCafe",
+      "Playground AI",
+      "Pony Diffusion",
+      "Illustrious XL",
+      "NoobAI",
+      "Animagine",
+      "NAI Diffusion",
+      "Automatic1111",
+      "A1111",
+      "InvokeAI",
+      "GPT-Image",
+      "Imagen 3",
+      "Imagen 4",
+      "txt2img",
+      "img2img",
+      "AI upscaled",
+      "Topaz Gigapixel",
+      "Gigapixel AI",
+      "waifu2x",
+      "RealESRGAN",
+      "Real-ESRGAN",
+      "esrgan",
+      "Upscayl",
+      "Magnific AI",
+      "SUPIR",
+      "4x-UltraSharp",
+    ];
+    for (const term of newAiTerms) {
+      expect(AI_TAG_PATTERNS.test(term), `expected AI_TAG_PATTERNS match for "${term}"`).toBe(true);
+    }
+
+    // Must NOT false-positive on Japanese names, nature terms, physics, kanji, or martial art phrases
+    const nonAiTerms = [
+      "Sora",
+      "Firefly",
+      "Ai Hoshino",
+      "Ai",
+      "magnetic flux",
+      "influx",
+      "ideogram",
+      "recraft",
+      "upscaled",
+      "Krea",
+      "Samurai Art",
+      "Bonsai Art",
+    ];
+    for (const term of nonAiTerms) {
+      expect(AI_TAG_PATTERNS.test(term), `unexpected AI false-positive for "${term}"`).toBe(false);
+    }
+
+    const aiHosts = [
+      "https://civitai.com/images/123456",
+      "https://www.midjourney.com/jobs/abc",
+      "https://lexica.art/prompt/xyz",
+      "https://prompthero.com/prompt/1",
+      "https://leonardo.ai/img/2",
+      "https://playground.com/post/3",
+      "https://nightcafe.studio/creation/4",
+      "https://seaart.ai/explore/5",
+      "https://tensor.art/images/6",
+      "https://openart.ai/discovery/7",
+      "https://ideogram.ai/g/8",
+      "https://krea.ai/asset/9",
+      "https://artbreeder.com/i?k=10",
+      "https://prompthunt.com/prompt/11",
+      "https://pixai.art/artwork/123",
+      "https://yodayo.com/posts/456",
+      "https://moescape.ai/posts/789",
+      "https://shakker.ai/image/1",
+      "https://liblib.art/modelinfo/2",
+      "https://tusiart.com/work/3",
+      "https://mage.space/c/4",
+      "https://sora.com/g/5",
+      "https://recraft.ai/projects/6",
+      "https://firefly.adobe.com/generate/7",
+      "https://blackforestlabs.ai/showcase/8",
+    ];
+    for (const host of aiHosts) {
+      expect(AI_SOURCE_HOST_PATTERNS.test(host), `expected AI host match for "${host}"`).toBe(true);
+    }
+    expect(AI_SOURCE_HOST_PATTERNS.test("https://unsplash.com/photos/abc")).toBe(false);
+    expect(NON_WALLPAPER_CATEGORY_PATTERNS.test("Maps of Europe|Diagrams")).toBe(true);
+    expect(NON_WALLPAPER_CATEGORY_PATTERNS.test("Quality images|Mountains of Norway")).toBe(false);
+    // Personality rights & Computer-generated no longer over-block street photos & Blender renders
+    expect(NON_WALLPAPER_CATEGORY_PATTERNS.test("Personality rights|Street photography")).toBe(false);
+    expect(NON_WALLPAPER_CATEGORY_PATTERNS.test("Computer-generated images|Blender")).toBe(false);
+    expect(ALWAYS_BANNED_PATTERNS.test("shutterstock_mountain_4k.jpg")).toBe(true);
+    expect(ALWAYS_BANNED_PATTERNS.test("Alpine_Glass_Pass.jpg")).toBe(false);
+    // Classical museum masterpieces are NEVER blocked by soft-spam filters
+    expect(isBannedTitle("Girl with a Pearl Earring", false, "")).toBe(false);
+    expect(isBannedTitle("Woman with a Parasol", false, "")).toBe(false);
+    expect(isBannedTitle("Lady with an Ermine", false, "")).toBe(false);
+  });
+
+  it("isSpaceQuery matches space/astronomy queries and rejects non-space queries", () => {
+    const spaceQueries = [
+      "webb nebula",
+      "milky way",
+      "aurora borealis",
+      "deep space",
+      "saturn rings",
+      "earth from iss",
+      "night sky alpine",
+      "hubble galaxy",
+      "lunar eclipse",
+    ];
+    for (const q of spaceQueries) {
+      expect(isSpaceQuery(q), `expected space query true for "${q}"`).toBe(true);
+    }
+
+    const nonSpaceQueries = [
+      "misty forest",
+      "brutalist architecture",
+      "brutalist concrete",
+      "tokyo rain",
+      "alpine sunset",
+      "kyoto cedar temple",
+      "ocean waves minimal",
+      "",
+    ];
+    for (const q of nonSpaceQueries) {
+      expect(isSpaceQuery(q), `expected space query false for "${q}"`).toBe(false);
+    }
+  });
+
+  it("query-aware isBannedTitle allows explicit user searches while always blocking AI/NSFW/watermarks", () => {
+    // Empty query blocks soft spam tokens to keep default feeds clean
+    expect(isBannedTitle("porsche-911-gt3-night.jpg", false, "")).toBe(true);
+    expect(isBannedTitle("Elden Ring Erdtree 4K", false, "")).toBe(true);
+
+    // Explicit matching userQuery allows the requested subject
+    expect(isBannedTitle("porsche-911-gt3-night.jpg", false, "porsche")).toBe(false);
+    expect(isBannedTitle("Porsche 911 Sports Car", false, "porsche")).toBe(false);
+    expect(isBannedTitle("Elden Ring Erdtree 4K", false, "elden ring")).toBe(false);
+    expect(isBannedTitle("StarWars X-Wing Night", false, "star wars")).toBe(false);
+
+    // Non-requested spam inside another query is still blocked
+    expect(isBannedTitle("Anime Girl Misty Forest", false, "misty forest")).toBe(true);
+    expect(isBannedTitle("Ferrari 488 Track", false, "porsche")).toBe(true);
+
+    // Always-banned categories (AI, NSFW, watermarks, portrait dims) remain blocked even with matching query
+    expect(isBannedTitle("Porsche 911 AI Generated", false, "porsche")).toBe(true);
+    expect(isBannedTitle("Porsche 911 Shutterstock Watermark", false, "porsche")).toBe(true);
+    expect(isBannedTitle("Anime Bikini Beach", false, "anime")).toBe(true);
+    expect(isBannedTitle("Porsche 911 1080x1920", false, "porsche")).toBe(true);
+    expect(isBannedTitle("Porsche 911 1080x1920", true, "porsche")).toBe(false);
+  });
+});
+
+describe("providers: anti-AI auditing, smart NASA routing, Wikimedia EXIF, pagination & 2K", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+  });
+
+  it("routes NASA only for space queries or explicit NASA-only source selection", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(JSON.stringify({ query: { pages: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("images-api.nasa.gov/search")) {
+        return new Response(
+          JSON.stringify({
+            collection: {
+              items: [
+                {
+                  href: "https://images-assets.nasa.gov/image/PIA25000/collection.json",
+                  data: [
+                    {
+                      nasa_id: "PIA25000",
+                      title: "NASA: Carina Nebula Cosmic Cliffs",
+                      center: "STScI",
+                      date_created: "2022-07-12T00:00:00Z",
+                    },
+                  ],
+                  links: [
+                    {
+                      rel: "preview",
+                      href: "https://images-assets.nasa.gov/image/PIA25000/PIA25000~thumb.jpg",
+                    },
+                  ],
+                },
+                {
+                  href: "https://images-assets.nasa.gov/image/NHQ100/collection.json",
+                  data: [
+                    {
+                      nasa_id: "NHQ100",
+                      title: "Administrator Press Briefing Ceremony",
+                      center: "HQ",
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("images-assets.nasa.gov/image/PIA25000/collection.json")) {
+        return new Response(
+          JSON.stringify(["https://images-assets.nasa.gov/image/PIA25000/PIA25000~orig.jpg"]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Non-space queries must NOT invoke NASA even when sources includes "nasa"
+    await discoverWallpapers({
+      query: "misty forest",
+      nasaQuery: "misty forest",
+      sources: ["wallhaven", "wikimedia", "nasa"],
+      limit: 12,
+    });
+    expect(requestedUrls.some((u) => u.includes("images-api.nasa.gov"))).toBe(false);
+
+    requestedUrls.length = 0;
+    await discoverWallpapers({
+      query: "brutalist architecture",
+      nasaQuery: "brutalist architecture",
+      sources: ["wallhaven", "wikimedia", "nasa"],
+      limit: 12,
+    });
+    expect(requestedUrls.some((u) => u.includes("images-api.nasa.gov"))).toBe(false);
+
+    // Space query MUST invoke NASA and filter press/ceremony titles cleanly
+    requestedUrls.length = 0;
+    const spaceRes = await discoverWallpapers({
+      query: "webb nebula",
+      sources: ["wallhaven", "wikimedia", "nasa"],
+      limit: 12,
+    });
+    expect(requestedUrls.some((u) => u.includes("images-api.nasa.gov"))).toBe(true);
+    expect(spaceRes.enabledProviders).toContain("nasa");
+    expect(spaceRes.candidates).toHaveLength(1);
+    expect(spaceRes.candidates[0].provider).toBe("nasa");
+    expect(spaceRes.candidates[0].title).toBe("Carina Nebula Cosmic Cliffs");
+    expect(spaceRes.filteredStats?.nonWallpaper).toBeGreaterThanOrEqual(1);
+  });
+
+  it("audits Wallhaven candidates against AI tags & AI source hosts, sets pre-AI provenance, and builds clean tag titles", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "clean1",
+                path: "https://w.wallhaven.cc/full/cl/wallhaven-clean1.jpg",
+                url: "https://wallhaven.cc/w/clean1",
+                file_size: 2_800_000,
+                favorites: 240,
+                colors: ["#263238", "#455a64", "#78909c"],
+                resolution: "4096x2304",
+                dimension_x: 4096,
+                dimension_y: 2304,
+                thumbs: { large: "https://th.wallhaven.cc/lg/cl/clean1.jpg" },
+              },
+              {
+                id: "aitag2",
+                path: "https://w.wallhaven.cc/full/ai/wallhaven-aitag2.jpg",
+                url: "https://wallhaven.cc/w/aitag2",
+                file_size: 2_400_000,
+                favorites: 180,
+                colors: ["#1a237e", "#283593"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                thumbs: { large: "https://th.wallhaven.cc/lg/ai/aitag2.jpg" },
+              },
+              {
+                id: "aisrc3",
+                path: "https://w.wallhaven.cc/full/as/wallhaven-aisrc3.jpg",
+                url: "https://wallhaven.cc/w/aisrc3",
+                file_size: 2_200_000,
+                favorites: 150,
+                colors: ["#212121", "#424242"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                thumbs: { large: "https://th.wallhaven.cc/lg/as/aisrc3.jpg" },
+              },
+              {
+                id: "lowdn4",
+                path: "https://w.wallhaven.cc/full/ld/wallhaven-lowdn4.jpg",
+                url: "https://wallhaven.cc/w/lowdn4",
+                file_size: 290_000, // ~34 KB/MP at 4K -> dropped by density pre-filter
+                favorites: 50,
+                colors: ["#8899aa", "#aabbcc"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                thumbs: { large: "https://th.wallhaven.cc/lg/ld/lowdn4.jpg" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/clean1")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "4K" }, { name: "mountains" }, { name: "mist" }, { name: "forest" }],
+              source: "https://unsplash.com/photos/mountain-mist",
+              uploader: { username: "alpine_curated" },
+              created_at: "2019-08-15 11:20:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/aitag2")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "mountains" }, { name: "midjourney" }, { name: "comfyui" }],
+              source: "",
+              created_at: "2024-03-10 09:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/aisrc3")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "cyberpunk" }, { name: "cityscape" }],
+              source: "https://civitai.com/images/998877",
+              created_at: "2024-05-01 12:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "misty mountains",
+      sources: ["wallhaven"],
+      tone: "any",
+      strictAiFilter: true,
+      limit: 12,
+    });
+
+    expect(res.candidates).toHaveLength(1);
+    const cand = res.candidates[0];
+    expect(cand.uid).toBe("wh-clean1");
+    expect(cand.title).toBe("Mountains · Mist · Forest");
+    expect(cand.fileSize).toBe(2_800_000);
+    expect(cand.provenance?.createdYear).toBe(2019);
+    expect(cand.provenance?.isPreAiEra).toBe(true);
+    expect(cand.provenance?.tagsVerified).toBe(true);
+    expect(res.filteredStats?.aiBlocked).toBe(2);
+    expect(res.filteredStats?.lowResOrDensity).toBe(1);
+
+    // Direct fetchWallhavenMeta check: hits LRU cache without extra fetch
+    const cachedMeta = await fetchWallhavenMeta("aisrc3");
+    expect(cachedMeta.isAi).toBe(true);
+    expect(cachedMeta.source).toContain("civitai.com");
+  });
+
+  it("Wikimedia CirrusSearch filters NSFW/map/diagram/AI categories, extracts Camera EXIF, and marks Quality images as isHumanJuried", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "101": {
+                  title: "File:Dolomites_Autumn_Alpenglow_Sunrise.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/1/11/Dolomites_Autumn_Alpenglow_Sunrise.jpg",
+                      thumburl:
+                        "https://upload.wikimedia.org/wikipedia/commons/thumb/1/11/Dolomites_Autumn_Alpenglow_Sunrise.jpg/640px-Dolomites.jpg",
+                      descriptionurl:
+                        "https://commons.wikimedia.org/wiki/File:Dolomites_Autumn_Alpenglow_Sunrise.jpg",
+                      width: 5120,
+                      height: 2880,
+                      size: 6_400_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "<span>Elena Rossi</span>" },
+                        LicenseShortName: { value: "CC BY-SA 4.0" },
+                        Categories: { value: "Quality images|Mountains of Italy|Sunrise" },
+                        ImageDescription: { value: "Alpenglow over the Dolomites peaks" },
+                      },
+                      metadata: [
+                        { name: "Make", value: "NIKON CORPORATION" },
+                        { name: "Model", value: "NIKON D850" },
+                        { name: "DateTimeOriginal", value: "2020:10:12 06:45:11" },
+                      ],
+                    },
+                  ],
+                },
+                "102": {
+                  title: "File:Geological_Map_of_Alps.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/2/22/Geological_Map_of_Alps.jpg",
+                      width: 4000,
+                      height: 2250,
+                      size: 3_000_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Categories: { value: "Maps of Europe|Diagrams" },
+                      },
+                    },
+                  ],
+                },
+                "103": {
+                  title: "File:Midjourney_Alps_Synth.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/3/33/Midjourney_Alps_Synth.jpg",
+                      width: 4000,
+                      height: 2250,
+                      size: 3_000_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Categories: { value: "AI-generated images|Alps" },
+                      },
+                    },
+                  ],
+                },
+                "104": {
+                  title: "File:Art_Figure_Study_Alps.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/4/44/Art_Figure_Study_Alps.jpg",
+                      width: 4000,
+                      height: 2250,
+                      size: 3_000_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Categories: { value: "Nudity|Personality rights" },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "dolomites sunrise",
+      sources: ["wikimedia"],
+      limit: 10,
+    });
+
+    expect(requestedUrls[0]).toContain("incategory%3AQuality_images");
+    expect(requestedUrls[0]).toContain("iiprop=url%7Csize%7Cmime%7Cextmetadata%7Cmetadata");
+    expect(res.candidates).toHaveLength(1);
+
+    const cand = res.candidates[0];
+    expect(cand.title).toBe("Dolomites Autumn Alpenglow Sunrise");
+    expect(cand.provenance?.camera).toBe("NIKON D850");
+    expect(cand.provenance?.isHumanJuried).toBe(true);
+    expect(cand.provenance?.isPreAiEra).toBe(true);
+    expect(cand.provenance?.createdYear).toBe(2020);
+    expect(res.filteredStats?.aiBlocked).toBeGreaterThanOrEqual(1);
+    expect(res.filteredStats?.nonWallpaper).toBeGreaterThanOrEqual(2);
+  });
+
+  it("supports pagination page and minResolution '2k' across providers and /api/discover", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "qhd001",
+                path: "https://w.wallhaven.cc/full/qh/wallhaven-qhd001.jpg",
+                url: "https://wallhaven.cc/w/qhd001",
+                file_size: 1_200_000,
+                favorites: 90,
+                colors: ["#102030", "#304050"],
+                resolution: "2560x1440",
+                dimension_x: 2560,
+                dimension_y: 1440,
+                thumbs: { large: "https://th.wallhaven.cc/lg/qh/qhd001.jpg" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "201": {
+                  title: "File:Nordic_Fjord_2K_View.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/5/55/Nordic_Fjord_2K_View.jpg",
+                      width: 2560,
+                      height: 1440,
+                      size: 1_400_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        LicenseShortName: { value: "CC BY 4.0" },
+                        Categories: { value: "Quality images" },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const req = new NextRequest("http://localhost/api/discover", {
+      method: "POST",
+      body: JSON.stringify({
+        query: "nordic fjord",
+        sources: ["wallhaven", "wikimedia"],
+        tone: "any",
+        minResolution: "2k",
+        page: 3,
+        strictAiFilter: false,
+      }),
+      headers: { "content-type": "application/json" },
+    });
+
+    const res = await discoverPost(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(json.page).toBe(3);
+    expect(json.candidates).toHaveLength(2);
+    expect(json.candidates.map((c: DiscoveryCandidate) => c.resolutionHint)).toEqual([
+      "2560x1440",
+      "2560x1440",
+    ]);
+
+    const whUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search")) ?? "";
+    expect(whUrl).toContain("atleast=2560x1440");
+    expect(whUrl).toContain("page=3");
+    expect(whUrl).toContain("sorting=relevance");
+    expect(whUrl).not.toContain("colors=");
+
+    const wmUrl = requestedUrls.find((u) => u.includes("commons.wikimedia.org")) ?? "";
+    expect(wmUrl).toContain("gsroffset=40");
+    expect(wmUrl).toContain("filew%3A%3E2520");
+  });
+
+  it("handles Wallhaven 429 soft rate-limit on detail audit, preserves OLED black low-density JPEGs, and stops palette hijacking on keyword search", async () => {
+    let metaCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "sun001",
+                path: "https://w.wallhaven.cc/full/su/wallhaven-sun001.jpg",
+                url: "https://wallhaven.cc/w/sun001",
+                file_size: 3_400_000,
+                favorites: 320,
+                // Bright sunlit palette that would have been crushed by a default dark palette
+                colors: ["#f5f0e6", "#d8c7a8", "#87b5e8", "#5080b0"],
+                resolution: "5120x2880",
+                dimension_x: 5120,
+                dimension_y: 2880,
+                thumbs: { large: "https://th.wallhaven.cc/lg/su/sun001.jpg" },
+              },
+              {
+                id: "oled02",
+                path: "https://w.wallhaven.cc/full/ol/wallhaven-oled02.jpg",
+                url: "https://wallhaven.cc/w/oled02",
+                // Low KB/MP (~35 KB/MP) at 4K, but pure #000000 OLED black -> preserved!
+                file_size: 300_000,
+                favorites: 15,
+                colors: ["#000000", "#020204", "#08080c"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                thumbs: { large: "https://th.wallhaven.cc/lg/ol/oled02.jpg" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/w/")) {
+        metaCalls++;
+        return new Response("Too Many Requests", { status: 429, statusText: "Too Many Requests" });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "sunlit alpine meadow",
+      // Legacy dark palette present, but tone is undefined -> keyword relevance must NOT be hijacked
+      palette: ["#000000", "#080912", "#6775e4"],
+      sources: ["wallhaven"],
+      strictAiFilter: true,
+      limit: 10,
+    });
+
+    // Soft 429 on detail lookup does not fail search; both candidates preserved
+    expect(res.warnings).toHaveLength(0);
+    expect(res.candidates).toHaveLength(2);
+    // Bright sunlit top-ranked 5K image leads over low-fav dark image
+    expect(res.candidates[0].uid).toBe("wh-sun001");
+    expect(res.candidates[0].preScore).toBeGreaterThan(res.candidates[1].preScore);
+    expect(res.candidates[1].uid).toBe("wh-oled02");
+    expect(res.candidates[0].provenance?.tagsVerified).toBe(false);
+    expect(metaCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("GET /api/discover parses tone, colorHex, minResolution, page, and strictAiFilter cleanly", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "get001",
+                path: "https://w.wallhaven.cc/full/ge/wallhaven-get001.jpg",
+                url: "https://wallhaven.cc/w/get001",
+                file_size: 1_500_000,
+                favorites: 80,
+                colors: ["#000000", "#112233"],
+                resolution: "2560x1440",
+                dimension_x: 2560,
+                dimension_y: 1440,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverGet(
+      new NextRequest(
+        "http://localhost/api/discover?q=minimal&sources=wallhaven&tone=oled&colorHex=112233&minResolution=2k&page=2&strictAiFilter=false",
+      ),
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.page).toBe(2);
+    expect(json.candidates).toHaveLength(1);
+
+    const whUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search")) ?? "";
+    expect(whUrl).toContain(`colors=${snapToWallhavenColor("112233")}`);
+    expect(whUrl).toContain("atleast=2560x1440");
+    expect(whUrl).toContain("page=2");
+    expect(requestedUrls.some((u) => u.includes("/api/v1/w/"))).toBe(false);
+  });
+
+  it("buildRelaxedQueries strips filler words and never relaxes multi-word queries to bare modifiers or years", () => {
+    expect(buildRelaxedQueries("misty alpine mountains 4k wallpaper")).toEqual([
+      "misty alpine mountains",
+      "misty mountains",
+      "alpine mountains",
+      "mountains",
+    ]);
+    expect(buildRelaxedQueries("webb deep space nebula")).toEqual([
+      "webb deep space nebula",
+      "webb nebula",
+      "space nebula",
+      "nebula",
+    ]);
+    expect(buildRelaxedQueries("blade runner 2049")).not.toContain("2049");
+    expect(buildRelaxedQueries("blade runner 2049")).toContain("blade runner");
+    expect(buildRelaxedQueries("tokyo night")).toEqual(["tokyo night"]);
+    expect(buildRelaxedQueries("forest dark")).toEqual(["forest dark"]);
+    expect(buildRelaxedQueries("abstract minimal")).toEqual(["abstract minimal"]);
+    expect(buildRelaxedQueries("tokyo")).toEqual(["tokyo"]);
+    expect(buildRelaxedQueries("")).toEqual([]);
+  });
+});
+
+describe("multi-profile discovery, color snapping, Konachan, Cleveland Museum, and /api/track-download", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+  });
+
+  it("detectMediaProfileFromQuery routes anime, art, digital, and photo accurately", () => {
+    expect(detectMediaProfileFromQuery("studio ghibli landscape")).toBe("anime");
+    expect(detectMediaProfileFromQuery("Frieren night sky")).toBe("anime");
+    expect(detectMediaProfileFromQuery("Violet Evergarden")).toBe("anime");
+    expect(detectMediaProfileFromQuery("Makoto Shinkai clouds")).toBe("anime");
+    expect(detectMediaProfileFromQuery("Claude Monet oil painting")).toBe("art");
+    expect(detectMediaProfileFromQuery("Hokusai ukiyo-e woodblock")).toBe("art");
+    expect(detectMediaProfileFromQuery("Rembrandt baroque museum")).toBe("art");
+    expect(detectMediaProfileFromQuery("Sumi-e ink wash mountain")).toBe("art");
+    expect(detectMediaProfileFromQuery("Blender 3d render glass ribbon")).toBe("digital");
+    expect(detectMediaProfileFromQuery("minimalist abstract OLED pure black")).toBe("digital");
+    expect(detectMediaProfileFromQuery("Bauhaus geometric vector")).toBe("digital");
+    expect(detectMediaProfileFromQuery("dolomites autumn sunrise")).toBe("photo");
+    expect(detectMediaProfileFromQuery("")).toBe("photo");
+  });
+
+  it("isSpaceQuery avoids false-triggering on pop-culture, color, and anime queries", () => {
+    expect(isSpaceQuery("star wars")).toBe(false);
+    expect(isSpaceQuery("earth tones")).toBe(false);
+    expect(isSpaceQuery("rising sun")).toBe(false);
+    expect(isSpaceQuery("red moon anime")).toBe(false);
+    expect(isSpaceQuery("earth from space")).toBe(true);
+    expect(isSpaceQuery("astrophotography milky way")).toBe(true);
+    expect(isSpaceQuery("jwst deep space nebula")).toBe(true);
+  });
+
+  it("snapToWallhavenColor snaps arbitrary hexes in OKLab to valid Wallhaven 29-swatch buckets", () => {
+    const validSet = new Set<string>(WALLHAVEN_COLOR_SWATCHES);
+    expect(WALLHAVEN_COLOR_SWATCHES).toHaveLength(29);
+    expect(snapToWallhavenColor("#000000")).toBe("000000");
+    expect(snapToWallhavenColor("#ff6600")).toBe("ff6600");
+    expect(snapToWallhavenColor("ffffff")).toBe("ffffff");
+
+    const mocha = snapToWallhavenColor("#1e1e2e");
+    expect(validSet.has(mocha)).toBe(true);
+    expect(["000000", "424153"]).toContain(mocha);
+
+    const deepBlue = snapToWallhavenColor("#112233");
+    expect(validSet.has(deepBlue)).toBe(true);
+    expect(["000000", "424153", "333399"]).toContain(deepBlue);
+
+    const crimson = snapToWallhavenColor("#b81d24");
+    expect(validSet.has(crimson)).toBe(true);
+    expect(["990000", "cc0000", "cc3333"]).toContain(crimson);
+  });
+
+  it("Wallhaven anime search uses categories=010 with zero negative tokens, skips Wikimedia, and supports likeWallhavenId", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "ani001",
+                path: "https://w.wallhaven.cc/full/an/wallhaven-ani001.jpg",
+                url: "https://wallhaven.cc/w/ani001",
+                category: "anime",
+                file_size: 290_000, // ~34 KB/MP -> passes lowered 28 KB/MP anime floor!
+                favorites: 410,
+                colors: ["#4a6fa5", "#7fa8d8", "#d0e4f7"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                thumbs: { large: "https://th.wallhaven.cc/lg/an/ani001.jpg" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("konachan.net/post.json")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Check buildWallhavenQueryString rules directly
+    expect(buildWallhavenQueryString("frieren night", "anime", false)).toBe("frieren night");
+    expect(buildWallhavenQueryString("monet painting", "art", false)).toBe("monet painting");
+    const photoSearch = buildWallhavenQueryString("misty mountains", "photo", false);
+    expect(photoSearch).toContain("-anime");
+    expect(photoSearch).not.toContain("-girl");
+    expect(photoSearch).not.toContain("-woman");
+    expect(photoSearch).not.toContain("-ai");
+    expect(photoSearch).not.toContain("-car");
+    const defaultFeed = buildWallhavenQueryString("minimalist dark landscape", "photo", true);
+    expect(defaultFeed).toContain("-anime");
+    expect(defaultFeed).toContain("-car");
+
+    const animeRes = await discoverWallpapers({
+      query: "frieren",
+      strictAiFilter: false,
+      limit: 12,
+    });
+    expect(animeRes.resolvedMediaProfile).toBe("anime");
+    expect(animeRes.enabledProviders).toContain("wallhaven");
+    expect(animeRes.enabledProviders).toContain("konachan");
+    expect(animeRes.enabledProviders).not.toContain("wikimedia");
+    expect(requestedUrls.some((u) => u.includes("commons.wikimedia.org"))).toBe(false);
+
+    const whSearchUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search")) ?? "";
+    const whParams = new URL(whSearchUrl).searchParams;
+    expect(whParams.get("categories")).toBe("010");
+    expect(whParams.get("q")).toBe("frieren");
+    expect(whParams.get("q")).not.toContain("-girl");
+    expect(whParams.get("q")).not.toContain("-woman");
+    expect(whParams.get("q")).not.toContain("-ai");
+    expect(animeRes.candidates).toHaveLength(1);
+    expect(animeRes.candidates[0].provenance?.providerCategory).toBe("anime");
+
+    // likeWallhavenId sends q=like:<id> directly with zero negative tokens
+    requestedUrls.length = 0;
+    const likeRes = await discoverWallpapers({
+      likeWallhavenId: "ab12cd",
+      strictAiFilter: false,
+      limit: 8,
+    });
+    expect(likeRes.enabledProviders).toEqual(["wallhaven"]);
+    const likeUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search")) ?? "";
+    expect(new URL(likeUrl).searchParams.get("q")).toBe("like:ab12cd");
+  });
+
+  it("collectKonachanCandidates enforces SFW vs allowSketchy, rejects AI tags/hosts, and validates resolution/aspect", async () => {
+    const requestedUrls: string[] = [];
+    const mockPosts = [
+      {
+        id: 5001,
+        tags: "frieren scenic sky_clouds landscape",
+        created_at: 1610000000, // 2021 -> pre-AI
+        author: "sakura_curator",
+        source: "https://www.pixiv.net/artworks/12345",
+        score: 95,
+        file_size: 2_600_000,
+        file_url: "https://konachan.net/image/a1/Konachan.com%20-%205001.jpg",
+        sample_url: "https://konachan.net/sample/a1/Konachan.com%20-%205001.jpg",
+        width: 3840,
+        height: 2160,
+        rating: "s",
+      },
+      {
+        id: 5002,
+        tags: "frieren swimsuit beach sunset",
+        created_at: 1700000000,
+        author: "summer_fan",
+        source: "https://www.pixiv.net/artworks/22222",
+        score: 70,
+        file_size: 2_100_000,
+        file_url: "https://konachan.net/image/a2/Konachan.com%20-%205002.jpg",
+        width: 3840,
+        height: 2160,
+        rating: "q",
+      },
+      {
+        id: 5003,
+        tags: "frieren uncensored explicit",
+        created_at: 1700000000,
+        author: "bad_actor",
+        source: "",
+        score: 40,
+        file_size: 2_000_000,
+        file_url: "https://konachan.net/image/a3/Konachan.com%20-%205003.jpg",
+        width: 3840,
+        height: 2160,
+        rating: "e",
+      },
+      {
+        id: 5004,
+        tags: "frieren pony_diffusion ai_generated landscape",
+        created_at: 1715000000,
+        author: "ai_bot",
+        source: "https://pixai.art/artwork/999",
+        score: 50,
+        file_size: 2_000_000,
+        file_url: "https://konachan.net/image/a4/Konachan.com%20-%205004.jpg",
+        width: 3840,
+        height: 2160,
+        rating: "s",
+      },
+      {
+        id: 5005,
+        tags: "frieren small_res",
+        created_at: 1700000000,
+        author: "tiny_img",
+        source: "",
+        score: 30,
+        file_size: 900_000,
+        file_url: "https://konachan.net/image/a5/Konachan.com%20-%205005.jpg",
+        width: 1920,
+        height: 1080,
+        rating: "s",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify(mockPosts), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    // Strict SFW mode (allowSketchy: false)
+    const sfwStats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const sfw = await collectKonachanCandidates(
+      { query: "frieren", aspectRatio: "16:9", minResolution: "4k", allowSketchy: false },
+      20,
+      undefined,
+      sfwStats,
+    );
+    expect(new URL(requestedUrls[0]).searchParams.get("tags")).toContain("rating:s");
+    expect(new URL(requestedUrls[0]).searchParams.get("tags")).toContain("width:>=3840");
+    expect(sfw.map((c) => c.uid)).toEqual(["kn-5001"]);
+    expect(sfw[0].provenance?.uploader).toBe("sakura_curator");
+    expect(sfw[0].provenance?.sourceDomain).toBe("pixiv.net");
+    expect(sfw[0].provenance?.isPreAiEra).toBe(true);
+    expect(sfw[0].provenance?.tagsVerified).toBe(true);
+    expect(sfw[0].provenance?.providerCategory).toBe("anime");
+    expect(sfwStats.aiBlocked).toBe(1);
+    expect(sfwStats.lowResOrDensity).toBe(1);
+    expect(sfwStats.nonWallpaper).toBe(2);
+
+    // allowSketchy: true permits rating:q swimsuit while STILL blocking rating:e & AI!
+    const sketchy = await collectKonachanCandidates(
+      { query: "frieren", aspectRatio: "16:9", minResolution: "4k", allowSketchy: true },
+      20,
+    );
+    expect(sketchy.map((c) => c.uid)).toEqual(["kn-5001", "kn-5002"]);
+  });
+
+  it("collectClevelandCandidates parses CC0 archival print masters with pre-1900 isPreAiEra and routes automatically on art profile", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("openaccess-api.clevelandart.org")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 94979,
+                title: "Water Lilies (Agapanthus)",
+                creation_date: "c. 1915–26",
+                creation_date_earliest: 1915,
+                type: "Painting",
+                url: "https://www.clevelandart.org/art/1960.81",
+                creators: [{ description: "Claude Monet (French, 1840–1926)" }],
+                images: {
+                  print: {
+                    url: "https://openaccess-cdn.clevelandart.org/1960.81/1960.81_print.jpg",
+                    width: "3400",
+                    height: "2040",
+                    filesize: "4850000",
+                  },
+                  web: {
+                    url: "https://openaccess-cdn.clevelandart.org/1960.81/1960.81_web.jpg",
+                    width: "900",
+                    height: "540",
+                  },
+                },
+              },
+              {
+                id: 10002,
+                title: "Girl with a Pearl Study",
+                creation_date: "1665",
+                creation_date_earliest: 1665,
+                type: "Painting",
+                creators: [{ description: "Johannes Vermeer" }],
+                images: {
+                  print: {
+                    url: "https://openaccess-cdn.clevelandart.org/1665.1/1665.1_print.jpg",
+                    width: "3200",
+                    height: "2000",
+                    filesize: "3200000",
+                  },
+                },
+              },
+              {
+                id: 10003,
+                title: "Too Small Sketch",
+                creation_date: "1880",
+                creation_date_earliest: 1880,
+                images: {
+                  print: {
+                    url: "https://openaccess-cdn.clevelandart.org/1880.1/1880.1_print.jpg",
+                    width: "1200",
+                    height: "750",
+                    filesize: "400000",
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(JSON.stringify({ query: { pages: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("wallhaven.cc")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const direct = await collectClevelandCandidates({
+      query: "monet painting",
+      aspectRatio: "16:9",
+      minResolution: "4k",
+    });
+    expect(direct).toHaveLength(2);
+    expect(direct[0].uid).toBe("cma-94979");
+    expect(direct[0].resolutionHint).toBe("3400x2040");
+    expect(direct[0].license).toBe("CC0 (Cleveland Museum of Art)");
+    expect(direct[0].attribution).toBe("Claude Monet (French, 1840–1926)");
+    expect(direct[0].provenance?.isHumanJuried).toBe(true);
+    expect(direct[0].provenance?.isPreAiEra).toBe(true);
+    expect(direct[0].provenance?.createdYear).toBe(1915);
+    expect(direct[0].provenance?.providerCategory).toBe("fine-art");
+    expect(direct[0].provenance?.detectedProfile).toBe("art");
+    expect(direct[1].title).toBe("Girl with a Pearl Study");
+    expect(direct[1].provenance?.createdYear).toBe(1665);
+
+    // Full orchestrator auto-routes art profile to cleveland + wikimedia + wallhaven
+    requestedUrls.length = 0;
+    const artDiscover = await discoverWallpapers({ query: "monet oil painting", limit: 10 });
+    expect(artDiscover.resolvedMediaProfile).toBe("art");
+    expect(artDiscover.enabledProviders).toContain("cleveland");
+    expect(artDiscover.enabledProviders).toContain("wikimedia");
+    expect(artDiscover.enabledProviders).toContain("wallhaven");
+    // Wikimedia art search does NOT append -scan and stays <= 2 CirrusSearch calls
+    const wmUrls = requestedUrls.filter((u) => u.includes("commons.wikimedia.org"));
+    expect(wmUrls.length).toBeLessThanOrEqual(2);
+    expect(wmUrls.every((u) => !u.includes("-scan"))).toBe(true);
+  });
+
+  it("POST /api/track-download validates URL strictly and triggers non-blocking Unsplash Client-ID ping", async () => {
+    const prevKey = process.env.UNSPLASH_ACCESS_KEY;
+    process.env.UNSPLASH_ACCESS_KEY = "test-unsplash-key";
+
+    const fetched: Array<{ url: string; auth: string | null }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const h = new Headers(init?.headers);
+      fetched.push({ url: String(input), auth: h.get("authorization") });
+      return new Response(JSON.stringify({ url: "https://images.unsplash.com/ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    try {
+      const badJson = await trackDownloadPost(
+        new NextRequest("http://localhost/api/track-download", {
+          method: "POST",
+          body: "{bad",
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      expect(badJson.status).toBe(400);
+
+      const missingField = await trackDownloadPost(
+        new NextRequest("http://localhost/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({}),
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      expect(missingField.status).toBe(400);
+
+      const badHost = await trackDownloadPost(
+        new NextRequest("http://localhost/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: "https://evil.example.com/photos/1/download" }),
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      expect(badHost.status).toBe(403);
+
+      const validTrack = "https://api.unsplash.com/photos/abc123/download?ixid=test";
+      const okRes = await trackDownloadPost(
+        new NextRequest("http://localhost/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: validTrack }),
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toEqual({ ok: true });
+      expect(fetched).toHaveLength(1);
+      expect(fetched[0].url).toBe(validTrack);
+      expect(fetched[0].auth).toBe("Client-ID test-unsplash-key");
+    } finally {
+      if (prevKey === undefined) delete process.env.UNSPLASH_ACCESS_KEY;
+      else process.env.UNSPLASH_ACCESS_KEY = prevKey;
+    }
+  });
+
+  it("interleaveRoundRobin defers weak secondary buckets lagging by > 16 points and Unsplash portrait uses h=minHeight + content_filter=high", async () => {
+    const mk = (uid: string, provider: DiscoveryCandidate["provider"], preScore: number): DiscoveryCandidate => ({
+      uid,
+      title: uid,
+      filename: `${uid}.jpg`,
+      url: `https://w.wallhaven.cc/full/ab/${uid}.jpg`,
+      thumbUrl: `https://th.wallhaven.cc/lg/ab/${uid}.jpg`,
+      provider,
+      resolutionHint: "3840x2160",
+      preScore,
+    });
+
+    const mixed = interleaveRoundRobin(
+      [
+        [mk("wh-1", "wallhaven", 94), mk("wh-2", "wallhaven", 90), mk("wh-3", "wallhaven", 78)],
+        [mk("wm-1", "wikimedia", 72), mk("wm-2", "wikimedia", 68)],
+      ],
+      { limit: 5 },
+    );
+    // wm-1 (72) trails 94 by 22 and 90 by 18 (>16), so it enters right after wh-3 (78, lag 6 <= 16)
+    expect(mixed.map((c) => c.uid)).toEqual(["wh-1", "wh-2", "wh-3", "wm-1", "wm-2"]);
+
+    // Verify Unsplash portrait URL uses h=2560, content_filter=high, and native color param
+    const unsplashUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      unsplashUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              id: "port01",
+              width: 1800,
+              height: 3200,
+              alt_description: "Misty pine ridge vertical",
+              urls: { raw: "https://images.unsplash.com/photo-port01" },
+              links: { html: "https://unsplash.com/photos/port01" },
+              user: { name: "Jane Lens" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const unRes = await collectUnsplashCandidates(
+      { query: "misty pine", aspectRatio: "9:19.5", minResolution: "4k", colorHex: "#0066cc" },
+      "test-key",
+    );
+    expect(unRes).toHaveLength(1);
+    expect(unRes[0].url).toContain("h=2560");
+    expect(unRes[0].url).not.toContain("w=1440");
+    const reqParams = new URL(unsplashUrls[0]).searchParams;
+    expect(reqParams.get("content_filter")).toBe("high");
+    expect(reqParams.get("color")).toBe("blue");
+  });
+
+  it("Wallhaven preserves pass-1 hits on pass-2 429, auto-falls back to categories=110 on sparse query, and does not cache transient errors", async () => {
+    // 1. Pass 2 HTTP 429 preserves Pass 1 candidate
+    let callNum = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        callNum++;
+        if (callNum === 1) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "pass1a",
+                  path: "https://w.wallhaven.cc/full/p1/wallhaven-pass1a.jpg",
+                  url: "https://wallhaven.cc/w/pass1a",
+                  category: "general",
+                  file_size: 2_500_000,
+                  favorites: 140,
+                  colors: ["#102030", "#304050"],
+                  resolution: "3840x2160",
+                  dimension_x: 3840,
+                  dimension_y: 2160,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("Too Many Requests", { status: 429, statusText: "Too Many Requests" });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const partialRes = await discoverWallpapers({
+      query: "glacier valley",
+      sources: ["wallhaven"],
+      strictAiFilter: false,
+      limit: 10,
+    });
+    expect(partialRes.candidates).toHaveLength(1);
+    expect(partialRes.candidates[0].uid).toBe("wh-pass1a");
+    expect(partialRes.warnings).toHaveLength(0);
+
+    // 2. Auto-fallback from categories=100 -> categories=110 without -anime on sparse query
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+    const seenSearchUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        seenSearchUrls.push(url);
+        const params = new URL(url).searchParams;
+        if (params.get("categories") === "110") {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "niche1",
+                  path: "https://w.wallhaven.cc/full/ni/wallhaven-niche1.jpg",
+                  url: "https://wallhaven.cc/w/niche1",
+                  category: "anime",
+                  file_size: 2_200_000,
+                  favorites: 220,
+                  colors: ["#223344", "#556677"],
+                  resolution: "3840x2160",
+                  dimension_x: 3840,
+                  dimension_y: 2160,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const fallbackRes = await discoverWallpapers({
+      query: "mushishi",
+      mediaProfile: "auto",
+      sources: ["wallhaven"],
+      strictAiFilter: false,
+      limit: 10,
+    });
+    const fallbackCall = seenSearchUrls.find((u) => new URL(u).searchParams.get("categories") === "110");
+    expect(fallbackCall).toBeTruthy();
+    expect(new URL(fallbackCall!).searchParams.get("q")).toBe("mushishi");
+    expect(fallbackRes.candidates.map((c) => c.uid)).toEqual(["wh-niche1"]);
+
+    // 3. Transient provider errors are NOT frozen into discoveryCache
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+    let wallhavenDown = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        if (wallhavenDown) {
+          return new Response("Service Unavailable", { status: 503, statusText: "Service Unavailable" });
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "recov1",
+                path: "https://w.wallhaven.cc/full/re/wallhaven-recov1.jpg",
+                url: "https://wallhaven.cc/w/recov1",
+                file_size: 2_600_000,
+                favorites: 190,
+                colors: ["#112233", "#334455"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "501": {
+                  title: "File:Classic_Landscape_1875.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/5/51/Classic_Landscape_1875.jpg",
+                      width: 4000,
+                      height: 2250,
+                      size: 3_500_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Categories: { value: "Featured pictures of paintings|Oil paintings of 1875" },
+                        // Prose description mentions "diagram" — must NOT block (categories-only check!)
+                        ImageDescription: { value: "Painting of a coastal town with no diagram or map" },
+                        DateTimeOriginal: { value: "1875" },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const firstTry = await discoverWallpapers({
+      query: "coastal",
+      sources: ["wallhaven", "wikimedia"],
+      strictAiFilter: false,
+      limit: 10,
+    });
+    expect(firstTry.warnings.some((w) => w.includes("wallhaven"))).toBe(true);
+    expect(firstTry.candidates).toHaveLength(1);
+    // Wikimedia pre-1900 painting got isPreAiEra=true, fine-art category, wikimediaCategories, and survived prose ImageDescription!
+    expect(firstTry.candidates[0].provenance?.createdYear).toBe(1875);
+    expect(firstTry.candidates[0].provenance?.isPreAiEra).toBe(true);
+    expect(firstTry.candidates[0].provenance?.providerCategory).toBe("fine-art");
+    expect(firstTry.candidates[0].provenance?.wikimediaCategories).toContain("Featured pictures of paintings");
+
+    // Second identical call must NOT return the cached warning — Wallhaven recovers!
+    wallhavenDown = false;
+    const secondTry = await discoverWallpapers({
+      query: "coastal",
+      sources: ["wallhaven", "wikimedia"],
+      strictAiFilter: false,
+      limit: 10,
+    });
+    expect(secondTry.warnings).toHaveLength(0);
+    expect(secondTry.candidates.some((c) => c.uid === "wh-recov1")).toBe(true);
   });
 });

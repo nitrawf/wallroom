@@ -8,11 +8,47 @@ import type {
 import type {
   HarmonizeSettings,
   LayoutPreset,
+  LearnedThresholds,
+  MediaProfileFilter,
+  ProvenanceInfo,
   QualityReport,
   ThemePaletteSpec,
+  ToneFilter,
 } from "./types";
+import type { NativeCropBuffer } from "./analyzer";
 
 const EXPORT_LUT_GRID_SIZE = 33;
+
+const CURATOR_NEUTRAL_THEME: ThemePaletteSpec = {
+  id: "curator-neutral",
+  name: "Curator Neutral",
+  group: "editorial",
+  tagline: "Neutral perceptual reference",
+  mood: "Balanced natural tone",
+  polarity: "dark",
+  oledBlack: false,
+  minDarkRatio: 0.0,
+  lumaRange: [0.05, 0.95],
+  chromaRange: [0.0, 0.22],
+  palette: ["#111111", "#444444", "#888888", "#cccccc", "#f2f2f2"],
+  gradeStrength: 0.0,
+  protectHighlights: 1.0,
+  preserveLuminance: 1.0,
+  wallhavenQueries: [],
+  wikimediaCategories: [],
+  optionalQuery: "",
+};
+
+const CURATOR_MINIMAL_LAYOUT: LayoutPreset = {
+  id: "minimal",
+  name: "Minimal (No Chrome)",
+  shortName: "Minimal",
+  os: "minimal",
+  aspectRatio: "16:9",
+  bar: null,
+  dock: null,
+  widgets: [],
+};
 
 interface PendingRequest {
   onResponse: (response: AnalyzerWorkerResponse) => void;
@@ -26,6 +62,21 @@ function cloneRgbaBuffer(rgba: Uint8ClampedArray): ArrayBuffer {
   }
   const copy = new Uint8Array(rgba.byteLength);
   copy.set(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength));
+  return copy.buffer;
+}
+
+function cloneRawBytesBuffer(rawBytes: ArrayBuffer | Uint8Array): ArrayBuffer {
+  if (rawBytes instanceof ArrayBuffer) {
+    return rawBytes.slice(0);
+  }
+  if (rawBytes.buffer instanceof ArrayBuffer) {
+    return rawBytes.buffer.slice(
+      rawBytes.byteOffset,
+      rawBytes.byteOffset + rawBytes.byteLength,
+    );
+  }
+  const copy = new Uint8Array(rawBytes.byteLength);
+  copy.set(rawBytes);
   return copy.buffer;
 }
 
@@ -82,7 +133,7 @@ class AnalyzerWorkerClient {
     try {
       const worker = new Worker(
         new URL("../workers/analyzer.worker.ts", import.meta.url),
-        { type: "module" }
+        { type: "module" },
       );
 
       worker.onmessage = (event: MessageEvent<AnalyzerWorkerResponse>) => {
@@ -137,7 +188,6 @@ class AnalyzerWorkerClient {
     this.pending.clear();
 
     if (!this.workerEverResponded) {
-      // Worker failed during boot/load (e.g. unsupported module worker or CSP) -> fall back transparently
       this.workerUnavailable = true;
       for (const entry of entries) {
         entry.runFallback();
@@ -157,7 +207,7 @@ class AnalyzerWorkerClient {
       transfer?: Transferable[];
     },
     extract: (response: TResponse) => TResult,
-    fallback: () => Promise<TResult>
+    fallback: () => Promise<TResult>,
   ): Promise<TResult> {
     const worker = this.ensureWorker();
     if (!worker) {
@@ -171,7 +221,7 @@ class AnalyzerWorkerClient {
         onError: reject,
         runFallback: () => {
           fallback().then(resolve, (err) =>
-            reject(err instanceof Error ? err : new Error(String(err)))
+            reject(err instanceof Error ? err : new Error(String(err))),
           );
         },
       };
@@ -193,8 +243,8 @@ class AnalyzerWorkerClient {
             reject(
               fallbackErr instanceof Error
                 ? fallbackErr
-                : new Error(String(fallbackErr))
-            )
+                : new Error(String(fallbackErr)),
+            ),
           );
         } else {
           reject(err instanceof Error ? err : new Error(String(err)));
@@ -229,6 +279,220 @@ export function disposeAnalyzerWorker(): void {
   singletonClient.dispose();
 }
 
+export interface AuditBlobOptions {
+  tone?: ToneFilter;
+  strict?: boolean;
+  mediaProfile?: MediaProfileFilter;
+  query?: string;
+  provenance?: ProvenanceInfo;
+  minWidth?: number;
+  minHeight?: number;
+  learnedThresholds?: LearnedThresholds;
+}
+
+async function decodeImageSourceMainThread(
+  blob: Blob,
+): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap !== "undefined") {
+    const bitmap = await createImageBitmap(blob);
+    return {
+      source: bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+      cleanup: () => {
+        try {
+          bitmap.close();
+        } catch {
+          // ignore
+        }
+      },
+    };
+  }
+
+  if (typeof Image === "undefined" || typeof URL === "undefined") {
+    throw new Error("Image decoding is unavailable in this environment.");
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Failed to decode image blob."));
+      el.src = objectUrl;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      cleanup: () => {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // ignore
+        }
+      },
+    };
+  } catch (err) {
+    try {
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function create2dCanvasContext(width: number, height: number): {
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+} {
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (ctx) return { ctx };
+  }
+  if (typeof OffscreenCanvas !== "undefined") {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (ctx) return { ctx };
+  }
+  throw new Error("2D canvas context is unavailable in this environment.");
+}
+
+async function auditBlobMainThreadFallback(
+  blob: Blob,
+  opts?: AuditBlobOptions,
+): Promise<QualityReport> {
+  const [forensicsMod, analyzerMod] = await Promise.all([
+    import("./forensics"),
+    import("./analyzer"),
+  ]);
+
+  // 1. Run full async forensics FIRST before any pixel decode
+  const rawBytes = await blob.arrayBuffer();
+  const forensics = await forensicsMod.inspectImageForensicsAsync(rawBytes);
+
+  if (forensics.aiDetected || forensics.upscalerDetected) {
+    return analyzerMod.buildForensicsEarlyRejectReport(forensics, blob.size, {
+      mediaProfile: opts?.mediaProfile,
+    });
+  }
+
+  // 2. Decode on main thread and extract ONLY 480x270 preview + 3x 512x512 native crops
+  const decoded = await decodeImageSourceMainThread(blob);
+  try {
+    const { source, width: w, height: h } = decoded;
+    const isPortrait = h > w;
+    const sw = w > 560 || h > 320 ? (isPortrait ? 270 : 480) : Math.max(16, w);
+    const sh = w > 560 || h > 320 ? (isPortrait ? 480 : 270) : Math.max(10, h);
+
+    const { ctx: smallCtx } = create2dCanvasContext(sw, sh);
+    smallCtx.drawImage(source, 0, 0, sw, sh);
+    const smallRgba = smallCtx.getImageData(0, 0, sw, sh).data;
+
+    const cropRects = analyzerMod.computeSalientCropRectsFromSmall(smallRgba, sw, sh, w, h, 512);
+    const maxCw = cropRects.reduce((m, r) => Math.max(m, r.cw), 1);
+    const maxCh = cropRects.reduce((m, r) => Math.max(m, r.ch), 1);
+    const { ctx: cropCtx } = create2dCanvasContext(maxCw, maxCh);
+
+    const crops: NativeCropBuffer[] = [];
+    for (const rect of cropRects) {
+      cropCtx.clearRect(0, 0, rect.cw, rect.ch);
+      cropCtx.drawImage(source, rect.x0, rect.y0, rect.cw, rect.ch, 0, 0, rect.cw, rect.ch);
+      const data = cropCtx.getImageData(0, 0, rect.cw, rect.ch).data;
+      crops.push({
+        rgba: data,
+        w: rect.cw,
+        h: rect.ch,
+        x0: rect.x0,
+        y0: rect.y0,
+      });
+    }
+
+    return analyzerMod.analyzeCuratorCrops(
+      {
+        smallRgba,
+        smallW: sw,
+        smallH: sh,
+        crops,
+        width: w,
+        height: h,
+        fileSize: blob.size,
+        mimeType: blob.type,
+        precomputedForensics: forensics,
+      },
+      {
+        tone: opts?.tone,
+        strict: opts?.strict,
+        mediaProfile: opts?.mediaProfile,
+        query: opts?.query,
+        provenance: opts?.provenance,
+        minWidth: opts?.minWidth,
+        minHeight: opts?.minHeight,
+        learnedThresholds: opts?.learnedThresholds,
+      },
+    );
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+/**
+ * Low-RAM Curator Mode audit directly from an image Blob:
+ * - Runs async binary forensics FIRST (rejects AI/upscalers with zero pixel decode)
+ * - Decodes off-main-thread inside the Web Worker via ImageBitmap + OffscreenCanvas
+ * - Extracts only 1 preview (~0.5 MiB) + 3 native 512x512 crops (~3 MiB) and closes bitmap
+ * - Automatically falls back to the main thread if Web Worker or OffscreenCanvas is unavailable.
+ */
+export async function auditBlobInWorker(
+  blob: Blob,
+  opts?: AuditBlobOptions,
+): Promise<QualityReport> {
+  const canUseOffscreenInWorker =
+    typeof window !== "undefined" &&
+    typeof Worker !== "undefined" &&
+    typeof OffscreenCanvas !== "undefined" &&
+    typeof createImageBitmap !== "undefined";
+
+  if (!canUseOffscreenInWorker) {
+    return auditBlobMainThreadFallback(blob, opts);
+  }
+
+  try {
+    return await singletonClient.send<AnalyzeWorkerSuccess, QualityReport>(
+      (id) => ({
+        message: {
+          id,
+          type: "auditBlob",
+          blob,
+          tone: opts?.tone,
+          strict: opts?.strict,
+          mediaProfile: opts?.mediaProfile,
+          query: opts?.query,
+          provenance: opts?.provenance,
+          minWidth: opts?.minWidth,
+          minHeight: opts?.minHeight,
+          learnedThresholds: opts?.learnedThresholds,
+        },
+      }),
+      (res) => res.report,
+      () => auditBlobMainThreadFallback(blob, opts),
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("OFFSCREEN_CANVAS_UNAVAILABLE")) {
+      return auditBlobMainThreadFallback(blob, opts);
+    }
+    throw err;
+  }
+}
+
 /**
  * Analyzes wallpaper pixel data off the main thread in the analyzer Web Worker
  * (with automatic main-thread fallback if Web Workers are unavailable).
@@ -240,19 +504,45 @@ export function analyzeImageInWorker(
     height: number;
     fileSize: number;
     mimeType?: string;
+    rawBytes?: ArrayBuffer | Uint8Array;
   },
   theme: ThemePaletteSpec,
   layout: LayoutPreset,
-  opts?: { allowSub4k?: boolean; computeGradedProjection?: boolean }
+  opts?: {
+    allowSub4k?: boolean;
+    computeGradedProjection?: boolean;
+    mode?: "curator" | "theme";
+    tone?: ToneFilter;
+    strict?: boolean;
+    mediaProfile?: MediaProfileFilter;
+    query?: string;
+    learnedThresholds?: LearnedThresholds;
+    rawBytes?: ArrayBuffer | Uint8Array;
+    provenance?: ProvenanceInfo;
+    minWidth?: number;
+    minHeight?: number;
+  },
 ): Promise<QualityReport> {
+  const effectiveRawBytes = opts?.rawBytes ?? input.rawBytes;
+
   const fallback = async (): Promise<QualityReport> => {
     const { analyzeImageData } = await import("./analyzer");
-    return analyzeImageData(input, theme, layout, opts);
+    return analyzeImageData(input, theme, layout, {
+      ...opts,
+      rawBytes: effectiveRawBytes,
+    });
   };
 
   return singletonClient.send<AnalyzeWorkerSuccess, QualityReport>(
     (id) => {
       const rgbaBuffer = cloneRgbaBuffer(input.rgba);
+      const transfer: Transferable[] = [rgbaBuffer];
+      let rawBytesBuffer: ArrayBuffer | undefined;
+      if (effectiveRawBytes) {
+        rawBytesBuffer = cloneRawBytesBuffer(effectiveRawBytes);
+        transfer.push(rawBytesBuffer);
+      }
+
       return {
         message: {
           id,
@@ -262,17 +552,68 @@ export function analyzeImageInWorker(
           height: input.height,
           fileSize: input.fileSize,
           mimeType: input.mimeType,
+          rawBytes: rawBytesBuffer,
           theme,
           layout,
           allowSub4k: opts?.allowSub4k,
           computeGradedProjection: opts?.computeGradedProjection,
+          mode: opts?.mode,
+          tone: opts?.tone,
+          strict: opts?.strict,
+          mediaProfile: opts?.mediaProfile,
+          query: opts?.query,
+          learnedThresholds: opts?.learnedThresholds,
+          provenance: opts?.provenance,
+          minWidth: opts?.minWidth,
+          minHeight: opts?.minHeight,
         },
-        transfer: [rgbaBuffer],
+        transfer,
       };
     },
     (res) => res.report,
-    fallback
+    fallback,
   );
+}
+
+/**
+ * Audits a wallpaper in human-first Curator Mode off the main thread
+ * (using a neutral reference theme and minimal layout, with automatic
+ * main-thread fallback when Web Workers are unavailable).
+ */
+export function auditCuratorWallpaperInWorker(
+  input: {
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    fileSize: number;
+    mimeType?: string;
+    rawBytes?: ArrayBuffer | Uint8Array;
+  },
+  opts?: {
+    tone?: ToneFilter;
+    strict?: boolean;
+    mediaProfile?: MediaProfileFilter;
+    query?: string;
+    learnedThresholds?: LearnedThresholds;
+    provenance?: ProvenanceInfo;
+    minWidth?: number;
+    minHeight?: number;
+  },
+): Promise<QualityReport> {
+  return analyzeImageInWorker(input, CURATOR_NEUTRAL_THEME, CURATOR_MINIMAL_LAYOUT, {
+    allowSub4k: true,
+    computeGradedProjection: false,
+    mode: "curator",
+    tone: opts?.tone ?? "any",
+    strict: opts?.strict ?? true,
+    mediaProfile: opts?.mediaProfile,
+    query: opts?.query,
+    learnedThresholds: opts?.learnedThresholds,
+    rawBytes: input.rawBytes,
+    provenance: opts?.provenance,
+    minWidth: opts?.minWidth,
+    minHeight: opts?.minHeight,
+  });
 }
 
 /**
@@ -283,7 +624,7 @@ export function recomputeLayoutInWorker(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
-  layout: LayoutPreset
+  layout: LayoutPreset,
 ): Promise<{ widgetQuietScore: number; barLegibility: number }> {
   const fallback = async (): Promise<{
     widgetQuietScore: number;
@@ -315,7 +656,7 @@ export function recomputeLayoutInWorker(
       widgetQuietScore: res.widgetQuietScore,
       barLegibility: res.barLegibility,
     }),
-    fallback
+    fallback,
   );
 }
 
@@ -328,7 +669,7 @@ export function exportPng16BitInWorker(
   width: number,
   height: number,
   paletteHex: string[],
-  settings: HarmonizeSettings
+  settings: HarmonizeSettings,
 ): Promise<Blob> {
   const fallback = async (): Promise<Blob> => {
     const { applyLutTrilinearRgb, buildOklabLut, encodePng16Bit } = await import(
@@ -355,7 +696,7 @@ export function exportPng16BitInWorker(
       height,
       lut,
       EXPORT_LUT_GRID_SIZE,
-      { oledBlack: settings.oledBlack }
+      { oledBlack: settings.oledBlack },
     );
     const pngBytes = await encodePng16Bit(rgbFloat, width, height);
     const pngBuffer = toExactArrayBuffer(pngBytes);
@@ -379,6 +720,6 @@ export function exportPng16BitInWorker(
       };
     },
     (res) => new Blob([res.pngBuffer], { type: "image/png" }),
-    fallback
+    fallback,
   );
 }

@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { AspectRatioId, DiscoverQueryPayload, Polarity, ProviderId } from "@/lib/types";
+import type {
+  AspectRatioId,
+  DiscoverQueryPayload,
+  MediaProfileFilter,
+  Polarity,
+  ProviderId,
+  ResolutionTier,
+  ToneFilter,
+} from "@/lib/types";
 import { discoverWallpapers } from "@/lib/discovery/providers";
 
 export const runtime = "nodejs";
@@ -10,9 +18,19 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "nasa",
   "pexels",
   "unsplash",
+  "cleveland",
+  "konachan",
 ]);
 
 const VALID_ASPECT_RATIOS = new Set<AspectRatioId>(["16:9", "16:10", "21:9", "9:19.5"]);
+const VALID_TONES = new Set<ToneFilter>(["any", "dark", "oled", "light"]);
+const VALID_MEDIA_PROFILES = new Set<MediaProfileFilter>([
+  "auto",
+  "photo",
+  "anime",
+  "art",
+  "digital",
+]);
 
 const DEFAULT_DARK_PALETTE = ["#000000", "#0b0e18", "#5b6ee1", "#8c5cd6", "#00d4ff"];
 const DEFAULT_LIGHT_PALETTE = ["#f8f1ee", "#efe7df", "#8f3d38", "#775652", "#2a2523"];
@@ -34,8 +52,60 @@ function clampLimit(val: unknown, fallback = 18): number {
   return Math.max(1, Math.min(36, Math.floor(num)));
 }
 
-function sanitizePolarity(val: unknown): Polarity {
-  return val === "light" ? "light" : "dark";
+function clampPage(val: unknown, fallback = 1): number {
+  const num = typeof val === "number" ? val : Number.parseInt(String(val ?? ""), 10);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(1, Math.min(10, Math.floor(num)));
+}
+
+function sanitizePolarity(val: unknown): Polarity | undefined {
+  if (val === "light") return "light";
+  if (val === "dark") return "dark";
+  return undefined;
+}
+
+function sanitizeTone(val: unknown): ToneFilter | undefined {
+  if (typeof val === "string" && VALID_TONES.has(val as ToneFilter)) {
+    return val as ToneFilter;
+  }
+  return undefined;
+}
+
+function sanitizeColorHex(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim().replace(/^#/, "");
+  if (!/^[0-9a-f]{6}$/i.test(trimmed)) return undefined;
+  return `#${trimmed.toLowerCase()}`;
+}
+
+function sanitizeMinResolution(val: unknown): ResolutionTier {
+  return val === "2k" ? "2k" : "4k";
+}
+
+function sanitizeStrictAiFilter(val: unknown): boolean {
+  if (val === false || val === "false" || val === "0") return false;
+  return true;
+}
+
+function sanitizeMediaProfile(val: unknown): MediaProfileFilter | undefined {
+  if (typeof val === "string") {
+    const clean = val.trim().toLowerCase() as MediaProfileFilter;
+    if (VALID_MEDIA_PROFILES.has(clean)) {
+      return clean;
+    }
+  }
+  return undefined;
+}
+
+function sanitizeAllowSketchy(val: unknown): boolean {
+  return val === true || val === "true" || val === "1";
+}
+
+function sanitizeLikeWallhavenId(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim();
+  if (!/^[a-z0-9]{4,16}$/i.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 function sanitizeAspectRatio(val: unknown): AspectRatioId {
@@ -45,7 +115,11 @@ function sanitizeAspectRatio(val: unknown): AspectRatioId {
   return "16:9";
 }
 
-function sanitizePalette(val: unknown, polarity: Polarity): string[] {
+function sanitizePalette(
+  val: unknown,
+  explicitPolarity: Polarity | undefined,
+  tone: ToneFilter | undefined,
+): string[] | undefined {
   const out: string[] = [];
   if (Array.isArray(val)) {
     for (const item of val) {
@@ -57,10 +131,16 @@ function sanitizePalette(val: unknown, polarity: Polarity): string[] {
       }
     }
   }
-  if (out.length === 0) {
-    return polarity === "light" ? [...DEFAULT_LIGHT_PALETTE] : [...DEFAULT_DARK_PALETTE];
+  if (out.length > 0) {
+    return out;
   }
-  return out;
+  if (tone === "any") {
+    return undefined;
+  }
+  if (explicitPolarity) {
+    return explicitPolarity === "light" ? [...DEFAULT_LIGHT_PALETTE] : [...DEFAULT_DARK_PALETTE];
+  }
+  return undefined;
 }
 
 function sanitizeLumaRange(val: unknown): [number, number] | undefined {
@@ -120,10 +200,16 @@ function parseDiscoverBody(raw: unknown): DiscoverQueryPayload | null {
   }
   const obj = raw as Record<string, unknown>;
   const polarity = sanitizePolarity(obj.polarity);
+  const tone = sanitizeTone(obj.tone);
 
   return {
-    palette: sanitizePalette(obj.palette, polarity),
+    palette: sanitizePalette(obj.palette, polarity, tone),
     polarity,
+    tone,
+    mediaProfile: sanitizeMediaProfile(obj.mediaProfile),
+    allowSketchy: sanitizeAllowSketchy(obj.allowSketchy),
+    likeWallhavenId: sanitizeLikeWallhavenId(obj.likeWallhavenId),
+    colorHex: sanitizeColorHex(obj.colorHex),
     lumaRange: sanitizeLumaRange(obj.lumaRange),
     sources: sanitizeSources(obj.sources),
     query: clampStr(obj.query, 120),
@@ -132,6 +218,9 @@ function parseDiscoverBody(raw: unknown): DiscoverQueryPayload | null {
     nasaQuery: clampStr(obj.nasaQuery, 120),
     optionalQuery: clampStr(obj.optionalQuery, 120),
     aspectRatio: sanitizeAspectRatio(obj.aspectRatio),
+    minResolution: sanitizeMinResolution(obj.minResolution),
+    page: clampPage(obj.page, 1),
+    strictAiFilter: sanitizeStrictAiFilter(obj.strictAiFilter),
     limit: clampLimit(obj.limit, 18),
     excludeUids: sanitizeStringList(obj.excludeUids, 500, 120),
   };
@@ -177,6 +266,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   }
 
   const polarity = sanitizePolarity(searchParams.get("polarity"));
+  const tone = sanitizeTone(searchParams.get("tone"));
   const sourcesParam = searchParams.get("sources");
   const sources = sourcesParam
     ? sanitizeSources(
@@ -188,11 +278,21 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     : undefined;
 
   const payload: DiscoverQueryPayload = {
-    palette: polarity === "light" ? [...DEFAULT_LIGHT_PALETTE] : [...DEFAULT_DARK_PALETTE],
+    palette: sanitizePalette(undefined, polarity, tone),
     polarity,
+    tone,
+    mediaProfile: sanitizeMediaProfile(searchParams.get("mediaProfile")),
+    allowSketchy: sanitizeAllowSketchy(searchParams.get("allowSketchy")),
+    likeWallhavenId: sanitizeLikeWallhavenId(
+      searchParams.get("likeWallhavenId") ?? searchParams.get("like"),
+    ),
+    colorHex: sanitizeColorHex(searchParams.get("colorHex") ?? searchParams.get("color")),
     query: clampStr(searchParams.get("q") ?? searchParams.get("query"), 120),
     sources,
     aspectRatio: sanitizeAspectRatio(searchParams.get("aspectRatio")),
+    minResolution: sanitizeMinResolution(searchParams.get("minResolution")),
+    page: clampPage(searchParams.get("page"), 1),
+    strictAiFilter: sanitizeStrictAiFilter(searchParams.get("strictAiFilter")),
     limit: clampLimit(searchParams.get("limit"), 12),
   };
 

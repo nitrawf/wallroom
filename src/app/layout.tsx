@@ -21,9 +21,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Wallroom — Perceptual 4K Wallpaper Curator & OKLab Darkroom",
+  title: "Wallroom — 4K Human-Grade Wallpaper Curator",
   description:
-    "Discover 4K wallpapers matched in OKLab space, audit fake-4K sharpness, QD-OLED near-black banding & widget safe zones, and harmonize live on your GPU with a WebGL2 3D-LUT.",
+    "Search real 4K wallpapers and automatically filter out AI-generated slop, fake upscales, and compression artifacts.",
 };
 
 export default function RootLayout({

@@ -4,159 +4,161 @@ import React, { useRef } from "react";
 import {
   Aperture,
   Bookmark,
-  Compass,
-  Monitor,
+  Brain,
+  Search,
   Sliders,
   Upload,
 } from "lucide-react";
-import type { LayoutPreset, ThemePaletteSpec } from "@/lib/types";
 
-export type AppTab = "studio" | "discover" | "saved";
+export type AppTab = "curate" | "saved" | "darkroom";
 
 interface TopBarProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
-  activeTheme: ThemePaletteSpec;
-  activeLayout: LayoutPreset;
-  studioCount: number;
   pinnedCount: number;
   blockedCount: number;
+  studioCount: number;
+  feedbackCount: number;
+  onOpenLearningInspector: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
 }
 
 export function TopBar({
   activeTab,
   onTabChange,
-  activeTheme,
-  activeLayout,
-  studioCount,
   pinnedCount,
   blockedCount,
+  studioCount,
+  feedbackCount,
+  onOpenLearningInspector,
   onUploadFiles,
 }: TopBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3.5">
+    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-panel)]/95 px-4 backdrop-blur-md">
       {/* Brand */}
-      <div className="flex items-center gap-2.5">
-        <div className="flex h-7 w-7 items-center justify-center rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--accent)]">
+      <button
+        type="button"
+        onClick={() => onTabChange("curate")}
+        className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
+      >
+        <div className="flex h-7 w-7 items-center justify-center rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--accent)]">
           <Aperture className="h-4 w-4" strokeWidth={1.8} />
         </div>
         <div className="flex items-baseline gap-2">
           <span className="font-display text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
             Wallroom
           </span>
-          <span className="font-mono-tabular hidden text-[10px] tracking-wider text-[var(--ink-muted)] uppercase sm:inline">
-            OKLab · WebGL2
+          <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+            4K Human-Grade Curator
           </span>
         </div>
-      </div>
+      </button>
 
-      {/* Mode Switcher */}
+      {/* Primary Navigation */}
       <nav
         aria-label="Primary views"
-        className="flex items-center gap-0.5 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5"
+        className="flex items-center gap-1 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5"
       >
         <button
           type="button"
-          onClick={() => onTabChange("studio")}
-          className={`flex items-center gap-1.5 rounded-[3px] px-2.5 py-1 text-xs font-medium transition-colors ${
-            activeTab === "studio"
+          onClick={() => onTabChange("curate")}
+          aria-pressed={activeTab === "curate"}
+          className={`flex items-center gap-1.5 rounded-[4px] px-3 py-1 text-xs font-medium transition-colors ${
+            activeTab === "curate"
               ? "bg-[var(--bg-raised)] text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
               : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           }`}
         >
-          <Sliders className="h-3.5 w-3.5" />
-          <span>Studio</span>
-          {studioCount > 0 && (
-            <span className="font-mono-tabular rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--ink-muted)]">
-              {studioCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onTabChange("discover")}
-          className={`flex items-center gap-1.5 rounded-[3px] px-2.5 py-1 text-xs font-medium transition-colors ${
-            activeTab === "discover"
-              ? "bg-[var(--bg-raised)] text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          <Compass className="h-3.5 w-3.5" />
-          <span>Discover 4K</span>
+          <Search className="h-3.5 w-3.5" />
+          <span>Curate</span>
         </button>
 
         <button
           type="button"
           onClick={() => onTabChange("saved")}
-          className={`flex items-center gap-1.5 rounded-[3px] px-2.5 py-1 text-xs font-medium transition-colors ${
+          aria-pressed={activeTab === "saved"}
+          className={`flex items-center gap-1.5 rounded-[4px] px-3 py-1 text-xs font-medium transition-colors ${
             activeTab === "saved"
               ? "bg-[var(--bg-raised)] text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
               : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
           }`}
         >
           <Bookmark className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Saved</span>
+          <span>Saved</span>
           {(pinnedCount > 0 || blockedCount > 0) && (
-            <span className="font-mono-tabular rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--ink-muted)]">
+            <span className="font-mono-tabular rounded-[3px] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--ink-muted)]">
               {pinnedCount}
             </span>
           )}
         </button>
       </nav>
 
-      {/* Active Theme / Layout Telemetry + Upload CTA */}
-      <div className="flex items-center gap-2">
-        <div
-          className="hidden items-center gap-2 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 lg:flex"
-          title={`Active palette: ${activeTheme.name}`}
-        >
-          <div className="flex items-center gap-0.5">
-            {activeTheme.palette.slice(0, 5).map((hex, i) => (
-              <span
-                key={`${hex}-${i}`}
-                className="h-2.5 w-2.5 rounded-[2px] border border-white/15"
-                style={{ backgroundColor: hex }}
-              />
-            ))}
-          </div>
-          <span className="max-w-[115px] truncate text-[11px] text-[var(--ink-secondary)]">
-            {activeTheme.name}
-          </span>
-        </div>
+      {/* Secondary Controls: Learning Inspector + Darkroom (in the back) */}
+      <div className="flex items-center gap-1.5">
+        {activeTab === "darkroom" && (
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  onUploadFiles(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-1.5 rounded-[5px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent)]/20"
+              title="Import local wallpaper files (or Ctrl+V to paste)"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import</span>
+            </button>
+          </>
+        )}
 
-        <div
-          className="hidden items-center gap-1.5 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] xl:flex"
-          title={`Layout preset: ${activeLayout.name}`}
-        >
-          <Monitor className="h-3 w-3 text-[var(--ink-muted)]" />
-          <span>{activeLayout.shortName}</span>
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files && e.target.files.length > 0) {
-              onUploadFiles(e.target.files);
-              e.target.value = "";
-            }
-          }}
-        />
         <button
           type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="flex items-center gap-1.5 rounded-[4px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent)]/20"
-          title="Import one or multiple wallpapers (or press Ctrl+V to paste)"
+          onClick={onOpenLearningInspector}
+          className="flex items-center gap-1.5 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+          title="Inspect & calibrate what Wallroom learned from your feedback"
         >
-          <Upload className="h-3.5 w-3.5" />
-          <span>Import</span>
+          <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span className="hidden md:inline">Learned</span>
+          {feedbackCount > 0 && (
+            <span className="font-mono-tabular rounded-[3px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--accent)]">
+              {feedbackCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            onTabChange(activeTab === "darkroom" ? "curate" : "darkroom")
+          }
+          aria-pressed={activeTab === "darkroom"}
+          className={`flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-xs font-medium transition-colors ${
+            activeTab === "darkroom"
+              ? "border-[var(--accent)]/70 bg-[var(--accent-dim)] text-[var(--accent)]"
+              : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-secondary)]"
+          }`}
+          title="Optional color-grading & LUT darkroom"
+        >
+          <Sliders className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Darkroom</span>
+          {studioCount > 0 && activeTab !== "darkroom" && (
+            <span className="font-mono-tabular hidden text-[10px] opacity-75 sm:inline">
+              ({studioCount})
+            </span>
+          )}
         </button>
       </div>
     </header>

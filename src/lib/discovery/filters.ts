@@ -1,17 +1,72 @@
+import type { MediaProfile } from "@/lib/types";
+
 export const MAX_IMAGE_BYTES = 40 * 1024 * 1024; // 40 MiB
 export const MIN_IMAGE_BYTES = 20_000;
 
-export const BANNED_NAME_PATTERNS =
-  /(formula|rosberg|hamilton|\bcar\b|cars|porsche|ferrari|lambo|bmw|mercedes|lancia|neko|lady|waifu|girl|woman|bikini|lingerie|nsfw|boob|ass|miku|hatsune|vocaloid|vtuber|brand-logo|\blogo\b|cachy|archlinux|arch_linux|ubuntu|fedora|gentoo|nixos|debian|evan|evangelion|shinji|asuka|rei|goku|dragonball|naruto|luffy|onepiece|bleach|genshin|valorant|league|dota|minecraft|fortnite|pokemon|pikachu|mario|zelda|witcher|spiderman|batman|joker|starwars|elden|berserk|chainsaw|makima|gojo|sukuna|catto|anime|manga|chibi|catgirl|furry|meme|pepe|rick|morty|simpson|southpark|ai[_-]?art|ai[_-]?generated|midjourney|stable[_-]?diffusion|dall-?e|novelai|comfyui|portrait|phone|mobile|vertical|1080x1920|1440x2560|1440x3200)/i;
+export const AI_TAG_PATTERNS =
+  /((?<![a-z])ai[\s_-]*art|(?<![a-z])ai[\s_-]*generated|(?<![a-z])ai[\s_-]*image|(?<![a-z])ai[\s_-]*illustration|artificial[\s_-]*intelligence|generative[\s_-]*ai(?![a-z])|midjourney|stable[\s_-]*diffusion|(?<![a-z])sdxl(?![a-z])|(?<![a-z])dall-?e(?![a-z])|(?<![a-z])flux[\s._-]*(?:1|2|dev(?![a-z])|schnell(?![a-z])|pro(?![a-z])|kontext(?![a-z])|ultra(?![a-z])|ai(?![a-z]))|openai[\s_-]*sora|(?<![a-z])sora[\s_-]*ai(?![a-z])|adobe[\s_-]*firefly|(?<![a-z])firefly[\s_-]*ai(?![a-z])|(?<![a-z])ideogram[\s._-]*(?:ai(?![a-z])|1|2|3|v\d)|(?<![a-z])recraft[\s._-]*(?:ai(?![a-z])|v\d)|(?<![a-z])krea[\s_-]*ai(?![a-z])|novelai|(?<![a-z])nai[\s_-]*diffusion|comfyui|automatic1111|(?<![a-z0-9])a1111(?![a-z0-9])|invokeai|nijijourney|(?<![a-z])bing[\s_-]*image|leonardo[\s_-]*ai(?![a-z])|dreamshaper|artbreeder|civitai|seaart|nightcafe|playground[\s_-]*ai(?![a-z])|pony[\s_-]*diffusion|illustrious[\s_-]*xl|noobai|animagine|(?<![a-z])gpt[\s_-]*image|(?<![a-z])imagen[\s._-]*[234]|txt2img|img2img|(?<![a-z])ai[\s_-]*upscal|topaz[\s_-]*gigapixel|gigapixel[\s_-]*ai(?![a-z])|waifu2x|realesrgan|real-esrgan|(?<![a-z])esrgan|upscayl|magnific[\s_-]*ai(?![a-z])|(?<![a-z])supir(?![a-z])|4x-ultrasharp)/i;
+
+export const AI_SOURCE_HOST_PATTERNS =
+  /\b(?:midjourney\.com|civitai\.com|lexica\.art|prompthero\.com|leonardo\.ai|playground\.com|nightcafe\.studio|seaart\.ai|tensor\.art|openart\.ai|ideogram\.ai|krea\.ai|artbreeder\.com|prompthunt\.com|pixai\.art|yodayo\.com|moescape\.ai|shakker\.ai|liblib\.art|tusiart\.com|mage\.space|sora\.com|recraft\.ai|firefly\.adobe\.com|blackforestlabs\.ai)\b/i;
+
+export const ALWAYS_BANNED_PATTERNS =
+  /((?<![a-z])nsfw(?![a-z])|(?<![a-z])nudes?(?![a-z])|nudity|porn(?:ography)?|hentai|obscenity|medical|surgery|surgical|autopsy|(?<![a-z])gore(?![a-z])|corpse|shutterstock|getty(?:images)?|istock(?:photo)?|dreamstime|alamy|123rf|depositphotos|watermark|(?<![a-z])memes?(?![a-z])|(?<![a-z])pepe(?![a-z]))/i;
+
+export const SKETCHY_BANNED_PATTERNS =
+  /(bikini|swimsuit|lingerie|underwear|panties|cleavage|(?<![a-z])boobs?(?![a-z])|(?<![a-z])breasts?(?![a-z])|(?<![a-z])ass(?![a-z])|erotic|ecchi|lewd)/i;
+
+export const NON_WALLPAPER_CATEGORY_PATTERNS =
+  /(AI-generated|Midjourney|Stable\s+Diffusion|Maps\s+of|Diagrams|Charts|Graphs|Screenshots|Book\s+pages|Manuscripts|Documents|Coats\s+of\s+arms|Flags\s+of|Logos|Postage\s+stamps|Coins|Banknotes|Signatures|Medical|Anatomy|Surgery|Nudity|Child\s+Protection|Obscenity|Erotic|Pornography)/i;
+
+const SOFT_SPAM_SOURCE =
+  "formula|rosberg|hamilton|(?<![a-z])cars?(?![a-z])|porsche|ferrari|lambo|(?<![a-z])bmw(?![a-z])|mercedes|lancia|neko|waifu|miku|hatsune|vocaloid|vtuber|brand-logo|(?<![a-z])logo(?![a-z])|cachy|archlinux|arch_linux|ubuntu|fedora|gentoo|nixos|debian|evangelion|shinji|asuka|goku|dragonball|naruto|luffy|onepiece|genshin|valorant|(?<![a-z])dota(?![a-z])|minecraft|fortnite|pokemon|pikachu|zelda|witcher|spiderman|batman|joker|starwars|(?<![a-z])elden(?![a-z])|berserk|chainsaw|makima|gojo|sukuna|catto|anime|manga|chibi|catgirl|furry|morty|simpson|southpark";
+
+const PORTRAIT_TERMS_SOURCE =
+  "(?<![a-z])portrait(?![a-z])|(?<![a-z])phone(?![a-z])|(?<![a-z])mobile(?![a-z])|(?<![a-z])vertical(?![a-z])|1080x1920|1440x2560|1440x3200";
+
+const SOFT_SPAM_RE = new RegExp(`(${SOFT_SPAM_SOURCE})`, "i");
+const SOFT_SPAM_GLOBAL_RE = new RegExp(`(${SOFT_SPAM_SOURCE})`, "gi");
+const PORTRAIT_TERMS_RE = new RegExp(`(${PORTRAIT_TERMS_SOURCE})`, "i");
+
+export const BANNED_NAME_PATTERNS = new RegExp(
+  `(${ALWAYS_BANNED_PATTERNS.source}|${SKETCHY_BANNED_PATTERNS.source}|${AI_TAG_PATTERNS.source}|${SOFT_SPAM_SOURCE}|${PORTRAIT_TERMS_SOURCE})`,
+  "i",
+);
 
 /** Same core junk filter as BANNED_NAME_PATTERNS, minus portrait/mobile terms for 9:19.5 mobile lookups. */
-export const BANNED_NAME_PATTERNS_ALLOW_PORTRAIT =
-  /(formula|rosberg|hamilton|\bcar\b|cars|porsche|ferrari|lambo|bmw|mercedes|lancia|neko|lady|waifu|girl|woman|bikini|lingerie|nsfw|boob|ass|miku|hatsune|vocaloid|vtuber|brand-logo|\blogo\b|cachy|archlinux|arch_linux|ubuntu|fedora|gentoo|nixos|debian|evan|evangelion|shinji|asuka|rei|goku|dragonball|naruto|luffy|onepiece|bleach|genshin|valorant|league|dota|minecraft|fortnite|pokemon|pikachu|mario|zelda|witcher|spiderman|batman|joker|starwars|elden|berserk|chainsaw|makima|gojo|sukuna|catto|anime|manga|chibi|catgirl|furry|meme|pepe|rick|morty|simpson|southpark|ai[_-]?art|ai[_-]?generated|midjourney|stable[_-]?diffusion|dall-?e|novelai|comfyui)/i;
-
-export const AI_TAG_PATTERNS =
-  /(\bai\b|ai\s*art|ai\s*generated|artificial\s*intelligence|midjourney|stable\s*diffusion|dall-?e|flux|novelai|comfyui|nijijourney|bing\s*image|leonardo\s*ai|generative\s*ai)/i;
+export const BANNED_NAME_PATTERNS_ALLOW_PORTRAIT = new RegExp(
+  `(${ALWAYS_BANNED_PATTERNS.source}|${SKETCHY_BANNED_PATTERNS.source}|${AI_TAG_PATTERNS.source}|${SOFT_SPAM_SOURCE})`,
+  "i",
+);
 
 export const PORTRAIT_TITLE_RE = /\b(\d{3,4})\s*[xX×]\s*(\d{3,4})\b/;
+
+const SPACE_QUERY_RE =
+  /\b(?:space|nebula|nebulae|galaxy|galaxies|starfield|milky\s+way|deep\s+space|jwst|webb|hubble|astronomy|astrophotography|cosmos|cosmic|aurora|eclipse|supernova|black\s+hole|planets?|saturn|jupiter|mars|lunar|orbit(?:al)?|astronauts?|rockets?|telescope|constellations?|apollo|iss|earth\s+from\s+space|night\s+sky)\b/i;
+
+export function isSpaceQuery(query: string): boolean {
+  const trimmed = (query ?? "").trim();
+  if (!trimmed) return false;
+  return SPACE_QUERY_RE.test(trimmed);
+}
+
+const ANIME_PROFILE_QUERY_RE =
+  /\b(?:anime|manga|studio[\s-]+ghibli|ghibli|shinkai|kyoani|frieren|evangelion|naruto|one[\s-]?piece|demon[\s-]+slayer|jujutsu|cowboy[\s-]+bebop|akira|genshin|honkai|vocaloid|miku|berserk|chainsaw|violet[\s-]+evergarden|spirited[\s-]+away|your[\s-]+name|suzume|cyberpunk[\s-]+edgerunners|cel[\s-]+shaded|vtuber|waifu|mecha|samurai[\s-]+champloo|mononoke|totoro|nier|jrpg|lofi[\s-]+anime)\b/i;
+
+const ART_PROFILE_QUERY_RE =
+  /\b(?:oil[\s-]+paintings?|watercolor|gouache|ukiyo[\s-]?e|woodblock|impressionism|baroque|renaissance|fine[\s-]+art|museum|paintings?|monet|hokusai|hiroshige|van[\s-]+gogh|vermeer|rembrandt|turner|friedrich|sumi[\s-]?e|ink[\s-]+wash|fresco|canvas[\s-]+art|concept[\s-]+art)\b/i;
+
+const DIGITAL_PROFILE_QUERY_RE =
+  /\b(?:3d[\s-]+render(?:s|ing)?|blender|octane|cinema[\s-]*4d|c4d|houdini|bauhaus|geometric|minimalist[\s-]+abstract|oled|amoled|pure[\s-]+black|abstract[\s-]+3d|vector|synthwave|vaporwave|isometric|low[\s-]+poly|fractal|shader|gradient[\s-]+minimal(?:ist)?|glass[\s-]+ribbon)\b/i;
+
+export function detectMediaProfileFromQuery(query: string): MediaProfile {
+  const trimmed = (query ?? "").trim();
+  if (!trimmed) return "photo";
+  if (ANIME_PROFILE_QUERY_RE.test(trimmed)) return "anime";
+  if (ART_PROFILE_QUERY_RE.test(trimmed)) return "art";
+  if (DIGITAL_PROFILE_QUERY_RE.test(trimmed)) return "digital";
+  return "photo";
+}
 
 export const ALLOWED_PROXY_HOSTS: ReadonlySet<string> = new Set([
   "w.wallhaven.cc",
@@ -20,30 +75,103 @@ export const ALLOWED_PROXY_HOSTS: ReadonlySet<string> = new Set([
   "images-assets.nasa.gov",
   "images.pexels.com",
   "images.unsplash.com",
-  "raw.githubusercontent.com",
+  "openaccess-cdn.clevelandart.org",
+  "konachan.net",
+  "konachan.com",
 ]);
 
 const EXPLICIT_PORT_RE = /^https?:\/\/[^/?#]*:\d+(?:[/?#]|$)/i;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const NUMERIC_HOST_RE = /^(?:0x[0-9a-f]+|\d+)$/i;
 
-export function isBannedTitle(title: string, allowPortrait = false): boolean {
+function extractQueryWords(text: string): Set<string> {
+  const matches = text.toLowerCase().match(/[a-z0-9]{2,}/g);
+  return new Set(matches ?? []);
+}
+
+export function isBannedTitle(
+  title: string,
+  allowPortrait = false,
+  userQuery = "",
+  opts?: { mediaProfile?: MediaProfile; allowSketchy?: boolean; strictAi?: boolean },
+): boolean {
   if (!title) return false;
-  if (allowPortrait) {
-    return BANNED_NAME_PATTERNS_ALLOW_PORTRAIT.test(title);
-  }
-  if (BANNED_NAME_PATTERNS.test(title)) {
+
+  if (ALWAYS_BANNED_PATTERNS.test(title)) {
     return true;
   }
-  const m = PORTRAIT_TITLE_RE.exec(title);
-  if (m) {
-    const w = Number.parseInt(m[1], 10);
-    const h = Number.parseInt(m[2], 10);
-    if (w > 0 && h > 0 && h > w) {
+
+  if (!opts?.allowSketchy && SKETCHY_BANNED_PATTERNS.test(title)) {
+    return true;
+  }
+
+  if (opts?.strictAi !== false && AI_TAG_PATTERNS.test(title)) {
+    return true;
+  }
+
+  if (!allowPortrait) {
+    if (PORTRAIT_TERMS_RE.test(title)) {
       return true;
     }
+    const m = PORTRAIT_TITLE_RE.exec(title);
+    if (m) {
+      const w = Number.parseInt(m[1], 10);
+      const h = Number.parseInt(m[2], 10);
+      if (w > 0 && h > 0 && h > w) {
+        return true;
+      }
+    }
   }
-  return false;
+
+  if (opts?.mediaProfile === "anime" || opts?.mediaProfile === "art") {
+    return false;
+  }
+
+  const trimmedQuery = (userQuery ?? "").trim();
+  if (!trimmedQuery) {
+    return SOFT_SPAM_RE.test(title);
+  }
+
+  const matchedTokens = title.match(SOFT_SPAM_GLOBAL_RE);
+  if (!matchedTokens || matchedTokens.length === 0) {
+    return false;
+  }
+
+  const queryWords = extractQueryWords(trimmedQuery);
+  const titleWords = extractQueryWords(title);
+  const queryCompact = trimmedQuery.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  let sharesWord = false;
+  for (const w of queryWords) {
+    if (titleWords.has(w)) {
+      sharesWord = true;
+      break;
+    }
+  }
+
+  if (SOFT_SPAM_RE.test(trimmedQuery) || SOFT_SPAM_RE.test(queryCompact)) {
+    if (sharesWord) {
+      return false;
+    }
+    const allCovered = matchedTokens.every((tok) => {
+      const clean = tok.toLowerCase().replace(/[^a-z0-9]/g, "");
+      return clean.length >= 2 && queryCompact.includes(clean);
+    });
+    if (allCovered) {
+      return false;
+    }
+  }
+
+  const allTokensRequested = matchedTokens.every((tok) => {
+    const clean = tok.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!clean) return false;
+    if (queryWords.has(clean) || queryCompact.includes(clean)) return true;
+    if (clean.endsWith("s") && queryWords.has(clean.slice(0, -1))) return true;
+    if (queryWords.has(`${clean}s`)) return true;
+    return false;
+  });
+
+  return !allTokensRequested;
 }
 
 export function isValidImageMagic(head: Uint8Array): boolean {
