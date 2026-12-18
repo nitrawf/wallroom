@@ -97,6 +97,8 @@ export function CriticBenchView() {
   const [zoomed, setZoomed] = useState(false);
 
   const [noteDraft, setNoteDraft] = useState("");
+  const [autoAdvanceOnAgree, setAutoAdvanceOnAgree] = useState(false);
+  const [pinnedItemId, setPinnedItemId] = useState<string | null>(null);
   const [savingGrade, setSavingGrade] = useState(false);
   const [auditingEngine, setAuditingEngine] = useState(false);
   const [auditProgress, setAuditProgress] = useState<string>("");
@@ -163,13 +165,16 @@ export function CriticBenchView() {
     const grades = payload.grades.itemGrades;
     return payload.run.items.filter((item) => {
       const g = grades[item.id];
-      if (filter === "ungraded") return !g;
+      if (filter === "ungraded") return !g || item.id === pinnedItemId;
       if (filter === "disagreements") {
-        return Boolean(g && (g.judgment !== "agree" || g.humanVerdict !== item.critic.verdict));
+        return (
+          item.id === pinnedItemId ||
+          Boolean(g && (g.judgment !== "agree" || g.humanVerdict !== item.critic.verdict))
+        );
       }
       return true;
     });
-  }, [payload, filter]);
+  }, [payload, filter, pinnedItemId]);
 
   const safeIdx = Math.min(currentIdx, Math.max(0, filteredItems.length - 1));
   const currentItem: CriticItemEvaluation | null = filteredItems[safeIdx] ?? null;
@@ -179,8 +184,11 @@ export function CriticBenchView() {
     : undefined;
 
   useEffect(() => {
-    setNoteDraft(currentGrade?.note ?? "");
     setZoomed(false);
+  }, [currentItem?.id]);
+
+  useEffect(() => {
+    setNoteDraft(currentGrade?.note ?? "");
   }, [currentItem?.id, currentGrade?.note]);
 
   const submitItemGrade = useCallback(
@@ -226,10 +234,14 @@ export function CriticBenchView() {
         void loadRunList();
 
         if (autoAdvance) {
+          setPinnedItemId(null);
           setCurrentIdx((idx) => {
             if (filter === "ungraded") return Math.min(idx, Math.max(0, filteredItems.length - 2));
             return Math.min(idx + 1, Math.max(0, filteredItems.length - 1));
           });
+        } else {
+          // Keep current item pinned if filtering by ungraded/disagreements so user can edit verdict/note cleanly
+          setPinnedItemId(item.id);
         }
       } catch (err) {
         notify(err instanceof Error ? err.message : "Failed to save grade");
@@ -266,16 +278,18 @@ export function CriticBenchView() {
       }
       if (e.key === "ArrowRight" || e.key.toLowerCase() === "j") {
         e.preventDefault();
+        setPinnedItemId(null);
         setCurrentIdx((i) => Math.min(i + 1, Math.max(0, filteredItems.length - 1)));
       } else if (e.key === "ArrowLeft" || e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setPinnedItemId(null);
         setCurrentIdx((i) => Math.max(0, i - 1));
       } else if (e.key.toLowerCase() === "z") {
         e.preventDefault();
         setZoomed((z) => !z);
       } else if (e.key === "1") {
         e.preventDefault();
-        quickGrade("agree", true);
+        quickGrade("agree", autoAdvanceOnAgree);
       } else if (e.key === "2") {
         e.preventDefault();
         quickGrade("critic_too_harsh", false);
@@ -289,7 +303,7 @@ export function CriticBenchView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tab, currentItem, filteredItems.length, quickGrade]);
+  }, [tab, currentItem, filteredItems.length, quickGrade, autoAdvanceOnAgree]);
 
   const submitUiGrade = useCallback(
     async (uiId: string, judgment: "agree" | "critic_too_harsh" | "critic_too_lenient", note?: string) => {
@@ -625,6 +639,7 @@ export function CriticBenchView() {
                       key={f}
                       type="button"
                       onClick={() => {
+                        setPinnedItemId(null);
                         setFilter(f);
                         setCurrentIdx(0);
                       }}
@@ -750,7 +765,10 @@ export function CriticBenchView() {
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                          onClick={() => {
+                            setPinnedItemId(null);
+                            setCurrentIdx((i) => Math.max(0, i - 1));
+                          }}
                           disabled={safeIdx === 0}
                           className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/80 hover:bg-white/[0.08] disabled:opacity-30"
                         >
@@ -765,9 +783,10 @@ export function CriticBenchView() {
                         </div>
                         <button
                           type="button"
-                          onClick={() =>
-                            setCurrentIdx((i) => Math.min(i + 1, Math.max(0, filteredItems.length - 1)))
-                          }
+                          onClick={() => {
+                            setPinnedItemId(null);
+                            setCurrentIdx((i) => Math.min(i + 1, Math.max(0, filteredItems.length - 1)));
+                          }}
                           disabled={safeIdx >= filteredItems.length - 1}
                           className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/80 hover:bg-white/[0.08] disabled:opacity-30"
                         >
@@ -788,7 +807,10 @@ export function CriticBenchView() {
                             <button
                               key={it.id}
                               type="button"
-                              onClick={() => setCurrentIdx(idx)}
+                              onClick={() => {
+                                setPinnedItemId(null);
+                                setCurrentIdx(idx);
+                              }}
                               className={`relative h-12 w-20 shrink-0 overflow-hidden rounded-md border-2 transition ${ring} ${
                                 active ? "scale-[1.04] ring-2 ring-sky-400" : "opacity-75 hover:opacity-100"
                               }`}
@@ -948,22 +970,33 @@ export function CriticBenchView() {
 
                       {/* 3. Your Human Grade Card */}
                       <div className="rounded-xl border border-sky-500/25 bg-[#101420] p-3.5">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-semibold uppercase tracking-wider text-white">
                             Your Grade (Is the Critic Sane Here?)
                           </span>
-                          {currentGrade && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
-                              <Check className="h-3.5 w-3.5" /> Saved
-                            </span>
-                          )}
+                          <div className="flex items-center gap-3">
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#828b9c] hover:text-white">
+                              <input
+                                type="checkbox"
+                                checked={autoAdvanceOnAgree}
+                                onChange={(e) => setAutoAdvanceOnAgree(e.target.checked)}
+                                className="h-3 w-3 rounded border-white/20 bg-[#08090c] accent-sky-400"
+                              />
+                              Auto-next on Agree
+                            </label>
+                            {currentGrade && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                                <Check className="h-3.5 w-3.5" /> Saved
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="mt-2.5 grid grid-cols-2 gap-2">
                           <button
                             type="button"
                             disabled={savingGrade}
-                            onClick={() => quickGrade("agree", true)}
+                            onClick={() => quickGrade("agree", autoAdvanceOnAgree)}
                             className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2.5 text-xs font-semibold transition ${
                               currentGrade?.judgment === "agree"
                                 ? "border-emerald-400 bg-emerald-500/25 text-emerald-100"
@@ -1069,11 +1102,11 @@ export function CriticBenchView() {
                                   currentGrade.judgment,
                                   currentGrade.humanVerdict,
                                   noteDraft,
-                                  false,
+                                  true,
                                 );
                               }
                             }}
-                            placeholder="Why? e.g. 'Real cel anime, not AI' or 'Missed waxy hands on left'"
+                            placeholder="Optional note (Enter = Save & Next)..."
                             className="flex-1 rounded-lg border border-white/10 bg-[#08090c] px-2.5 py-1.5 text-xs text-white placeholder:text-[#828b9c] focus:border-sky-500/50 focus:outline-none"
                           />
                           <button
@@ -1089,9 +1122,9 @@ export function CriticBenchView() {
                                 true,
                               );
                             }}
-                            className="rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-40"
+                            className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:bg-white/10 disabled:text-white/40"
                           >
-                            Save & Next
+                            Save & Next →
                           </button>
                         </div>
                       </div>
