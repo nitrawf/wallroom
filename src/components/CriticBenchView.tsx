@@ -14,11 +14,14 @@ import {
   Eye,
   FileCode2,
   Loader2,
+  Maximize2,
+  Minimize2,
   Monitor,
   ShieldAlert,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  X,
   XCircle,
   ZoomIn,
   ZoomOut,
@@ -95,6 +98,14 @@ export function CriticBenchView() {
   const [filter, setFilter] = useState<ItemFilter>("all");
   const [currentIdx, setCurrentIdx] = useState(0);
   const [zoomed, setZoomed] = useState(false);
+  const [fullscreenMedia, setFullscreenMedia] = useState<{
+    src: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const [fullscreenZoom, setFullscreenZoom] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const fsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [noteDraft, setNoteDraft] = useState("");
   const [autoAdvanceOnAgree, setAutoAdvanceOnAgree] = useState(false);
@@ -191,6 +202,40 @@ export function CriticBenchView() {
     setNoteDraft(currentGrade?.note ?? "");
   }, [currentItem?.id, currentGrade?.note]);
 
+  const openCurrentFullscreen = useCallback(() => {
+    if (!payload || !currentItem) return;
+    setFullscreenZoom(false);
+    setFullscreenMedia({
+      src: assetUrl(payload.run.runId, currentItem.rawAssetFile || currentItem.assetFile),
+      title: currentItem.title,
+      subtitle: `${currentItem.queryLabel} · ${currentItem.provider} · ${currentItem.resolutionHint}`,
+    });
+  }, [payload, currentItem]);
+
+  const closeFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    setFullscreenMedia(null);
+    setFullscreenZoom(false);
+  }, []);
+
+  const toggleNativeFullscreen = useCallback(() => {
+    const el = fsContainerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void el.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
   const submitItemGrade = useCallback(
     async (
       item: CriticItemEvaluation,
@@ -268,10 +313,20 @@ export function CriticBenchView() {
     [currentItem, noteDraft, submitItemGrade],
   );
 
-  // Keyboard triage shortcuts in Grade tab
+  // Keyboard triage shortcuts in Grade tab + Fullscreen modal
   useEffect(() => {
-    if (tab !== "grade" || !currentItem) return;
     const onKey = (e: KeyboardEvent) => {
+      if (fullscreenMedia) {
+        if (e.key === "Escape" || e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          closeFullscreen();
+        } else if (e.key.toLowerCase() === "z") {
+          e.preventDefault();
+          setFullscreenZoom((z) => !z);
+        }
+        return;
+      }
+      if (tab !== "grade" || !currentItem) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
         return;
@@ -284,6 +339,9 @@ export function CriticBenchView() {
         e.preventDefault();
         setPinnedItemId(null);
         setCurrentIdx((i) => Math.max(0, i - 1));
+      } else if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        openCurrentFullscreen();
       } else if (e.key.toLowerCase() === "z") {
         e.preventDefault();
         setZoomed((z) => !z);
@@ -303,7 +361,16 @@ export function CriticBenchView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tab, currentItem, filteredItems.length, quickGrade, autoAdvanceOnAgree]);
+  }, [
+    fullscreenMedia,
+    closeFullscreen,
+    openCurrentFullscreen,
+    tab,
+    currentItem,
+    filteredItems.length,
+    quickGrade,
+    autoAdvanceOnAgree,
+  ]);
 
   const submitUiGrade = useCallback(
     async (uiId: string, judgment: "agree" | "critic_too_harsh" | "critic_too_lenient", note?: string) => {
@@ -694,14 +761,25 @@ export function CriticBenchView() {
                               {currentEngine?.kbPerMp ? ` · ${currentEngine.kbPerMp} KB/MP` : ""}
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setZoomed((z) => !z)}
-                            className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/80 hover:bg-white/10"
-                          >
-                            {zoomed ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
-                            {zoomed ? "Fit (Z)" : "1:1 Zoom (Z)"}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setZoomed((z) => !z)}
+                              className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/80 hover:bg-white/10"
+                            >
+                              {zoomed ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                              {zoomed ? "Fit (Z)" : "1:1 Zoom (Z)"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={openCurrentFullscreen}
+                              className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+                              title="Open full-resolution fullscreen preview (F)"
+                            >
+                              <Maximize2 className="h-3.5 w-3.5" />
+                              Fullscreen (F)
+                            </button>
+                          </div>
                         </div>
 
                         <div
@@ -775,10 +853,9 @@ export function CriticBenchView() {
                           <ChevronLeft className="h-4 w-4" /> Prev (K)
                         </button>
                         <div className="text-[11px] text-[#828b9c]">
-                          Hotkeys: <kbd className="rounded bg-white/10 px-1 text-white">1</kbd> Agree ·{" "}
-                          <kbd className="rounded bg-white/10 px-1 text-white">2</kbd> Too Harsh ·{" "}
-                          <kbd className="rounded bg-white/10 px-1 text-white">3</kbd> Too Lenient ·{" "}
-                          <kbd className="rounded bg-white/10 px-1 text-white">Z</kbd> Zoom ·{" "}
+                          Hotkeys: <kbd className="rounded bg-white/10 px-1 text-white">1–4</kbd> Grade ·{" "}
+                          <kbd className="rounded bg-white/10 px-1 text-white">F</kbd> Fullscreen ·{" "}
+                          <kbd className="rounded bg-white/10 px-1 text-white">Z</kbd> 1:1 Zoom ·{" "}
                           <kbd className="rounded bg-white/10 px-1 text-white">J/K</kbd> Move
                         </div>
                         <button
@@ -1144,13 +1221,27 @@ export function CriticBenchView() {
                       key={ui.id}
                       className="grid grid-cols-1 gap-4 rounded-2xl border border-white/10 bg-[#0e1017] p-4 lg:grid-cols-12"
                     >
-                      <div className="overflow-hidden rounded-xl border border-white/10 bg-black lg:col-span-7">
+                      <div
+                        onClick={() => {
+                          setFullscreenZoom(false);
+                          setFullscreenMedia({
+                            src: assetUrl(payload.run.runId, ui.assetFile),
+                            title: ui.label,
+                            subtitle: `${ui.viewport} · ${ui.url}`,
+                          });
+                        }}
+                        className="group relative cursor-zoom-in overflow-hidden rounded-xl border border-white/10 bg-black lg:col-span-7"
+                        title="Click to inspect fullscreen"
+                      >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={assetUrl(payload.run.runId, ui.assetFile)}
                           alt={ui.label}
                           className="max-h-[460px] w-full object-contain"
                         />
+                        <span className="pointer-events-none absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-black/75 px-2 py-1 text-[11px] text-white opacity-0 transition group-hover:opacity-100">
+                          <Maximize2 className="h-3 w-3" /> Fullscreen
+                        </span>
                       </div>
                       <div className="space-y-3 lg:col-span-5">
                         <div className="flex items-center justify-between">
@@ -1361,6 +1452,70 @@ export function CriticBenchView() {
           </div>
         )}
       </main>
+
+      {fullscreenMedia && (
+        <div
+          ref={fsContainerRef}
+          className="fixed inset-0 z-50 flex flex-col bg-black/95 backdrop-blur-sm"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-black/80 px-4 py-2.5 text-xs">
+            <div className="min-w-0">
+              <div className="truncate font-semibold text-white">{fullscreenMedia.title}</div>
+              <div className="truncate text-[11px] text-[#828b9c]">{fullscreenMedia.subtitle}</div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFullscreenZoom((z) => !z)}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white hover:bg-white/15"
+              >
+                {fullscreenZoom ? <ZoomOut className="h-3.5 w-3.5" /> : <ZoomIn className="h-3.5 w-3.5" />}
+                {fullscreenZoom ? "Fit Screen (Z)" : "1:1 Native Pixels (Z)"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleNativeFullscreen}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white hover:bg-white/15"
+                title="Expand to full OS monitor"
+              >
+                {isNativeFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+                {isNativeFullscreen ? "Exit Monitor" : "True Monitor Fullscreen"}
+              </button>
+              <button
+                type="button"
+                onClick={closeFullscreen}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white hover:bg-white/20"
+              >
+                <X className="h-3.5 w-3.5" /> Close (Esc)
+              </button>
+            </div>
+          </div>
+
+          <div
+            onClick={() => setFullscreenZoom((z) => !z)}
+            className={`flex-1 ${
+              fullscreenZoom
+                ? "cursor-zoom-out overflow-auto p-2"
+                : "flex cursor-zoom-in items-center justify-center overflow-hidden p-3"
+            }`}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={fullscreenMedia.src}
+              alt={fullscreenMedia.title}
+              className={
+                fullscreenZoom
+                  ? "max-w-none"
+                  : "max-h-full max-w-full object-contain"
+              }
+            />
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-white/15 bg-[#121622] px-4 py-2.5 text-xs font-medium text-white shadow-2xl">
