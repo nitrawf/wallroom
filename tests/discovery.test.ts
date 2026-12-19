@@ -24,20 +24,30 @@ import {
 } from "@/lib/discovery/filters";
 import {
   WALLHAVEN_COLOR_SWATCHES,
+  WALLROOM_USER_AGENT,
+  appendUnsplashUtm,
   buildRelaxedQueries,
   buildWallhavenQueryString,
   clearDiscoveryCache,
   clearWallhavenMetaCache,
   collectClevelandCandidates,
   collectKonachanCandidates,
+  collectNasaCandidates,
+  collectPexelsCandidates,
   collectUnsplashCandidates,
+  collectWikimediaCandidates,
   computeWallhavenAuditBudget,
   discoverWallpapers,
   fetchWallhavenMeta,
   getUnsplashRecentRequestCount,
   getWallhavenRecentRequestCount,
+  getWallroomUserAgent,
+  getWikimediaCooldownUntil,
   interleaveRoundRobin,
+  isKonachanInCooldown,
+  isPexelsInCooldown,
   isUnsplashInCooldown,
+  isWikimediaInCooldown,
   oklabPreScoreSwatches,
   resetProviderGovernors,
   snapToWallhavenColor,
@@ -421,7 +431,7 @@ describe("API routes: /api/proxy and /api/discover hardening", () => {
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
     expect(res.headers.get("vary")).toContain("Origin");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(res.headers.get("cache-control")).toContain("max-age=86400");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     const body = new Uint8Array(await res.arrayBuffer());
     expect(body).toEqual(pngBytes);
 
@@ -3468,5 +3478,731 @@ describe("Phase 2 backend upgrades: limits 42..60, split Edge Cache-Control, sin
     const afterRace42 = await discoverWallpapers({ ...baseRecipe, limit: 42 });
     expect(afterRace42.candidates).toHaveLength(42);
     expect(searchCalls).toBe(3);
+  });
+});
+
+describe("API compliance: attribution metadata, UTM, headers, pacing, governors & split proxy caching", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+    resetProviderGovernors();
+  });
+
+  const VALID_PNG_BYTES = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+    0x52, 0x01, 0x02, 0x03, 0x04,
+  ]);
+
+  it("Wikimedia extracts LicenseUrl, UsageTerms, Credit fallback, authorUrl, uses iiurlwidth=960, updated User-Agent, and respects Retry-After on 429", async () => {
+    expect(WALLROOM_USER_AGENT).toContain("Wallroom/1.0");
+    expect(WALLROOM_USER_AGENT).toContain("https://github.com/nitrawf/wallroom");
+    expect(getWallroomUserAgent("ops@example.org")).toContain("mailto:ops@example.org");
+
+    const requestedUrls: string[] = [];
+    const requestedUas: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      requestedUas.push(new Headers(init?.headers).get("user-agent") ?? "");
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "1": {
+                title: "File:Patagonia_Fitz_Roy_Dawn.jpg",
+                imageinfo: [
+                  {
+                    url: "https://upload.wikimedia.org/wikipedia/commons/a/a1/Patagonia_Fitz_Roy_Dawn.jpg",
+                    thumburl:
+                      "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Patagonia_Fitz_Roy_Dawn.jpg/960px-Patagonia_Fitz_Roy_Dawn.jpg",
+                    descriptionurl:
+                      "https://commons.wikimedia.org/wiki/File:Patagonia_Fitz_Roy_Dawn.jpg",
+                    width: 4096,
+                    height: 2304,
+                    size: 4_800_000,
+                    mime: "image/jpeg",
+                    extmetadata: {
+                      Artist: {
+                        value: '<a href="//commons.wikimedia.org/wiki/User:ClaraLens">Clara Lens</a>',
+                      },
+                      LicenseShortName: { value: "CC BY-SA 4.0" },
+                      LicenseUrl: { value: "http://creativecommons.org/licenses/by-sa/4.0/" },
+                      UsageTerms: { value: "Creative Commons Attribution-Share Alike 4.0" },
+                      Categories: { value: "Featured pictures of mountains" },
+                    },
+                  },
+                ],
+              },
+              "2": {
+                title: "File:Atacama_Milky_Way_Observatory.jpg",
+                imageinfo: [
+                  {
+                    url: "https://upload.wikimedia.org/wikipedia/commons/b/b2/Atacama_Milky_Way_Observatory.jpg",
+                    descriptionurl:
+                      "https://commons.wikimedia.org/wiki/File:Atacama_Milky_Way_Observatory.jpg",
+                    width: 4096,
+                    height: 2304,
+                    size: 4_200_000,
+                    mime: "image/jpeg",
+                    extmetadata: {
+                      Artist: { value: "" },
+                      Credit: {
+                        value:
+                          '<a href="https://www.eso.org/public/images/eso1234a/">ESO / Y. Beletsky</a>',
+                      },
+                      UsageTerms: { value: "Creative Commons Attribution 4.0" },
+                      LicenseUrl: { value: "https://creativecommons.org/licenses/by/4.0" },
+                      Categories: { value: "Quality images|Astronomy" },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    // 1. Curated category query -> iiurlwidth=960, LicenseUrl/UsageTerms/Credit/authorUrl parsed
+    const curated = await collectWikimediaCandidates({
+      wikimediaCategories: ["Featured_pictures_of_mountains"],
+    });
+    expect(requestedUrls).toHaveLength(1);
+    expect(new URL(requestedUrls[0]).searchParams.get("iiurlwidth")).toBe("960");
+    expect(requestedUas[0]).toContain("Wallroom/1.0");
+    expect(curated).toHaveLength(2);
+
+    const patagonia = curated.find((c) => c.title.includes("Patagonia"))!;
+    expect(patagonia.attribution).toBe("Clara Lens");
+    expect(patagonia.authorUrl).toBe("https://commons.wikimedia.org/wiki/User:ClaraLens");
+    expect(patagonia.license).toBe("CC BY-SA 4.0");
+    expect(patagonia.licenseUrl).toBe("https://creativecommons.org/licenses/by-sa/4.0/");
+
+    const atacama = curated.find((c) => c.title.includes("Atacama"))!;
+    expect(atacama.attribution).toBe("ESO / Y. Beletsky");
+    expect(atacama.authorUrl).toBe("https://www.eso.org/public/images/eso1234a/");
+    expect(atacama.license).toBe("Creative Commons Attribution 4.0");
+    expect(atacama.licenseUrl).toBe("https://creativecommons.org/licenses/by/4.0");
+
+    // 2. Keyword CirrusSearch -> iiurlwidth=960
+    requestedUrls.length = 0;
+    await collectWikimediaCandidates({ query: "patagonia dawn" });
+    expect(new URL(requestedUrls[0]).searchParams.get("iiurlwidth")).toBe("960");
+
+    // 3. Short Retry-After: 0 on 429 retries once and succeeds cleanly
+    vi.restoreAllMocks();
+    resetProviderGovernors();
+    let wmAttempt = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      wmAttempt++;
+      if (wmAttempt === 1) {
+        return new Response("Slow down", {
+          status: 429,
+          statusText: "Too Many Requests",
+          headers: { "Retry-After": "0" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "9": {
+                title: "File:Recovered_Alpine_Ridge.jpg",
+                imageinfo: [
+                  {
+                    url: "https://upload.wikimedia.org/wikipedia/commons/9/99/Recovered_Alpine_Ridge.jpg",
+                    width: 4000,
+                    height: 2250,
+                    size: 3_500_000,
+                    mime: "image/jpeg",
+                    extmetadata: {
+                      LicenseShortName: { value: "CC0" },
+                      Categories: { value: "Quality images" },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const recovered = await collectWikimediaCandidates({
+      wikimediaCategories: ["Featured_pictures_of_mountains"],
+    });
+    expect(wmAttempt).toBe(2);
+    expect(recovered).toHaveLength(1);
+    expect(isWikimediaInCooldown()).toBe(false);
+
+    // 4. Long Retry-After: 90 sets cooldown without blocking and skips remaining requests
+    vi.restoreAllMocks();
+    resetProviderGovernors();
+    let longCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      longCalls++;
+      return new Response("Rate Limited", {
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: { "Retry-After": "90" },
+      });
+    });
+    const beforeCooldown = Date.now();
+    await expect(
+      collectWikimediaCandidates({
+        wikimediaCategories: ["Featured_pictures_of_mountains", "Featured_pictures_of_forests"],
+      }),
+    ).rejects.toThrow(/429/);
+    expect(longCalls).toBe(1);
+    expect(isWikimediaInCooldown()).toBe(true);
+    expect(getWikimediaCooldownUntil()).toBeGreaterThanOrEqual(beforeCooldown + 85_000);
+    resetProviderGovernors();
+    expect(isWikimediaInCooldown()).toBe(false);
+  });
+
+  it("Unsplash appends UTM to authorUrl & sourceUrl, sends Accept-Version: v1, and hardens /api/track-download path + same-origin checks", async () => {
+    expect(appendUnsplashUtm("https://unsplash.com/photos/abc123")).toBe(
+      "https://unsplash.com/photos/abc123?utm_source=wallroom&utm_medium=referral",
+    );
+    expect(appendUnsplashUtm("https://unsplash.com/@jane?utm_source=old&ref=1")).toBe(
+      "https://unsplash.com/@jane?utm_source=wallroom&ref=1&utm_medium=referral",
+    );
+    expect(appendUnsplashUtm("javascript:alert(1)")).toBeUndefined();
+
+    // Path restriction on isAllowedUnsplashTrackUrl
+    expect(
+      isAllowedUnsplashTrackUrl("https://api.unsplash.com/photos/LBI7cgq3pbM/download?ixid=123").ok,
+    ).toBe(true);
+    expect(
+      isAllowedUnsplashTrackUrl("https://api.unsplash.com/search/photos?query=mountain").ok,
+    ).toBe(false);
+    expect(isAllowedUnsplashTrackUrl("https://api.unsplash.com/photos/LBI7cgq3pbM").ok).toBe(false);
+    expect(
+      isAllowedUnsplashTrackUrl("https://api.unsplash.com/photos/LBI7cgq3pbM/download/extra").ok,
+    ).toBe(false);
+    expect(
+      isAllowedUnsplashTrackUrl("https://api.unsplash.com/photos/..%2Fme/download").ok,
+    ).toBe(false);
+    expect(isAllowedUnsplashTrackUrl("https://api.unsplash.com/users/jane").ok).toBe(false);
+
+    // Search sends Accept-Version: v1 and populates UTM authorUrl & sourceUrl
+    let sentAcceptVersion: string | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      sentAcceptVersion = new Headers(init?.headers).get("accept-version");
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              id: "u100",
+              width: 4000,
+              height: 2250,
+              alt_description: "Misty fjord ridge",
+              urls: { raw: "https://images.unsplash.com/photo-u100?ixid=abc" },
+              links: {
+                html: "https://unsplash.com/photos/u100",
+                download_location: "https://api.unsplash.com/photos/u100/download?ixid=abc",
+              },
+              user: {
+                name: "Soren Fjord",
+                username: "sorenfjord",
+                links: { html: "https://unsplash.com/@sorenfjord" },
+              },
+            },
+            {
+              id: "u101",
+              width: 4000,
+              height: 2250,
+              alt_description: "Dark basalt cliffs",
+              urls: { raw: "https://images.unsplash.com/photo-u101" },
+              links: {
+                html: "https://unsplash.com/photos/u101",
+                download_location: "https://api.unsplash.com/photos/u101/download",
+              },
+              user: {
+                name: "Mina North",
+                username: "minanorth",
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const items = await collectUnsplashCandidates(
+      { query: "misty fjord", intent: "search", page: 1 },
+      "test-unsplash-key",
+    );
+    expect(sentAcceptVersion).toBe("v1");
+    expect(items).toHaveLength(2);
+    expect(items[0].authorUrl).toBe(
+      "https://unsplash.com/@sorenfjord?utm_source=wallroom&utm_medium=referral",
+    );
+    expect(items[0].sourceUrl).toBe(
+      "https://unsplash.com/photos/u100?utm_source=wallroom&utm_medium=referral",
+    );
+    expect(items[1].authorUrl).toBe(
+      "https://unsplash.com/@minanorth?utm_source=wallroom&utm_medium=referral",
+    );
+
+    // /api/track-download same-origin Origin/Referer checks + Accept-Version: v1 + path check
+    vi.restoreAllMocks();
+    const prevKey = process.env.UNSPLASH_ACCESS_KEY;
+    process.env.UNSPLASH_ACCESS_KEY = "test-unsplash-key";
+    const trackHeaders: Array<{ url: string; acceptVersion: string | null; auth: string | null }> =
+      [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const h = new Headers(init?.headers);
+      trackHeaders.push({
+        url: String(input),
+        acceptVersion: h.get("accept-version"),
+        auth: h.get("authorization"),
+      });
+      return new Response(JSON.stringify({ url: "https://images.unsplash.com/ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    try {
+      const validTrack = "https://api.unsplash.com/photos/u100/download?ixid=abc";
+
+      // Cross-origin Origin -> 403
+      const crossOriginRes = await trackDownloadPost(
+        new NextRequest("https://wallroom.app/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: validTrack }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://evil.example.com",
+          },
+        }),
+      );
+      expect(crossOriginRes.status).toBe(403);
+
+      // Cross-site Referer -> 403
+      const crossRefererRes = await trackDownloadPost(
+        new NextRequest("https://wallroom.app/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: validTrack }),
+          headers: {
+            "content-type": "application/json",
+            referer: "https://evil.example.com/drain.html",
+          },
+        }),
+      );
+      expect(crossRefererRes.status).toBe(403);
+
+      // Null Origin -> 403
+      const nullOriginRes = await trackDownloadPost(
+        new NextRequest("https://wallroom.app/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: validTrack }),
+          headers: {
+            "content-type": "application/json",
+            origin: "null",
+          },
+        }),
+      );
+      expect(nullOriginRes.status).toBe(403);
+
+      // Non-download api.unsplash.com path -> 403
+      const badPathRes = await trackDownloadPost(
+        new NextRequest("https://wallroom.app/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: "https://api.unsplash.com/search/photos?query=test" }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://wallroom.app",
+          },
+        }),
+      );
+      expect(badPathRes.status).toBe(403);
+      expect(trackHeaders).toHaveLength(0);
+
+      // Matching same-origin Origin & Referer -> 200 + Accept-Version: v1
+      const okSameOrigin = await trackDownloadPost(
+        new NextRequest("https://wallroom.app/api/track-download", {
+          method: "POST",
+          body: JSON.stringify({ trackUrl: validTrack }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://wallroom.app",
+            referer: "https://wallroom.app/",
+          },
+        }),
+      );
+      expect(okSameOrigin.status).toBe(200);
+      expect(trackHeaders).toHaveLength(1);
+      expect(trackHeaders[0].acceptVersion).toBe("v1");
+      expect(trackHeaders[0].auth).toBe("Client-ID test-unsplash-key");
+
+      // /api/proxy ?track= ping also sends Accept-Version: v1
+      vi.restoreAllMocks();
+      const proxyTrackHeaders: Array<string | null> = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const u = String(input);
+        if (u.includes("api.unsplash.com")) {
+          proxyTrackHeaders.push(new Headers(init?.headers).get("accept-version"));
+          return new Response("{}", { status: 200 });
+        }
+        return new Response(VALID_PNG_BYTES, {
+          status: 200,
+          headers: {
+            "content-type": "image/png",
+            "content-length": String(VALID_PNG_BYTES.byteLength),
+          },
+        });
+      });
+
+      const proxyWithTrack = await proxyGet(
+        new NextRequest(
+          `https://wallroom.app/api/proxy?url=${encodeURIComponent(
+            "https://images.unsplash.com/photo-u100?w=3840",
+          )}&track=${encodeURIComponent(validTrack)}`,
+          { headers: { origin: "https://wallroom.app" } },
+        ),
+      );
+      expect(proxyWithTrack.status).toBe(200);
+      expect(proxyTrackHeaders).toEqual(["v1"]);
+    } finally {
+      if (prevKey === undefined) delete process.env.UNSPLASH_ACCESS_KEY;
+      else process.env.UNSPLASH_ACCESS_KEY = prevKey;
+    }
+  });
+
+  it("Pexels extracts photographer_url -> authorUrl, defaults sourceUrl, and tracks X-Ratelimit-Remaining / 429 cooldown", async () => {
+    let pexelsCalls = 0;
+    let remainingVal = "120";
+    let statusCode = 200;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      pexelsCalls++;
+      if (statusCode === 429) {
+        return new Response("Rate limit exceeded", {
+          status: 429,
+          headers: { "Retry-After": "120" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          photos: [
+            {
+              id: 777,
+              width: 4000,
+              height: 2250,
+              alt: "Calm obsidian mountain lake",
+              photographer: "Aria Sterling",
+              photographer_url: "https://www.pexels.com/@aria-sterling",
+              url: "https://www.pexels.com/photo/calm-obsidian-mountain-lake-777/",
+              src: {
+                original: "https://images.pexels.com/photos/777/pexels-photo-777.jpeg",
+                large: "https://images.pexels.com/photos/777/pexels-photo-777.jpeg?w=1200",
+              },
+            },
+            {
+              id: 778,
+              width: 4000,
+              height: 2250,
+              alt: "Minimal sand dunes",
+              photographer: "Kai Sand",
+              src: {
+                original: "https://images.pexels.com/photos/778/pexels-photo-778.jpeg",
+              },
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "X-Ratelimit-Remaining": remainingVal,
+          },
+        },
+      );
+    });
+
+    const first = await collectPexelsCandidates({ query: "mountain lake" }, "pexels-test-key");
+    expect(first).toHaveLength(2);
+    expect(first[0].attribution).toBe("Aria Sterling");
+    expect(first[0].authorUrl).toBe("https://www.pexels.com/@aria-sterling");
+    expect(first[0].sourceUrl).toBe(
+      "https://www.pexels.com/photo/calm-obsidian-mountain-lake-777/",
+    );
+    expect(first[1].sourceUrl).toBe("https://www.pexels.com");
+    expect(isPexelsInCooldown()).toBe(false);
+
+    // Low X-Ratelimit-Remaining <= 5 -> returns current page AND enters cooldown
+    remainingVal = "4";
+    const lowRem = await collectPexelsCandidates({ query: "sand dunes" }, "pexels-test-key");
+    expect(lowRem).toHaveLength(2);
+    expect(isPexelsInCooldown()).toBe(true);
+
+    // Subsequent call during cooldown skips upstream cleanly
+    const callsBeforeSkip = pexelsCalls;
+    const skipped = await collectPexelsCandidates({ query: "fjord" }, "pexels-test-key");
+    expect(skipped).toEqual([]);
+    expect(pexelsCalls).toBe(callsBeforeSkip);
+
+    // Reset + HTTP 429 cooldown
+    resetProviderGovernors();
+    expect(isPexelsInCooldown()).toBe(false);
+    statusCode = 429;
+    const rateLimited = await collectPexelsCandidates({ query: "fjord" }, "pexels-test-key");
+    expect(rateLimited).toEqual([]);
+    expect(isPexelsInCooldown()).toBe(true);
+  });
+
+  it("Konachan surfaces normalized artistSourceUrl without miscrediting booru uploader, enforces 350ms pacing, and tracks 429 cooldown", async () => {
+    const timestamps: number[] = [];
+    let callIdx = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      timestamps.push(Date.now());
+      callIdx++;
+      if (callIdx === 1) {
+        // Empty first query forces the 2-token underscore fallback request
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            id: 9001,
+            tags: "violet_evergarden scenic sky_clouds",
+            created_at: 1600000000,
+            author: "booru_uploader_42",
+            source: "http://www.pixiv.net/artworks/887766",
+            score: 88,
+            file_size: 2_800_000,
+            file_url: "https://konachan.net/image/k1/Konachan.com%20-%209001.jpg",
+            sample_url: "https://konachan.net/sample/k1/Konachan.com%20-%209001.jpg",
+            width: 3840,
+            height: 2160,
+            rating: "s",
+          },
+          {
+            id: 9002,
+            tags: "violet_evergarden sunset",
+            created_at: 1600000000,
+            author: "another_uploader",
+            source: "Official Artbook Scan",
+            score: 50,
+            file_size: 2_400_000,
+            file_url: "https://konachan.net/image/k2/Konachan.com%20-%209002.jpg",
+            width: 3840,
+            height: 2160,
+            rating: "s",
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const res = await collectKonachanCandidates({ query: "violet evergarden" });
+    expect(timestamps).toHaveLength(2);
+    expect(timestamps[1] - timestamps[0]).toBeGreaterThanOrEqual(320);
+
+    expect(res).toHaveLength(2);
+    const withSource = res.find((c) => c.uid === "kn-9001")!;
+    expect(withSource.attribution).toBeUndefined();
+    expect(withSource.provenance?.uploader).toBe("booru_uploader_42");
+    expect(withSource.artistSourceUrl).toBe("https://www.pixiv.net/artworks/887766");
+
+    const nonUrlSource = res.find((c) => c.uid === "kn-9002")!;
+    expect(nonUrlSource.attribution).toBeUndefined();
+    expect(nonUrlSource.provenance?.uploader).toBe("another_uploader");
+    expect(nonUrlSource.artistSourceUrl).toBeUndefined();
+
+    // HTTP 429 triggers Konachan cooldown and resets via resetProviderGovernors()
+    vi.restoreAllMocks();
+    resetProviderGovernors();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("Too Many Requests", {
+        status: 429,
+        headers: { "Retry-After": "60" },
+      }),
+    );
+    await expect(collectKonachanCandidates({ query: "frieren" })).rejects.toThrow(/429/);
+    expect(isKonachanInCooldown()).toBe(true);
+    resetProviderGovernors();
+    expect(isKonachanInCooldown()).toBe(false);
+  });
+
+  it("populates Wallhaven artistSourceUrl, Cleveland CC0 licenseUrl, and NASA photographer priority + concurrency cap of 3", async () => {
+    // 1. Wallhaven artistSourceUrl + Cleveland licenseUrl
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "src101",
+                path: "https://w.wallhaven.cc/full/sr/wallhaven-src101.jpg",
+                url: "https://wallhaven.cc/w/src101",
+                category: "general",
+                file_size: 3_200_000,
+                favorites: 300,
+                colors: ["#112233", "#334455"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/w/src101")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "mountains" }, { name: "lake" }],
+              source: "http://www.artstation.com/artwork/xyz123",
+              uploader: { username: "wh_curator" },
+              created_at: "2020-01-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("openaccess-api.clevelandart.org")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 4242,
+                title: "Twilight Harbor",
+                creation_date_earliest: 1888,
+                type: "Painting",
+                url: "https://www.clevelandart.org/art/1950.42",
+                creators: [{ description: "Claude Monet" }],
+                images: {
+                  print: {
+                    url: "https://openaccess-cdn.clevelandart.org/1950.42/1950.42_print.jpg",
+                    width: 3400,
+                    height: 2100,
+                    filesize: 4_100_000,
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const whRes = await discoverWallpapers({
+      query: "alpine lake",
+      sources: ["wallhaven"],
+      strictAiFilter: true,
+    });
+    expect(whRes.candidates).toHaveLength(1);
+    expect(whRes.candidates[0].artistSourceUrl).toBe("https://www.artstation.com/artwork/xyz123");
+    expect(whRes.candidates[0].provenance?.uploader).toBe("wh_curator");
+
+    const cmaRes = await collectClevelandCandidates({ query: "twilight" });
+    expect(cmaRes).toHaveLength(1);
+    expect(cmaRes[0].licenseUrl).toBe("https://creativecommons.org/publicdomain/zero/1.0/");
+
+    // 2. NASA photographer priority + manifest concurrency <= 3
+    vi.restoreAllMocks();
+    let inFlightManifests = 0;
+    let peakManifestConcurrency = 0;
+    const nasaItems = Array.from({ length: 8 }, (_, idx) => ({
+      href: `https://images-assets.nasa.gov/image/PIA3000${idx}/collection.json`,
+      data: [
+        {
+          nasa_id: `PIA3000${idx}`,
+          title: `Deep Space Nebula ${idx}`,
+          photographer: idx === 0 ? "Bill Ingalls" : undefined,
+          secondary_creator: idx === 1 ? "NASA/ESA/CSA" : undefined,
+          center: "GSFC",
+          date_created: "2021-05-01T00:00:00Z",
+        },
+      ],
+    }));
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("images-api.nasa.gov/search")) {
+        return new Response(JSON.stringify({ collection: { items: nasaItems } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("collection.json")) {
+        inFlightManifests++;
+        peakManifestConcurrency = Math.max(peakManifestConcurrency, inFlightManifests);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlightManifests--;
+        const idMatch = /image\/(PIA\d+)\//.exec(url);
+        const id = idMatch ? idMatch[1] : "PIA30000";
+        return new Response(
+          JSON.stringify([`https://images-assets.nasa.gov/image/${id}/${id}~orig.jpg`]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const nasaRes = await collectNasaCandidates({ query: "deep space nebula" }, 8);
+    expect(nasaRes).toHaveLength(8);
+    expect(peakManifestConcurrency).toBeLessThanOrEqual(3);
+    expect(nasaRes[0].attribution).toBe("Bill Ingalls");
+    expect(nasaRes[1].attribution).toBe("NASA/ESA/CSA");
+    expect(nasaRes[2].attribution).toBe("GSFC");
+  });
+
+  it("/api/proxy splits Cache-Control: public Edge caching ONLY for CC0/Wikimedia/NASA open hosts, private no-store for all others", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(VALID_PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(VALID_PNG_BYTES.byteLength),
+        },
+      });
+    });
+
+    const publicHosts = [
+      "https://upload.wikimedia.org/wikipedia/commons/a/aa/Mountain.png",
+      "https://openaccess-cdn.clevelandart.org/1916.1034/1916.1034_print.png",
+      "https://images-assets.nasa.gov/image/PIA25000/PIA25000~orig.png",
+    ];
+    for (const target of publicHosts) {
+      const res = await proxyGet(
+        new NextRequest(`https://wallroom.app/api/proxy?url=${encodeURIComponent(target)}`),
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control"), `expected public cache for ${target}`).toBe(
+        "public, max-age=86400, s-maxage=86400",
+      );
+    }
+
+    const privateNoStoreHosts = [
+      "https://images.unsplash.com/photo-12345?w=3840&fm=png",
+      "https://images.pexels.com/photos/12345/pexels-photo-12345.png",
+      "https://konachan.net/image/abc123/Konachan.com%20-%2012345.png",
+      "https://konachan.com/image/abc123/Konachan.com%20-%2012345.png",
+      "https://w.wallhaven.cc/full/ab/wallhaven-ab1234.png",
+      "https://th.wallhaven.cc/lg/ab/ab1234.png",
+    ];
+    for (const target of privateNoStoreHosts) {
+      const res = await proxyGet(
+        new NextRequest(`https://wallroom.app/api/proxy?url=${encodeURIComponent(target)}`),
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control"), `expected private, no-store for ${target}`).toBe(
+        "private, no-store",
+      );
+    }
   });
 });

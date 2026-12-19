@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import {
   MAX_IMAGE_BYTES,
   detectImageMimeFromMagic,
@@ -6,6 +6,7 @@ import {
   isAllowedProxyUrl,
   isAllowedUnsplashTrackUrl,
   isValidImageMagic,
+  validateSameOriginHeader,
 } from "@/lib/discovery/filters";
 import { WALLROOM_USER_AGENT } from "@/lib/discovery/providers";
 
@@ -15,36 +16,13 @@ const PROXY_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 3;
 const MAGIC_PEEK_BYTES = 16;
 
-function isLocalHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
-}
-
-function validateSameOriginHeader(
-  rawHeader: string,
-  requestHost: string,
-): { ok: true; origin: string } | { ok: false } {
-  const trimmed = rawHeader.trim();
-  if (!trimmed || trimmed.toLowerCase() === "null") {
-    return { ok: false };
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { ok: false };
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false };
-  }
-  if (
-    parsed.host.toLowerCase() === requestHost.toLowerCase() ||
-    isLocalHostname(parsed.hostname)
-  ) {
-    return { ok: true, origin: parsed.origin };
-  }
-  return { ok: false };
-}
+// Only CC0 / Wikimedia Commons / NASA open-access hosts may be cached publicly on shared CDN edges.
+// Hotlink-restricted or third-party copyrighted hosts must always return `private, no-store`.
+const PUBLIC_CACHE_PROXY_HOSTS: ReadonlySet<string> = new Set([
+  "upload.wikimedia.org",
+  "openaccess-cdn.clevelandart.org",
+  "images-assets.nasa.gov",
+]);
 
 function fireUnsplashTrackPing(trackParam: string | null): void {
   if (!trackParam) return;
@@ -54,31 +32,45 @@ function fireUnsplashTrackPing(trackParam: string | null): void {
   const check = isAllowedUnsplashTrackUrl(trackParam);
   if (!check.ok || !check.url) return;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
+  const trackUrl = check.url;
+  const runPing = () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
 
-  void fetch(check.url.toString(), {
-    method: "GET",
-    headers: {
-      Authorization: `Client-ID ${accessKey}`,
-      "User-Agent": WALLROOM_USER_AGENT,
-    },
-    signal: controller.signal,
-    redirect: "manual",
-    cache: "no-store",
-  })
-    .catch(() => {
-      // Non-blocking best-effort Unsplash download tracking
+    return fetch(trackUrl.toString(), {
+      method: "GET",
+      headers: {
+        Authorization: `Client-ID ${accessKey}`,
+        "Accept-Version": "v1",
+        "User-Agent": WALLROOM_USER_AGENT,
+      },
+      signal: controller.signal,
+      redirect: "manual",
+      cache: "no-store",
     })
-    .finally(() => {
-      clearTimeout(timer);
-    });
+      .catch(() => {
+        // Non-blocking best-effort Unsplash download tracking
+      })
+      .finally(() => {
+        clearTimeout(timer);
+      });
+  };
+
+  try {
+    after(runPing);
+  } catch {
+    // Outside Next.js request scope (e.g. unit tests) -> fire-and-forget
+    void runPing();
+  }
 }
 
 async function fetchWithValidatedRedirects(
   initialUrl: URL,
   signal: AbortSignal,
-): Promise<{ ok: true; response: Response } | { ok: false; status: number; error: string }> {
+): Promise<
+  | { ok: true; response: Response; finalUrl: URL }
+  | { ok: false; status: number; error: string }
+> {
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -120,7 +112,7 @@ async function fetchWithValidatedRedirects(
       continue;
     }
 
-    return { ok: true, response: res };
+    return { ok: true, response: res, finalUrl: currentUrl };
   }
 
   return { ok: false, status: 502, error: "Too many upstream redirects" };
@@ -195,6 +187,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   }, PROXY_TIMEOUT_MS);
 
   let upstreamRes: Response;
+  let finalUpstreamUrl: URL;
   try {
     const fetched = await fetchWithValidatedRedirects(check.url, controller.signal);
     if (!fetched.ok) {
@@ -202,6 +195,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       return NextResponse.json({ error: fetched.error }, { status: fetched.status });
     }
     upstreamRes = fetched.response;
+    finalUpstreamUrl = fetched.finalUrl;
   } catch (err) {
     clearTimeout(timeoutTimer);
     const isAbort = err instanceof Error && (err.name === "AbortError" || err.message.includes("timed out"));
@@ -357,9 +351,15 @@ export async function GET(req: NextRequest): Promise<Response> {
     },
   });
 
+  const allowPublicCache =
+    PUBLIC_CACHE_PROXY_HOSTS.has(check.url.hostname.toLowerCase()) &&
+    PUBLIC_CACHE_PROXY_HOSTS.has(finalUpstreamUrl.hostname.toLowerCase());
+
   const headers = new Headers({
     "Content-Type": contentType,
-    "Cache-Control": "public, max-age=86400, s-maxage=86400",
+    "Cache-Control": allowPublicCache
+      ? "public, max-age=86400, s-maxage=86400"
+      : "private, no-store",
     "X-Content-Type-Options": "nosniff",
     Vary: "Origin",
   });

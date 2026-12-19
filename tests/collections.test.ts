@@ -26,18 +26,26 @@ import {
 import {
   FEED_CACHE_MAX_ENTRIES,
   FEED_CACHE_TTL_MS,
+  LS_MOOD_PAGES_KEY,
+  LS_SEEN_KEY,
+  MOOD_PAGE_TTL_MS,
   RECENTLY_SEEN_MAX_UIDS,
   RECENT_SEARCHES_MAX,
+  SEEN_TTL_MS,
+  advanceMoodStartPage,
   buildCanonicalDiscoverUrl,
   clearClientDiscoverCache,
+  clearMoodStartPages,
   clearRecentSearches,
   clearRecentlySeenUids,
   getCachedDiscoverResponse,
+  getMoodStartPage,
   getRecentlySeenUids,
   loadRecentSearches,
   markUidsSeen,
   pushRecentSearch,
   setCachedDiscoverResponse,
+  setMoodStartPage,
 } from "@/lib/discovery/clientCache";
 import {
   clearAuditCache,
@@ -620,6 +628,7 @@ describe("clientCache.ts — Canonical URL, L1a LRU/TTL, Ring Buffer & Recent Se
   beforeEach(() => {
     clearClientDiscoverCache();
     clearRecentlySeenUids();
+    clearMoodStartPages();
     clearRecentSearches();
   });
 
@@ -725,13 +734,14 @@ describe("clientCache.ts — Canonical URL, L1a LRU/TTL, Ring Buffer & Recent Se
     expect(getCachedDiscoverResponse("/api/discover?q=item0", t0 + 62)).toBeNull();
   });
 
-  it("recently-seen ring buffer deduplicates and caps at 120 UIDs", () => {
-    const batch = Array.from({ length: 140 }, (_, i) => `wh-seen-${i}`);
+  it("recently-seen ring buffer deduplicates and caps at 500 UIDs", () => {
+    expect(RECENTLY_SEEN_MAX_UIDS).toBe(500);
+    const batch = Array.from({ length: 520 }, (_, i) => `wh-seen-${i}`);
     markUidsSeen(batch);
     const seen = getRecentlySeenUids();
     expect(seen).toHaveLength(RECENTLY_SEEN_MAX_UIDS);
     expect(seen[0]).toBe("wh-seen-20");
-    expect(seen[seen.length - 1]).toBe("wh-seen-139");
+    expect(seen[seen.length - 1]).toBe("wh-seen-519");
 
     // Re-marking an older UID moves it to most recent without duplicating
     markUidsSeen(["wh-seen-20"]);
@@ -742,6 +752,145 @@ describe("clientCache.ts — Canonical URL, L1a LRU/TTL, Ring Buffer & Recent Se
 
     clearRecentlySeenUids();
     expect(getRecentlySeenUids()).toEqual([]);
+  });
+
+  it("recently-seen memory prunes entries older than 7 days via nowMs and refreshes timestamps on re-mark", () => {
+    const fakeLs = createFakeStorage();
+    vi.stubGlobal("window", { localStorage: fakeLs, sessionStorage: createFakeStorage() });
+    clearRecentlySeenUids();
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    expect(SEEN_TTL_MS).toBe(7 * dayMs);
+    const t0 = 1_750_000_000_000;
+
+    markUidsSeen(["wh-old-1", "wh-old-2"], t0);
+    markUidsSeen(["wh-mid-1"], t0 + 3 * dayMs);
+    // Re-marking wh-old-1 at day 4 refreshes its timestamp and promotes it to tail
+    markUidsSeen(["wh-old-1"], t0 + 4 * dayMs);
+
+    // At exact 7-day boundary, all entries are still valid
+    expect(getRecentlySeenUids(t0 + SEEN_TTL_MS)).toEqual([
+      "wh-old-2",
+      "wh-mid-1",
+      "wh-old-1",
+    ]);
+
+    // 1ms past 7 days since t0 -> wh-old-2 expires; mid & refreshed old-1 survive
+    expect(getRecentlySeenUids(t0 + SEEN_TTL_MS + 1)).toEqual(["wh-mid-1", "wh-old-1"]);
+
+    // Verify pruned list was persisted back to localStorage
+    const persisted = JSON.parse(fakeLs.getItem(LS_SEEN_KEY) ?? "[]") as Array<{
+      uid: string;
+      ts: number;
+    }>;
+    expect(persisted).toEqual([
+      { uid: "wh-mid-1", ts: t0 + 3 * dayMs },
+      { uid: "wh-old-1", ts: t0 + 4 * dayMs },
+    ]);
+
+    // After day 11+, remaining entries expire completely
+    expect(getRecentlySeenUids(t0 + 4 * dayMs + SEEN_TTL_MS + 1)).toEqual([]);
+  });
+
+  it("persists seen UIDs across sessions in localStorage (wallroom:seen_uids_v2) and migrates legacy sessionStorage", async () => {
+    const fakeLs = createFakeStorage();
+    const fakeSs = createFakeStorage();
+    vi.stubGlobal("window", { localStorage: fakeLs, sessionStorage: fakeSs });
+    clearRecentlySeenUids();
+
+    const t0 = 1_760_000_000_000;
+    markUidsSeen(["wh-persist-1", "wh-persist-2"], t0);
+
+    // Compact { uid, ts }[] stored in localStorage under LS_SEEN_KEY (not sessionStorage)
+    expect(LS_SEEN_KEY).toBe("wallroom:seen_uids_v2");
+    expect(fakeSs.getItem("wallroom:recently_seen_uids_v1")).toBeNull();
+    expect(JSON.parse(fakeLs.getItem(LS_SEEN_KEY) ?? "null")).toEqual([
+      { uid: "wh-persist-1", ts: t0 },
+      { uid: "wh-persist-2", ts: t0 },
+    ]);
+
+    // Simulate brand-new browser session (fresh module state, same localStorage)
+    vi.resetModules();
+    const freshSession = await import("@/lib/discovery/clientCache");
+    expect(freshSession.getRecentlySeenUids(t0 + 60_000)).toEqual([
+      "wh-persist-1",
+      "wh-persist-2",
+    ]);
+    // Expired entries are pruned on reload as well
+    expect(freshSession.getRecentlySeenUids(t0 + SEEN_TTL_MS + 1)).toEqual([]);
+
+    // Gracefully migrate legacy v1 sessionStorage key when v2 localStorage key is absent
+    const legacyLs = createFakeStorage();
+    const legacySs = createFakeStorage();
+    legacySs.setItem("wallroom:recently_seen_uids_v1", JSON.stringify(["wh-leg-1", "wh-leg-2"]));
+    vi.stubGlobal("window", { localStorage: legacyLs, sessionStorage: legacySs });
+    vi.resetModules();
+    const migratedSession = await import("@/lib/discovery/clientCache");
+    expect(migratedSession.getRecentlySeenUids(t0)).toEqual(["wh-leg-1", "wh-leg-2"]);
+    expect(JSON.parse(legacyLs.getItem(LS_SEEN_KEY) ?? "[]")).toEqual([
+      { uid: "wh-leg-1", ts: t0 },
+      { uid: "wh-leg-2", ts: t0 },
+    ]);
+    expect(legacySs.getItem("wallroom:recently_seen_uids_v1")).toBeNull();
+  });
+
+  it("per-mood page cursor cycles 1..5 -> 1, persists in localStorage, supports custom maxPage, and resets after 7 days", async () => {
+    const t0 = 1_770_000_000_000;
+    const dayMs = 24 * 60 * 60 * 1000;
+    expect(LS_MOOD_PAGES_KEY).toBe("wallroom:mood_pages_v1");
+    expect(MOOD_PAGE_TTL_MS).toBe(7 * dayMs);
+
+    // SSR / Node safe in-memory fallback (no window)
+    expect(getMoodStartPage("photo-nordic-mist", t0)).toBe(1);
+    expect(advanceMoodStartPage("photo-nordic-mist", 5, t0)).toBe(2);
+    expect(getMoodStartPage("photo-nordic-mist", t0)).toBe(2);
+    clearMoodStartPages();
+    expect(getMoodStartPage("photo-nordic-mist", t0)).toBe(1);
+
+    // Browser localStorage persistence & full 1 -> 2 -> 3 -> 4 -> 5 -> 1 cycle
+    const fakeLs = createFakeStorage();
+    vi.stubGlobal("window", { localStorage: fakeLs, sessionStorage: createFakeStorage() });
+    clearMoodStartPages();
+
+    expect(getMoodStartPage("photo-nordic-mist", t0)).toBe(1);
+    expect(getMoodStartPage("   ", t0)).toBe(1);
+    expect(advanceMoodStartPage("photo-nordic-mist", 5, t0)).toBe(2);
+    expect(advanceMoodStartPage("photo-nordic-mist", 5, t0)).toBe(3);
+    expect(advanceMoodStartPage("photo-nordic-mist", 5, t0)).toBe(4);
+    expect(advanceMoodStartPage("photo-nordic-mist", 5, t0)).toBe(5);
+    expect(advanceMoodStartPage("photo-nordic-mist", 5, t0)).toBe(1);
+
+    // Custom maxPage (e.g. 3) cycles 1 -> 2 -> 3 -> 1
+    expect(advanceMoodStartPage("anime-rainy-windows", 3, t0)).toBe(2);
+    expect(advanceMoodStartPage("anime-rainy-windows", 3, t0)).toBe(3);
+    expect(advanceMoodStartPage("anime-rainy-windows", 3, t0)).toBe(1);
+
+    // setMoodStartPage clamps out-of-range inputs and isolates moods independently
+    setMoodStartPage("photo-nordic-mist", 99, t0);
+    expect(getMoodStartPage("photo-nordic-mist", t0)).toBe(5);
+    setMoodStartPage("art-ukiyo-e", 0, t0);
+    expect(getMoodStartPage("art-ukiyo-e", t0)).toBe(1);
+    setMoodStartPage("art-ukiyo-e", 3, t0 + 2 * dayMs);
+    expect(getMoodStartPage("art-ukiyo-e", t0 + 2 * dayMs)).toBe(3);
+
+    // Cross-session localStorage reload restores mood cursors
+    vi.resetModules();
+    const freshSession = await import("@/lib/discovery/clientCache");
+    expect(freshSession.getMoodStartPage("photo-nordic-mist", t0 + 1000)).toBe(5);
+    expect(freshSession.getMoodStartPage("art-ukiyo-e", t0 + 2 * dayMs + 1000)).toBe(3);
+
+    // 7-day TTL reset expires old mood back to 1 while keeping fresher mood intact
+    expect(freshSession.getMoodStartPage("photo-nordic-mist", t0 + MOOD_PAGE_TTL_MS)).toBe(5);
+    expect(freshSession.getMoodStartPage("photo-nordic-mist", t0 + MOOD_PAGE_TTL_MS + 1)).toBe(1);
+    expect(freshSession.getMoodStartPage("art-ukiyo-e", t0 + MOOD_PAGE_TTL_MS + 1)).toBe(3);
+    // Advancing after expiry starts cleanly from 1 -> 2
+    expect(
+      freshSession.advanceMoodStartPage("photo-nordic-mist", 5, t0 + MOOD_PAGE_TTL_MS + 1),
+    ).toBe(2);
+
+    freshSession.clearMoodStartPages();
+    expect(fakeLs.getItem(LS_MOOD_PAGES_KEY)).toBeNull();
+    expect(freshSession.getMoodStartPage("art-ukiyo-e", t0 + 2 * dayMs)).toBe(1);
   });
 
   it("recent searches store deduplicates case-insensitively and caps at 8 entries", () => {

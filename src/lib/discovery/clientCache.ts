@@ -6,11 +6,16 @@ import type { DiscoverQueryPayload, DiscoverResponse, ProviderId } from "../type
 
 export const FEED_CACHE_MAX_ENTRIES = 30;
 export const FEED_CACHE_TTL_MS = 20 * 60 * 1000; // 20 minutes
-export const RECENTLY_SEEN_MAX_UIDS = 120;
+export const RECENTLY_SEEN_MAX_UIDS = 500;
+export const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const MOOD_PAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const MOOD_PAGE_MAX_DEFAULT = 5;
 export const RECENT_SEARCHES_MAX = 8;
 
 const SS_FEED_CACHE_KEY = "wallroom:l1a_discover_cache_v1";
 const SS_RECENTLY_SEEN_KEY = "wallroom:recently_seen_uids_v1";
+export const LS_SEEN_KEY = "wallroom:seen_uids_v2";
+export const LS_MOOD_PAGES_KEY = "wallroom:mood_pages_v1";
 const LS_RECENT_SEARCHES_KEY = "wallroom:recent_searches_v1";
 
 const VALID_PROVIDERS = new Set<ProviderId>([
@@ -316,80 +321,436 @@ export function clearClientDiscoverCache(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Recently Seen UID Ring Buffer (120 UIDs in sessionStorage + memory fallback)
+// Persistent Recently Seen UID Memory (500 UIDs, 7-day TTL in localStorage + memory fallback)
 // ---------------------------------------------------------------------------
 
-let memoryRecentlySeen: string[] = [];
-let recentlySeenHydrated = false;
+interface SeenUidEntry {
+  uid: string;
+  ts: number;
+}
 
-function hydrateRecentlySeenIfNeeded(): void {
-  if (recentlySeenHydrated) return;
-  recentlySeenHydrated = true;
-  const ss = getSessionStorage();
-  if (!ss) return;
+let memoryRecentlySeen: SeenUidEntry[] = [];
+let recentlySeenHydrated = false;
+let recentlySeenStorageRef: Storage | null = null;
+let recentlySeenLastRaw: string | null = null;
+
+function persistRecentlySeenToLocalStorage(): void {
+  const ls = getLocalStorage();
+  if (!ls) return;
   try {
-    const raw = ss.getItem(SS_RECENTLY_SEEN_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return;
-    const clean: string[] = [];
-    const seen = new Set<string>();
-    for (const item of parsed) {
-      if (typeof item !== "string") continue;
-      const uid = item.trim();
-      if (!uid || seen.has(uid)) continue;
-      seen.add(uid);
-      clean.push(uid);
-    }
-    memoryRecentlySeen = clean.slice(-RECENTLY_SEEN_MAX_UIDS);
+    const serialized = JSON.stringify(memoryRecentlySeen);
+    ls.setItem(LS_SEEN_KEY, serialized);
+    recentlySeenStorageRef = ls;
+    recentlySeenLastRaw = serialized;
+    recentlySeenHydrated = true;
   } catch {
-    // Ignore
+    // QuotaExceededError: keep newest half in localStorage best-effort
+    if (memoryRecentlySeen.length > 1) {
+      try {
+        const half = memoryRecentlySeen.slice(
+          -Math.max(1, Math.floor(memoryRecentlySeen.length / 2)),
+        );
+        const serialized = JSON.stringify(half);
+        ls.setItem(LS_SEEN_KEY, serialized);
+        recentlySeenStorageRef = ls;
+        recentlySeenLastRaw = serialized;
+        recentlySeenHydrated = true;
+      } catch {
+        // Ignore; in-memory array still serves hits cleanly
+      }
+    }
   }
 }
 
-export function getRecentlySeenUids(): string[] {
-  hydrateRecentlySeenIfNeeded();
-  return [...memoryRecentlySeen];
+function hydrateRecentlySeenIfNeeded(nowMs: number): void {
+  const ls = getLocalStorage();
+  if (!ls) {
+    if (recentlySeenStorageRef !== null) {
+      recentlySeenStorageRef = null;
+      recentlySeenLastRaw = null;
+    }
+    recentlySeenHydrated = true;
+    return;
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = ls.getItem(LS_SEEN_KEY);
+  } catch {
+    recentlySeenHydrated = true;
+    return;
+  }
+
+  if (
+    recentlySeenHydrated &&
+    recentlySeenStorageRef === ls &&
+    raw === recentlySeenLastRaw
+  ) {
+    return;
+  }
+
+  recentlySeenStorageRef = ls;
+  recentlySeenLastRaw = raw;
+  recentlySeenHydrated = true;
+
+  if (raw !== null) {
+    let pruned = false;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        memoryRecentlySeen = [];
+        return;
+      }
+      const map = new Map<string, SeenUidEntry>();
+      for (const item of parsed) {
+        if (!item || typeof item !== "object") {
+          pruned = true;
+          continue;
+        }
+        const rawUid = (item as { uid?: unknown }).uid;
+        const rawTs = (item as { ts?: unknown }).ts;
+        if (
+          typeof rawUid !== "string" ||
+          typeof rawTs !== "number" ||
+          !Number.isFinite(rawTs)
+        ) {
+          pruned = true;
+          continue;
+        }
+        const uid = rawUid.trim();
+        if (!uid) {
+          pruned = true;
+          continue;
+        }
+        if (nowMs - rawTs > SEEN_TTL_MS) {
+          pruned = true;
+          continue;
+        }
+        const existing = map.get(uid);
+        if (existing) {
+          pruned = true;
+          map.delete(uid);
+          map.set(uid, { uid, ts: Math.max(existing.ts, rawTs) });
+        } else {
+          map.set(uid, { uid, ts: rawTs });
+        }
+      }
+      const all = Array.from(map.values());
+      if (all.length > RECENTLY_SEEN_MAX_UIDS) {
+        pruned = true;
+        memoryRecentlySeen = all.slice(all.length - RECENTLY_SEEN_MAX_UIDS);
+      } else {
+        memoryRecentlySeen = all;
+      }
+      if (pruned) {
+        persistRecentlySeenToLocalStorage();
+      }
+    } catch {
+      memoryRecentlySeen = [];
+    }
+    return;
+  }
+
+  // No v2 key yet — gracefully migrate legacy v1 sessionStorage entries if present
+  memoryRecentlySeen = [];
+  const ss = getSessionStorage();
+  if (!ss) return;
+  try {
+    const legacyRaw = ss.getItem(SS_RECENTLY_SEEN_KEY);
+    if (!legacyRaw) return;
+    const parsed = JSON.parse(legacyRaw);
+    if (!Array.isArray(parsed)) return;
+    const map = new Map<string, SeenUidEntry>();
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const uid = item.trim();
+      if (!uid) continue;
+      map.delete(uid);
+      map.set(uid, { uid, ts: nowMs });
+    }
+    const migrated = Array.from(map.values()).slice(-RECENTLY_SEEN_MAX_UIDS);
+    if (migrated.length > 0) {
+      memoryRecentlySeen = migrated;
+      persistRecentlySeenToLocalStorage();
+    }
+    try {
+      ss.removeItem(SS_RECENTLY_SEEN_KEY);
+    } catch {
+      // Ignore
+    }
+  } catch {
+    // Ignore corrupt legacy sessionStorage
+  }
 }
 
-export function markUidsSeen(uids: string[]): void {
-  if (!Array.isArray(uids) || uids.length === 0) return;
-  hydrateRecentlySeenIfNeeded();
+export function getRecentlySeenUids(nowMs: number = Date.now()): string[] {
+  hydrateRecentlySeenIfNeeded(nowMs);
+  const valid: SeenUidEntry[] = [];
+  let expiredCount = 0;
+  for (const entry of memoryRecentlySeen) {
+    if (nowMs - entry.ts > SEEN_TTL_MS) {
+      expiredCount += 1;
+      continue;
+    }
+    valid.push(entry);
+  }
+  if (expiredCount > 0) {
+    memoryRecentlySeen = valid;
+    persistRecentlySeenToLocalStorage();
+  }
+  return memoryRecentlySeen.map((entry) => entry.uid);
+}
 
-  const list = [...memoryRecentlySeen];
+export function markUidsSeen(uids: string[], nowMs: number = Date.now()): void {
+  if (!Array.isArray(uids) || uids.length === 0) return;
+  hydrateRecentlySeenIfNeeded(nowMs);
+
+  const map = new Map<string, SeenUidEntry>();
+  for (const entry of memoryRecentlySeen) {
+    if (nowMs - entry.ts > SEEN_TTL_MS) continue;
+    map.set(entry.uid, entry);
+  }
+
   for (const raw of uids) {
     if (typeof raw !== "string") continue;
     const uid = raw.trim();
     if (!uid) continue;
-    const existingIdx = list.indexOf(uid);
-    if (existingIdx !== -1) {
-      list.splice(existingIdx, 1);
-    }
-    list.push(uid);
+    map.delete(uid);
+    map.set(uid, { uid, ts: nowMs });
   }
 
+  const list = Array.from(map.values());
   memoryRecentlySeen =
     list.length > RECENTLY_SEEN_MAX_UIDS
       ? list.slice(list.length - RECENTLY_SEEN_MAX_UIDS)
       : list;
 
+  persistRecentlySeenToLocalStorage();
+}
+
+export function clearRecentlySeenUids(): void {
+  memoryRecentlySeen = [];
+  recentlySeenHydrated = false;
+  recentlySeenStorageRef = null;
+  recentlySeenLastRaw = null;
+  const ls = getLocalStorage();
+  if (ls) {
+    try {
+      ls.removeItem(LS_SEEN_KEY);
+    } catch {
+      // Ignore
+    }
+  }
   const ss = getSessionStorage();
   if (ss) {
     try {
-      ss.setItem(SS_RECENTLY_SEEN_KEY, JSON.stringify(memoryRecentlySeen));
+      ss.removeItem(SS_RECENTLY_SEEN_KEY);
     } catch {
       // Ignore
     }
   }
 }
 
-export function clearRecentlySeenUids(): void {
-  memoryRecentlySeen = [];
-  recentlySeenHydrated = false;
-  const ss = getSessionStorage();
-  if (ss) {
+// ---------------------------------------------------------------------------
+// Per-Mood Auto-Advance Page Cursor (1..5, 7-day TTL in localStorage + memory fallback)
+// ---------------------------------------------------------------------------
+
+interface MoodPageCursorEntry {
+  page: number;
+  ts: number;
+}
+
+const MOOD_PAGES_MAX_ENTRIES = 100;
+
+let memoryMoodPages = new Map<string, MoodPageCursorEntry>();
+let moodPagesHydrated = false;
+let moodPagesStorageRef: Storage | null = null;
+let moodPagesLastRaw: string | null = null;
+
+function clampMoodPage(page: number, maxPage: number = MOOD_PAGE_MAX_DEFAULT): number {
+  const safeMax = Number.isFinite(maxPage)
+    ? Math.max(1, Math.min(MOOD_PAGE_MAX_DEFAULT, Math.floor(maxPage)))
+    : MOOD_PAGE_MAX_DEFAULT;
+  if (typeof page !== "number" || !Number.isFinite(page)) return 1;
+  return Math.max(1, Math.min(safeMax, Math.floor(page)));
+}
+
+function persistMoodPagesToLocalStorage(nowMs: number): void {
+  for (const [key, entry] of memoryMoodPages) {
+    if (nowMs - entry.ts > MOOD_PAGE_TTL_MS) {
+      memoryMoodPages.delete(key);
+    }
+  }
+
+  if (memoryMoodPages.size > MOOD_PAGES_MAX_ENTRIES) {
+    const oldestFirst = Array.from(memoryMoodPages.entries()).sort(
+      (a, b) => a[1].ts - b[1].ts,
+    );
+    const excess = oldestFirst.length - MOOD_PAGES_MAX_ENTRIES;
+    for (let i = 0; i < excess; i++) {
+      memoryMoodPages.delete(oldestFirst[i][0]);
+    }
+  }
+
+  const ls = getLocalStorage();
+  if (!ls) return;
+
+  const payload: Record<string, MoodPageCursorEntry> = {};
+  for (const [key, entry] of memoryMoodPages) {
+    payload[key] = entry;
+  }
+
+  try {
+    const serialized = JSON.stringify(payload);
+    ls.setItem(LS_MOOD_PAGES_KEY, serialized);
+    moodPagesStorageRef = ls;
+    moodPagesLastRaw = serialized;
+    moodPagesHydrated = true;
+  } catch {
+    // Ignore; in-memory Map still serves hits cleanly
+  }
+}
+
+function hydrateMoodPagesIfNeeded(nowMs: number): void {
+  const ls = getLocalStorage();
+  if (!ls) {
+    if (moodPagesStorageRef !== null) {
+      moodPagesStorageRef = null;
+      moodPagesLastRaw = null;
+    }
+    moodPagesHydrated = true;
+    return;
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = ls.getItem(LS_MOOD_PAGES_KEY);
+  } catch {
+    moodPagesHydrated = true;
+    return;
+  }
+
+  if (
+    moodPagesHydrated &&
+    moodPagesStorageRef === ls &&
+    raw === moodPagesLastRaw
+  ) {
+    return;
+  }
+
+  memoryMoodPages = new Map();
+  moodPagesStorageRef = ls;
+  moodPagesLastRaw = raw;
+  moodPagesHydrated = true;
+
+  if (!raw) return;
+
+  let pruned = false;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return;
+    }
+    for (const [rawKey, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const key = rawKey.trim();
+      if (!key || !value || typeof value !== "object" || Array.isArray(value)) {
+        pruned = true;
+        continue;
+      }
+      const rawPage = (value as { page?: unknown }).page;
+      const rawTs = (value as { ts?: unknown }).ts;
+      if (
+        typeof rawPage !== "number" ||
+        !Number.isFinite(rawPage) ||
+        typeof rawTs !== "number" ||
+        !Number.isFinite(rawTs)
+      ) {
+        pruned = true;
+        continue;
+      }
+      if (nowMs - rawTs > MOOD_PAGE_TTL_MS) {
+        pruned = true;
+        continue;
+      }
+      const clampedPage = clampMoodPage(rawPage);
+      if (clampedPage !== rawPage) {
+        pruned = true;
+      }
+      memoryMoodPages.set(key, { page: clampedPage, ts: rawTs });
+    }
+    if (pruned) {
+      persistMoodPagesToLocalStorage(nowMs);
+    }
+  } catch {
+    memoryMoodPages = new Map();
+  }
+}
+
+export function getMoodStartPage(
+  moodKey: string,
+  nowMs: number = Date.now(),
+): number {
+  const key = typeof moodKey === "string" ? moodKey.trim() : "";
+  if (!key) return 1;
+
+  hydrateMoodPagesIfNeeded(nowMs);
+
+  const entry = memoryMoodPages.get(key);
+  if (!entry) return 1;
+
+  if (nowMs - entry.ts > MOOD_PAGE_TTL_MS) {
+    memoryMoodPages.delete(key);
+    persistMoodPagesToLocalStorage(nowMs);
+    return 1;
+  }
+
+  return clampMoodPage(entry.page);
+}
+
+export function setMoodStartPage(
+  moodKey: string,
+  page: number,
+  nowMs: number = Date.now(),
+): void {
+  const key = typeof moodKey === "string" ? moodKey.trim() : "";
+  if (!key) return;
+
+  hydrateMoodPagesIfNeeded(nowMs);
+
+  const clamped = clampMoodPage(page);
+  memoryMoodPages.set(key, { page: clamped, ts: nowMs });
+  persistMoodPagesToLocalStorage(nowMs);
+}
+
+export function advanceMoodStartPage(
+  moodKey: string,
+  maxPage: number = MOOD_PAGE_MAX_DEFAULT,
+  nowMs: number = Date.now(),
+): number {
+  const key = typeof moodKey === "string" ? moodKey.trim() : "";
+  if (!key) return 1;
+
+  const safeMax = Number.isFinite(maxPage)
+    ? Math.max(1, Math.min(MOOD_PAGE_MAX_DEFAULT, Math.floor(maxPage)))
+    : MOOD_PAGE_MAX_DEFAULT;
+
+  const current = getMoodStartPage(key, nowMs);
+  const next = current >= safeMax ? 1 : current + 1;
+
+  memoryMoodPages.set(key, { page: next, ts: nowMs });
+  persistMoodPagesToLocalStorage(nowMs);
+  return next;
+}
+
+export function clearMoodStartPages(): void {
+  memoryMoodPages.clear();
+  moodPagesHydrated = false;
+  moodPagesStorageRef = null;
+  moodPagesLastRaw = null;
+  const ls = getLocalStorage();
+  if (ls) {
     try {
-      ss.removeItem(SS_RECENTLY_SEEN_KEY);
+      ls.removeItem(LS_MOOD_PAGES_KEY);
     } catch {
       // Ignore
     }

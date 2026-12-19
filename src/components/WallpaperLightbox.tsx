@@ -103,6 +103,319 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   cleveland: "Cleveland Museum",
 };
 
+const DIRECT_CORS_HOSTS = new Set([
+  "images.unsplash.com",
+  "images.pexels.com",
+  "upload.wikimedia.org",
+  "openaccess-cdn.clevelandart.org",
+  "images-assets.nasa.gov",
+]);
+
+const UNSPLASH_HOME_URL =
+  "https://unsplash.com/?utm_source=wallroom&utm_medium=referral";
+const PEXELS_HOME_URL = "https://www.pexels.com";
+const CMA_CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/";
+
+function isDirectCorsUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return DIRECT_CORS_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+function ensureUnsplashUtm(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname === "unsplash.com" ||
+      parsed.hostname.endsWith(".unsplash.com")
+    ) {
+      if (!parsed.searchParams.has("utm_source")) {
+        parsed.searchParams.set("utm_source", "wallroom");
+      }
+      if (!parsed.searchParams.has("utm_medium")) {
+        parsed.searchParams.set("utm_medium", "referral");
+      }
+      return parsed.toString();
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+function joinWithMidDot(parts: React.ReactNode[]): React.ReactNode {
+  return parts.map((part, idx) => (
+    <React.Fragment key={idx}>
+      {idx > 0 && (
+        <span aria-hidden="true" className="text-[var(--ink-faint)]">
+          {" · "}
+        </span>
+      )}
+      {part}
+    </React.Fragment>
+  ));
+}
+
+function renderLightboxAttribution(candidate: DiscoveryCandidate): React.ReactNode {
+  const linkClass =
+    "text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50";
+
+  switch (candidate.provider) {
+    case "unsplash": {
+      const authorHref = ensureUnsplashUtm(candidate.authorUrl);
+      const authorName = candidate.attribution?.trim();
+      return (
+        <>
+          {authorName ? (
+            <>
+              Photo by{" "}
+              {authorHref ? (
+                <a
+                  href={authorHref}
+                  target="_blank"
+                  rel="noopener"
+                  className={linkClass}
+                >
+                  {authorName}
+                </a>
+              ) : (
+                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+              )}{" "}
+              on{" "}
+            </>
+          ) : (
+            "Photo on "
+          )}
+          <a
+            href={UNSPLASH_HOME_URL}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Unsplash
+          </a>
+        </>
+      );
+    }
+
+    case "pexels": {
+      const authorName = candidate.attribution?.trim();
+      return (
+        <>
+          {authorName ? (
+            <>
+              Photo by{" "}
+              {candidate.authorUrl ? (
+                <a
+                  href={candidate.authorUrl}
+                  target="_blank"
+                  rel="noopener"
+                  className={linkClass}
+                >
+                  {authorName}
+                </a>
+              ) : (
+                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+              )}{" "}
+              on{" "}
+            </>
+          ) : (
+            "Photo on "
+          )}
+          <a
+            href={PEXELS_HOME_URL}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Pexels
+          </a>
+        </>
+      );
+    }
+
+    case "wikimedia": {
+      const parts: React.ReactNode[] = [];
+      const authorName = candidate.attribution?.trim();
+      if (authorName) {
+        parts.push(
+          candidate.authorUrl ? (
+            <a
+              key="author"
+              href={candidate.authorUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="author" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      if (candidate.license || candidate.licenseUrl) {
+        parts.push(
+          candidate.licenseUrl ? (
+            <a
+              key="license"
+              href={candidate.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {candidate.license || "License"}
+            </a>
+          ) : (
+            <span key="license">{candidate.license}</span>
+          )
+        );
+      }
+      parts.push(
+        candidate.sourceUrl ? (
+          <a
+            key="source"
+            href={candidate.sourceUrl}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Wikimedia Commons
+          </a>
+        ) : (
+          <span key="source">Wikimedia Commons</span>
+        )
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "cleveland": {
+      const parts: React.ReactNode[] = [];
+      const artist = candidate.attribution?.trim();
+      if (artist) {
+        parts.push(
+          candidate.authorUrl ? (
+            <a
+              key="artist"
+              href={candidate.authorUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {artist}
+            </a>
+          ) : (
+            <span key="artist" className="text-[var(--ink-secondary)]">
+              {artist}
+            </span>
+          )
+        );
+      }
+      parts.push(
+        <a
+          key="cc0"
+          href={candidate.licenseUrl || CMA_CC0_URL}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          CC0 1.0
+        </a>
+      );
+      parts.push(
+        <a
+          key="cma"
+          href={candidate.sourceUrl || "https://www.clevelandart.org/open-access"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Cleveland Museum of Art
+        </a>
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "nasa": {
+      const nasaAuthor = candidate.attribution?.trim();
+      const courtesyLabel = nasaAuthor
+        ? /\bnasa\b/i.test(nasaAuthor)
+          ? nasaAuthor
+          : `${nasaAuthor} / NASA`
+        : "NASA";
+      return joinWithMidDot([
+        <span key="courtesy">
+          Image courtesy of{" "}
+          <span className="text-[var(--ink-secondary)]">{courtesyLabel}</span>
+        </span>,
+        <a
+          key="nasa-lib"
+          href={candidate.sourceUrl || "https://images.nasa.gov"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          NASA Library
+        </a>,
+      ]);
+    }
+
+    case "konachan":
+    case "wallhaven": {
+      const uploader =
+        candidate.provenance?.uploader?.trim() ||
+        (candidate.provider === "wallhaven"
+          ? candidate.attribution?.trim()
+          : undefined);
+      const hostName = candidate.provider === "konachan" ? "Konachan" : "Wallhaven";
+      const parts: React.ReactNode[] = [];
+      if (candidate.artistSourceUrl) {
+        parts.push(
+          <a
+            key="artist-source"
+            href={candidate.artistSourceUrl}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Artist source ↗
+          </a>
+        );
+      }
+      if (uploader) {
+        parts.push(
+          <span key="uploader">
+            Uploaded by{" "}
+            <span className="text-[var(--ink-secondary)]">{uploader}</span>
+          </span>
+        );
+      }
+      parts.push(
+        candidate.sourceUrl ? (
+          <a
+            key="host"
+            href={candidate.sourceUrl}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            {hostName}
+          </a>
+        ) : (
+          <span key="host">{hostName}</span>
+        )
+      );
+      return joinWithMidDot(parts);
+    }
+  }
+}
+
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
@@ -317,6 +630,7 @@ export function WallpaperLightbox({
   }, [zoom100]);
 
   // Load real full-res image cleanly when opening lightbox (if not already verified/cached)
+  // Prefer direct-CORS fetch BEFORE /api/proxy for CORS-enabled hosts (honoring Unsplash hotlinking).
   useEffect(() => {
     if (item.objectUrl) {
       setFullResSrc(item.objectUrl);
@@ -324,23 +638,52 @@ export function WallpaperLightbox({
       return;
     }
     let alive = true;
+    let createdObjectUrl: string | null = null;
+    const controller = new AbortController();
     const directUrl = item.candidate.url;
+    setFullResSrc(null);
     setLoadingFullRes(true);
-    const probe = new Image();
-    probe.onload = () => {
-      if (!alive) return;
-      setFullResSrc(directUrl);
-      setLoadingFullRes(false);
+
+    const probeDirectOrProxy = () => {
+      const probe = new Image();
+      probe.onload = () => {
+        if (!alive) return;
+        setFullResSrc(directUrl);
+        setLoadingFullRes(false);
+      };
+      probe.onerror = () => {
+        if (!alive) return;
+        const proxied = `/api/proxy?url=${encodeURIComponent(directUrl)}`;
+        setFullResSrc(proxied);
+        setLoadingFullRes(false);
+      };
+      probe.src = directUrl;
     };
-    probe.onerror = () => {
-      if (!alive) return;
-      const proxied = `/api/proxy?url=${encodeURIComponent(directUrl)}`;
-      setFullResSrc(proxied);
-      setLoadingFullRes(false);
-    };
-    probe.src = directUrl;
+
+    if (isDirectCorsUrl(directUrl)) {
+      void fetch(directUrl, { mode: "cors", signal: controller.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          if (!alive) return;
+          createdObjectUrl = URL.createObjectURL(blob);
+          setFullResSrc(createdObjectUrl);
+          setLoadingFullRes(false);
+        })
+        .catch(() => {
+          if (!alive || controller.signal.aborted) return;
+          probeDirectOrProxy();
+        });
+    } else {
+      probeDirectOrProxy();
+    }
+
     return () => {
       alive = false;
+      controller.abort();
+      if (createdObjectUrl) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
     };
   }, [item.candidate.url, item.objectUrl]);
 
@@ -731,11 +1074,9 @@ export function WallpaperLightbox({
               <span className="text-[var(--ink-muted)]"> · {providerLabel}</span>
             </p>
 
-            {(candidate.attribution || candidate.license) && (
-              <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
-                {[candidate.attribution, candidate.license].filter(Boolean).join(" · ")}
-              </p>
-            )}
+            <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
+              {renderLightboxAttribution(candidate)}
+            </p>
           </div>
 
           {/* Primary Monochrome Split CTA + Quiet 3-Button Secondary Row */}
@@ -1082,6 +1423,12 @@ export function WallpaperLightbox({
                   </div>
                 )}
 
+                {candidate.provider === "nasa" && (
+                  <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                    NASA imagery does not imply endorsement.
+                  </p>
+                )}
+
                 {/* Love this + Flag Issue + Open in Darkroom */}
                 <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                   <div className="flex items-center gap-1.5">
@@ -1159,9 +1506,13 @@ export function WallpaperLightbox({
         <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--ink-muted)]">
           {candidate.sourceUrl ? (
             <a
-              href={candidate.sourceUrl}
+              href={
+                candidate.provider === "unsplash"
+                  ? ensureUnsplashUtm(candidate.sourceUrl)
+                  : candidate.sourceUrl
+              }
               target="_blank"
-              rel="noreferrer"
+              rel="noopener"
               className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--ink-primary)]"
             >
               <ExternalLink className="h-3 w-3" strokeWidth={1.65} />

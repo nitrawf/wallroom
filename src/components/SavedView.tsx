@@ -22,6 +22,365 @@ export interface SavedViewProps {
   onUnblockDhash: (dhash: string) => void;
 }
 
+const UNSPLASH_HOME_URL =
+  "https://unsplash.com/?utm_source=wallroom&utm_medium=referral";
+const PEXELS_HOME_URL = "https://www.pexels.com";
+const CMA_CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/";
+
+function ensureUnsplashUtm(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname === "unsplash.com" ||
+      parsed.hostname.endsWith(".unsplash.com")
+    ) {
+      if (!parsed.searchParams.has("utm_source")) {
+        parsed.searchParams.set("utm_source", "wallroom");
+      }
+      if (!parsed.searchParams.has("utm_medium")) {
+        parsed.searchParams.set("utm_medium", "referral");
+      }
+      return parsed.toString();
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+function joinWithMidDot(parts: React.ReactNode[]): React.ReactNode {
+  return parts.map((part, idx) => (
+    <React.Fragment key={idx}>
+      {idx > 0 && (
+        <span aria-hidden="true" className="text-[var(--ink-faint)]">
+          {" · "}
+        </span>
+      )}
+      {part}
+    </React.Fragment>
+  ));
+}
+
+function renderPinAttribution(
+  pin: PinnedRecord,
+  opts?: { stopPropagation?: boolean; compact?: boolean }
+): React.ReactNode {
+  const stop = opts?.stopPropagation
+    ? (e: React.MouseEvent) => e.stopPropagation()
+    : undefined;
+  const pointerClass = opts?.stopPropagation
+    ? "pointer-events-none sm:group-hover:pointer-events-auto sm:group-focus-within:pointer-events-auto "
+    : "";
+  const linkClass = `${pointerClass}text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50`;
+  const authorName = pin.attribution?.trim();
+  const provider = (pin.provider || "").toLowerCase();
+
+  switch (provider) {
+    case "unsplash": {
+      const authorHref = ensureUnsplashUtm(pin.authorUrl);
+      return (
+        <>
+          {authorName ? (
+            <>
+              Photo by{" "}
+              {authorHref ? (
+                <a
+                  href={authorHref}
+                  target="_blank"
+                  rel="noopener"
+                  onClick={stop}
+                  className={linkClass}
+                >
+                  {authorName}
+                </a>
+              ) : (
+                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+              )}{" "}
+              on{" "}
+            </>
+          ) : (
+            "Photo on "
+          )}
+          <a
+            href={UNSPLASH_HOME_URL}
+            target="_blank"
+            rel="noopener"
+            onClick={stop}
+            className={linkClass}
+          >
+            Unsplash
+          </a>
+        </>
+      );
+    }
+
+    case "pexels": {
+      return (
+        <>
+          {authorName ? (
+            <>
+              Photo by{" "}
+              {pin.authorUrl ? (
+                <a
+                  href={pin.authorUrl}
+                  target="_blank"
+                  rel="noopener"
+                  onClick={stop}
+                  className={linkClass}
+                >
+                  {authorName}
+                </a>
+              ) : (
+                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+              )}{" "}
+              on{" "}
+            </>
+          ) : (
+            "Photo on "
+          )}
+          <a
+            href={PEXELS_HOME_URL}
+            target="_blank"
+            rel="noopener"
+            onClick={stop}
+            className={linkClass}
+          >
+            Pexels
+          </a>
+        </>
+      );
+    }
+
+    case "wikimedia": {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          pin.authorUrl ? (
+            <a
+              key="author"
+              href={pin.authorUrl}
+              target="_blank"
+              rel="noopener"
+              onClick={stop}
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="author" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      if (pin.license || pin.licenseUrl) {
+        parts.push(
+          pin.licenseUrl ? (
+            <a
+              key="license"
+              href={pin.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              onClick={stop}
+              className={linkClass}
+            >
+              {pin.license || "License"}
+            </a>
+          ) : (
+            <span key="license">{pin.license}</span>
+          )
+        );
+      }
+      parts.push(
+        pin.sourceUrl ? (
+          <a
+            key="source"
+            href={pin.sourceUrl}
+            target="_blank"
+            rel="noopener"
+            onClick={stop}
+            className={linkClass}
+          >
+            Wikimedia Commons
+          </a>
+        ) : (
+          <span key="source">Wikimedia Commons</span>
+        )
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "cleveland": {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          pin.authorUrl ? (
+            <a
+              key="artist"
+              href={pin.authorUrl}
+              target="_blank"
+              rel="noopener"
+              onClick={stop}
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="artist" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      parts.push(
+        <a
+          key="cc0"
+          href={pin.licenseUrl || CMA_CC0_URL}
+          target="_blank"
+          rel="noopener"
+          onClick={stop}
+          className={linkClass}
+        >
+          CC0 1.0
+        </a>
+      );
+      parts.push(
+        <a
+          key="cma"
+          href={pin.sourceUrl || "https://www.clevelandart.org/open-access"}
+          target="_blank"
+          rel="noopener"
+          onClick={stop}
+          className={linkClass}
+        >
+          {opts?.compact ? "Cleveland Museum" : "Cleveland Museum of Art"}
+        </a>
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "nasa": {
+      const courtesyLabel = authorName
+        ? /\bnasa\b/i.test(authorName)
+          ? authorName
+          : `${authorName} / NASA`
+        : "NASA";
+      return joinWithMidDot([
+        <span key="courtesy">
+          Image courtesy of{" "}
+          <span className="text-[var(--ink-secondary)]">{courtesyLabel}</span>
+        </span>,
+        <a
+          key="nasa-lib"
+          href={pin.sourceUrl || "https://images.nasa.gov"}
+          target="_blank"
+          rel="noopener"
+          onClick={stop}
+          className={linkClass}
+        >
+          NASA Library
+        </a>,
+      ]);
+    }
+
+    case "konachan":
+    case "wallhaven": {
+      const hostName = provider === "konachan" ? "Konachan" : "Wallhaven";
+      const parts: React.ReactNode[] = [];
+      if (pin.artistSourceUrl) {
+        parts.push(
+          <a
+            key="artist-source"
+            href={pin.artistSourceUrl}
+            target="_blank"
+            rel="noopener"
+            onClick={stop}
+            className={linkClass}
+          >
+            Artist source ↗
+          </a>
+        );
+      }
+      if (authorName) {
+        parts.push(
+          <span key="uploader">
+            Uploaded by{" "}
+            <span className="text-[var(--ink-secondary)]">{authorName}</span>
+          </span>
+        );
+      }
+      parts.push(
+        pin.sourceUrl ? (
+          <a
+            key="host"
+            href={pin.sourceUrl}
+            target="_blank"
+            rel="noopener"
+            onClick={stop}
+            className={linkClass}
+          >
+            {hostName}
+          </a>
+        ) : (
+          <span key="host">{hostName}</span>
+        )
+      );
+      return joinWithMidDot(parts);
+    }
+
+    default: {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          pin.authorUrl ? (
+            <a
+              key="author"
+              href={pin.authorUrl}
+              target="_blank"
+              rel="noopener"
+              onClick={stop}
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="author" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      if (pin.license || pin.licenseUrl) {
+        parts.push(
+          pin.licenseUrl ? (
+            <a
+              key="license"
+              href={pin.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              onClick={stop}
+              className={linkClass}
+            >
+              {pin.license || "License"}
+            </a>
+          ) : (
+            <span key="license">{pin.license}</span>
+          )
+        );
+      }
+      if (parts.length === 0 && pin.provider) {
+        parts.push(
+          <span key="provider" className="capitalize">
+            {pin.provider}
+          </span>
+        );
+      }
+      return joinWithMidDot(parts);
+    }
+  }
+}
+
 function formatReasonLabel(reason?: string): string {
   if (!reason) return "";
   switch (reason) {
@@ -138,26 +497,36 @@ export function SavedView({
                       }}
                       aria-label={`Remove ${pin.name} from Saved`}
                       title="Remove from Saved"
-                      className="absolute top-2.5 right-2.5 z-10 hidden h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] opacity-0 backdrop-blur-sm transition-opacity duration-200 hover:border-white/25 hover:text-[var(--ink-primary)] sm:flex sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                      className="pointer-events-none absolute top-2.5 right-2.5 z-10 hidden h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] opacity-0 backdrop-blur-sm transition-opacity duration-200 hover:border-white/25 hover:text-[var(--ink-primary)] sm:flex sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100 sm:group-hover:pointer-events-auto sm:group-hover:opacity-100"
                     >
                       <X className="h-3.5 w-3.5" strokeWidth={1.75} />
                     </button>
 
                     {/* Soft bottom vignette (hover/focus on desktop; mobile stays pure artwork) */}
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 hidden items-end justify-between gap-3 bg-gradient-to-t from-[#0D0C0B]/88 via-[#0D0C0B]/30 to-transparent px-3.5 pt-12 pb-3 opacity-0 transition-opacity duration-200 sm:flex sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
                           {pin.name}
                         </div>
-                        <div className="font-mono-tabular truncate text-[11px] text-[var(--ink-secondary)]">
-                          {pin.width && pin.height
-                            ? `${pin.width} × ${pin.height} · `
-                            : ""}
-                          <span className="capitalize">{pin.provider}</span>
+                        <div className="truncate text-[11px] leading-snug text-[var(--ink-muted)]">
+                          {pin.width && pin.height ? (
+                            <>
+                              <span className="font-mono-tabular text-[var(--ink-secondary)]">
+                                {pin.width} × {pin.height}
+                              </span>
+                              <span aria-hidden="true" className="text-[var(--ink-faint)]">
+                                {" · "}
+                              </span>
+                            </>
+                          ) : null}
+                          {renderPinAttribution(pin, {
+                            stopPropagation: true,
+                            compact: true,
+                          })}
                         </div>
                       </div>
 
-                      <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+                      <div className="pointer-events-none flex shrink-0 items-center gap-1.5 sm:group-focus-within:pointer-events-auto sm:group-hover:pointer-events-auto">
                         {pin.remoteUrl && (
                           <button
                             type="button"
@@ -196,9 +565,13 @@ export function SavedView({
                         )}
                         {pin.sourceUrl && (
                           <a
-                            href={pin.sourceUrl}
+                            href={
+                              pin.provider === "unsplash"
+                                ? ensureUnsplashUtm(pin.sourceUrl)
+                                : pin.sourceUrl
+                            }
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener"
                             onClick={(e) => e.stopPropagation()}
                             aria-label={`Open original source for ${pin.name}`}
                             title="Open original source"
@@ -374,17 +747,52 @@ export function SavedView({
 
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex flex-wrap items-center justify-center gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-2.5 text-xs"
+            className="flex max-w-[92vw] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-3 text-xs"
           >
-            <span className="font-serif text-[16px] font-normal text-[var(--ink-primary)]">
-              {previewPin.name}
-            </span>
-            {previewPin.width && previewPin.height && (
-              <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
-                {previewPin.width} × {previewPin.height}
-              </span>
-            )}
-            <div className="flex items-center gap-1.5 pl-1">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <span className="font-serif text-[16px] font-normal text-[var(--ink-primary)]">
+                  {previewPin.name}
+                </span>
+                {previewPin.width && previewPin.height && (
+                  <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
+                    {previewPin.width} × {previewPin.height}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+                <span>{renderPinAttribution(previewPin)}</span>
+                {previewPin.sourceUrl && (
+                  <>
+                    <span aria-hidden="true" className="text-[var(--ink-faint)]">
+                      ·
+                    </span>
+                    <a
+                      href={
+                        previewPin.provider === "unsplash"
+                          ? ensureUnsplashUtm(previewPin.sourceUrl)
+                          : previewPin.sourceUrl
+                      }
+                      target="_blank"
+                      rel="noopener"
+                      className="inline-flex items-center gap-1 text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50"
+                    >
+                      <span>Original source</span>
+                      <ExternalLink className="h-3 w-3" strokeWidth={1.65} />
+                    </a>
+                  </>
+                )}
+              </div>
+
+              {previewPin.provider === "nasa" && (
+                <p className="text-[10.5px] text-[var(--ink-muted)]">
+                  NASA imagery does not imply endorsement.
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
               {previewPin.remoteUrl && (
                 <button
                   type="button"

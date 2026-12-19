@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { isAllowedUnsplashTrackUrl } from "@/lib/discovery/filters";
+import {
+  isAllowedUnsplashTrackUrl,
+  validateSameOriginHeader,
+} from "@/lib/discovery/filters";
 import { WALLROOM_USER_AGENT } from "@/lib/discovery/providers";
 
 export const runtime = "nodejs";
@@ -15,6 +18,7 @@ function scheduleUnsplashDownloadPing(trackUrl: URL, accessKey: string): void {
       method: "GET",
       headers: {
         Authorization: `Client-ID ${accessKey}`,
+        "Accept-Version": "v1",
         "User-Agent": WALLROOM_USER_AGENT,
       },
       signal: controller.signal,
@@ -38,6 +42,31 @@ function scheduleUnsplashDownloadPing(trackUrl: URL, accessKey: string): void {
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  const reqUrl = new URL(req.url);
+  const reqHost = reqUrl.host;
+
+  const originHeader = req.headers.get("origin");
+  if (originHeader !== null && originHeader.trim() !== "") {
+    const originCheck = validateSameOriginHeader(originHeader, reqHost);
+    if (!originCheck.ok) {
+      return NextResponse.json(
+        { error: "Cross-origin download tracking requests are forbidden" },
+        { status: 403 },
+      );
+    }
+  }
+
+  const refererHeader = req.headers.get("referer");
+  if (refererHeader !== null && refererHeader.trim() !== "") {
+    const refererCheck = validateSameOriginHeader(refererHeader, reqHost);
+    if (!refererCheck.ok) {
+      return NextResponse.json(
+        { error: "Cross-site download tracking requests are forbidden" },
+        { status: 403 },
+      );
+    }
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await req.json();

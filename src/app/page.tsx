@@ -111,6 +111,49 @@ function decodeBlobToImageAndRgba(url: string): Promise<DecodedCacheEntry> {
   });
 }
 
+const DIRECT_CORS_HOSTS = new Set([
+  "images.unsplash.com",
+  "images.pexels.com",
+  "upload.wikimedia.org",
+  "openaccess-cdn.clevelandart.org",
+  "images-assets.nasa.gov",
+]);
+
+function isDirectCorsUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return DIRECT_CORS_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchRemoteImageBlob(url: string): Promise<Blob> {
+  if (isDirectCorsUrl(url)) {
+    try {
+      const directRes = await fetch(url, { mode: "cors" });
+      if (directRes.ok) {
+        return await directRes.blob();
+      }
+    } catch {
+      // Fall back to /api/proxy if direct CORS fails
+    }
+  }
+  const params = new URLSearchParams({ url });
+  const res = await fetch(`/api/proxy?${params.toString()}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.blob();
+}
+
+function fireUnsplashDownloadTrack(downloadLocation?: string): void {
+  if (!downloadLocation) return;
+  void fetch("/api/track-download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trackUrl: downloadLocation }),
+  }).catch(() => {});
+}
+
 function triggerDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -662,8 +705,11 @@ export default function WallroomPage() {
         thumbUrl?: string;
         provider: DiscoveryCandidate["provider"];
         license?: string;
+        licenseUrl?: string;
         attribution?: string;
+        authorUrl?: string;
         sourceUrl?: string;
+        artistSourceUrl?: string;
         downloadLocation?: string;
       },
       cachedBlob?: Blob
@@ -671,10 +717,7 @@ export default function WallroomPage() {
       try {
         let blob = cachedBlob;
         if (!blob) {
-          const proxyParams = new URLSearchParams({ url: cand.url });
-          const res = await fetch(`/api/proxy?${proxyParams.toString()}`);
-          if (!res.ok) throw new Error(`Image proxy returned ${res.status}`);
-          blob = await res.blob();
+          blob = await fetchRemoteImageBlob(cand.url);
         }
 
         const objectUrl = URL.createObjectURL(blob);
@@ -697,8 +740,12 @@ export default function WallroomPage() {
           fileSize: blob.size,
           mimeType: blob.type || "image/jpeg",
           license: cand.license,
+          licenseUrl: cand.licenseUrl,
           attribution: cand.attribution,
+          authorUrl: cand.authorUrl,
           sourceUrl: cand.sourceUrl,
+          artistSourceUrl: cand.artistSourceUrl,
+          downloadLocation: cand.downloadLocation,
           analyzing: true,
           pinned: isPinned,
         };
@@ -749,8 +796,12 @@ export default function WallroomPage() {
           remoteUrl: item.remoteUrl,
           thumbUrl: item.remoteUrl ? item.thumbUrl : undefined,
           sourceUrl: item.sourceUrl,
+          artistSourceUrl: item.artistSourceUrl,
           attribution: item.attribution,
+          authorUrl: item.authorUrl,
           license: item.license,
+          licenseUrl: item.licenseUrl,
+          downloadLocation: item.downloadLocation,
           width: item.report?.width,
           height: item.report?.height,
           totalScore: item.report?.totalScore,
@@ -789,8 +840,16 @@ export default function WallroomPage() {
         remoteUrl: cand.url,
         thumbUrl: cand.thumbUrl,
         sourceUrl: cand.sourceUrl,
-        attribution: cand.attribution,
+        artistSourceUrl: cand.artistSourceUrl,
+        attribution:
+          cand.attribution ||
+          (cand.provider === "konachan" || cand.provider === "wallhaven"
+            ? cand.provenance?.uploader
+            : undefined),
+        authorUrl: cand.authorUrl,
         license: cand.license,
+        licenseUrl: cand.licenseUrl,
+        downloadLocation: cand.downloadLocation,
         width: cand.width,
         height: cand.height,
         totalScore: score ?? cand.preScore,
@@ -905,10 +964,8 @@ export default function WallroomPage() {
     async (pin: PinnedRecord) => {
       if (!pin.remoteUrl) return;
       try {
-        const params = new URLSearchParams({ url: pin.remoteUrl });
-        const res = await fetch(`/api/proxy?${params.toString()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
+        fireUnsplashDownloadTrack(pin.downloadLocation);
+        const blob = await fetchRemoteImageBlob(pin.remoteUrl);
         const ext = blob.type.includes("png") ? ".png" : ".jpg";
         const safeName =
           pin.name.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 60) || pin.uid;
@@ -930,6 +987,7 @@ export default function WallroomPage() {
     if (!decoded) return;
     setExporting8(true);
     try {
+      fireUnsplashDownloadTrack(activeItem.downloadLocation);
       const blob = await exportGradedPng8Bit(
         decoded.img,
         decoded.width,
@@ -955,6 +1013,7 @@ export default function WallroomPage() {
     if (!decoded) return;
     setExporting16(true);
     try {
+      fireUnsplashDownloadTrack(activeItem.downloadLocation);
       const effSettings: HarmonizeSettings =
         harmonize.preset === "off"
           ? { ...harmonize, strength: 0, oledBlack: false }
@@ -1028,8 +1087,15 @@ export default function WallroomPage() {
                 thumbUrl: cand.thumbUrl,
                 provider: cand.provider,
                 license: cand.license,
-                attribution: cand.attribution,
+                licenseUrl: cand.licenseUrl,
+                attribution:
+                  cand.attribution ||
+                  (cand.provider === "konachan" || cand.provider === "wallhaven"
+                    ? cand.provenance?.uploader
+                    : undefined),
+                authorUrl: cand.authorUrl,
                 sourceUrl: cand.sourceUrl,
+                artistSourceUrl: cand.artistSourceUrl,
                 downloadLocation: cand.downloadLocation,
               },
               cachedBlob
@@ -1055,8 +1121,12 @@ export default function WallroomPage() {
               provider:
                 (pin.provider as DiscoveryCandidate["provider"]) || "wallhaven",
               license: pin.license,
+              licenseUrl: pin.licenseUrl,
               attribution: pin.attribution,
+              authorUrl: pin.authorUrl,
               sourceUrl: pin.sourceUrl,
+              artistSourceUrl: pin.artistSourceUrl,
+              downloadLocation: pin.downloadLocation,
             });
           }}
           onRemovePin={(uid) => {

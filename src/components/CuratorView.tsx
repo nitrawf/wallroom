@@ -15,13 +15,16 @@ import {
   type CuratedCardItem,
 } from "@/components/WallpaperLightbox";
 import {
+  advanceMoodStartPage,
   buildCanonicalDiscoverUrl,
   getCachedDiscoverResponse,
+  getMoodStartPage,
   getRecentlySeenUids,
   loadRecentSearches,
   markUidsSeen,
   pushRecentSearch,
   setCachedDiscoverResponse,
+  setMoodStartPage,
 } from "@/lib/discovery/clientCache";
 import {
   buildForYouMixPlan,
@@ -1566,6 +1569,7 @@ export function CuratorView({
         let nextHasMore = false;
         let nextKeyed: DiscoverResponse["keyedProvidersAvailable"] | null = null;
         let nextResolvedProfile: MediaProfile | undefined;
+        let effectivePage = opts.targetPage;
 
         if (isYourMix) {
           // ---- Stage 1: Build local 2-or-3 slot For You plan (0 user data in URLs) ----
@@ -1694,6 +1698,16 @@ export function CuratorView({
           }
         } else {
           // ---- Single canonical request: Curated Mood, Free-text Search, or More Like This ----
+          const isCuratedMoodInitial =
+            opts.mode === "collection" &&
+            !isYourMix &&
+            !opts.append &&
+            opts.targetPage === 1;
+          const initialPage = isCuratedMoodInitial
+            ? getMoodStartPage(collection.id)
+            : opts.targetPage;
+          effectivePage = initialPage;
+
           let payload: DiscoverQueryPayload;
 
           if (opts.mode === "similar" && opts.similar) {
@@ -1710,7 +1724,7 @@ export function CuratorView({
               allowSketchy: opts.sketchy,
               strictAiFilter: true,
               intent: "curated",
-              page: opts.targetPage,
+              page: effectivePage,
               limit: opts.append ? APPEND_FEED_LIMIT : r.limit,
             };
           } else if (opts.mode === "search") {
@@ -1725,7 +1739,7 @@ export function CuratorView({
               allowSketchy: opts.sketchy,
               strictAiFilter: true,
               intent: "search",
-              page: opts.targetPage,
+              page: effectivePage,
               limit: opts.append ? APPEND_FEED_LIMIT : INITIAL_FEED_LIMIT,
             };
           } else {
@@ -1741,7 +1755,7 @@ export function CuratorView({
               allowSketchy: opts.sketchy,
               strictAiFilter: true,
               intent: "curated",
-              page: opts.targetPage,
+              page: effectivePage,
               limit: opts.append ? APPEND_FEED_LIMIT : INITIAL_FEED_LIMIT,
             };
           }
@@ -1749,19 +1763,76 @@ export function CuratorView({
           const { data } = await fetchDiscoverWithL1a(payload, signal);
           if (searchGenRef.current !== gen) return;
 
-          nextKeyed = data.keyedProvidersAvailable;
-          nextHasMore = Boolean(data.hasMore);
-          nextResolvedProfile = data.resolvedMediaProfile;
-
           const excludeSeedUid =
             opts.mode === "similar" && opts.similar ? opts.similar.seedUid : null;
 
-          const filtered = (data.candidates || []).filter(
-            (c) =>
-              c.uid !== excludeSeedUid &&
-              !existingUids.has(c.uid) &&
-              !isCandidatePreBlocked(c)
-          );
+          const filterCandidates = (raw?: DiscoveryCandidate[]) =>
+            (raw || []).filter(
+              (c) =>
+                c.uid !== excludeSeedUid &&
+                !existingUids.has(c.uid) &&
+                !isCandidatePreBlocked(c)
+            );
+
+          let activeData = data;
+          let filtered = filterCandidates(data.candidates);
+
+          // Persistent per-mood auto-advance: if >= 65% of returned page is already seen,
+          // step once to the next Edge-cached finite page (1..5), falling back cleanly if empty.
+          if (
+            isCuratedMoodInitial &&
+            filtered.length >= 6 &&
+            data.hasMore &&
+            initialPage < 5
+          ) {
+            const seenCount = filtered.reduce(
+              (acc, c) => acc + (recentlySeenSet.has(c.uid) ? 1 : 0),
+              0
+            );
+            if (seenCount / filtered.length >= 0.65) {
+              const nextPage = advanceMoodStartPage(collection.id, 5);
+              try {
+                const { data: nextData } = await fetchDiscoverWithL1a(
+                  { ...payload, page: nextPage },
+                  signal
+                );
+                if (searchGenRef.current !== gen) return;
+                const nextFiltered = filterCandidates(nextData.candidates);
+                if (nextFiltered.length > 0) {
+                  activeData = nextData;
+                  filtered = nextFiltered;
+                  effectivePage = nextPage;
+                } else {
+                  setMoodStartPage(collection.id, initialPage);
+                }
+              } catch (err) {
+                if (signal.aborted) throw err;
+                setMoodStartPage(collection.id, initialPage);
+              }
+            }
+          } else if (isCuratedMoodInitial && initialPage > 1 && filtered.length === 0) {
+            // Saved cursor page came back empty (e.g. active narrow filter): fall back cleanly to page 1.
+            try {
+              const { data: page1Data } = await fetchDiscoverWithL1a(
+                { ...payload, page: 1 },
+                signal
+              );
+              if (searchGenRef.current !== gen) return;
+              const page1Filtered = filterCandidates(page1Data.candidates);
+              if (page1Filtered.length > 0) {
+                activeData = page1Data;
+                filtered = page1Filtered;
+                effectivePage = 1;
+                setMoodStartPage(collection.id, 1);
+              }
+            } catch (err) {
+              if (signal.aborted) throw err;
+            }
+          }
+
+          nextKeyed = activeData.keyedProvidersAvailable;
+          nextHasMore = Boolean(activeData.hasMore);
+          nextResolvedProfile = activeData.resolvedMediaProfile;
 
           mergedCandidates = opts.append
             ? filtered
@@ -1772,7 +1843,7 @@ export function CuratorView({
 
         if (nextKeyed) setKeyedAvailable(nextKeyed);
         setHasMore(nextHasMore);
-        setPage(opts.targetPage);
+        setPage(effectivePage);
         if (nextResolvedProfile) {
           setResolvedProfile(nextResolvedProfile);
         }
@@ -2395,11 +2466,18 @@ export function CuratorView({
     }
 
     if (hasMore && page < 5) {
-      reloadWithOverrides({ targetPage: page + 1 });
+      const nextPage = page + 1;
+      if (viewMode === "collection" && !activeCollection.isYourMix) {
+        setMoodStartPage(activeCollection.id, nextPage);
+      }
+      reloadWithOverrides({ targetPage: nextPage });
       return;
     }
 
     if (viewMode === "collection") {
+      if (!activeCollection.isYourMix) {
+        setMoodStartPage(activeCollection.id, 1);
+      }
       const moodList = getCollectionsForTab(activeTab).filter((c) => !c.isYourMix);
       if (moodList.length > 1) {
         const curIdx = moodList.findIndex((c) => c.id === activeCollection.id);
@@ -2711,6 +2789,10 @@ export function CuratorView({
   ]);
 
   const hasVisibleGrid = !loading && visibleCards.length > 0;
+  const hasPexelsVisible = useMemo(
+    () => visibleCards.some((c) => c.candidate.provider === "pexels"),
+    [visibleCards]
+  );
 
   // Observe trailing sentinel with 800px lookahead + passive scroll hook for smooth local-queue -> network-page flow
   useEffect(() => {
@@ -3568,60 +3650,81 @@ export function CuratorView({
             {/* Invisible Lookahead Sentinel (800px rootMargin: queues next 12 local pending cards before network page+1) */}
             <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
 
-            {/* Calm Gallery Footer: Load More + Whisper-Quiet Filtered Review */}
-            {(hasMore ||
-              loadingMore ||
-              (strictVerify && unqueuedPendingCount > 0) ||
-              rejectedCards.length > 0) && (
-              <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-8 pb-4 text-[12.5px] text-[#847D74]">
-                {loadingMore ? (
-                  <span className="inline-flex items-center gap-2 text-[#A69F95]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Loading more…</span>
-                  </span>
-                ) : !isAuditing &&
-                  (hasMore || (strictVerify && unqueuedPendingCount > 0)) ? (
-                  <button
-                    type="button"
-                    onClick={handleFooterLoadMore}
-                    className="rounded-[5px] border border-[rgba(243,239,234,0.14)] bg-[#181614] px-5 py-2 text-[12.5px] font-medium text-[#F3EFEA] transition-colors hover:border-[rgba(243,239,234,0.26)] hover:bg-[#211F1C]"
-                  >
-                    Load more wallpapers
-                  </button>
-                ) : null}
+            {/* Calm Gallery Footer: Load More + Whisper-Quiet Filtered Review + Pexels Credit */}
+            {(() => {
+              const showLoadControl =
+                loadingMore ||
+                (!isAuditing &&
+                  (hasMore || (strictVerify && unqueuedPendingCount > 0)));
+              const showSkippedControl = rejectedCards.length > 0;
+              if (!showLoadControl && !showSkippedControl && !hasPexelsVisible) {
+                return null;
+              }
+              return (
+                <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-8 pb-4 text-[12.5px] text-[#847D74]">
+                  {loadingMore ? (
+                    <span className="inline-flex items-center gap-2 text-[#A69F95]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Loading more…</span>
+                    </span>
+                  ) : !isAuditing &&
+                    (hasMore || (strictVerify && unqueuedPendingCount > 0)) ? (
+                    <button
+                      type="button"
+                      onClick={handleFooterLoadMore}
+                      className="rounded-[5px] border border-[rgba(243,239,234,0.14)] bg-[#181614] px-5 py-2 text-[12.5px] font-medium text-[#F3EFEA] transition-colors hover:border-[rgba(243,239,234,0.26)] hover:bg-[#211F1C]"
+                    >
+                      Load more wallpapers
+                    </button>
+                  ) : null}
 
-                {(loadingMore ||
-                  (!isAuditing &&
-                    (hasMore || (strictVerify && unqueuedPendingCount > 0)))) &&
-                  rejectedCards.length > 0 && (
+                  {showLoadControl && showSkippedControl && (
                     <span aria-hidden="true" className="text-[#5C5750]">
                       ·
                     </span>
                   )}
 
-                {rejectedCards.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSkippedDrawer((prev) => {
-                        const next = !prev;
-                        if (next) {
-                          scrollContainerRef.current?.scrollTo({
-                            top: 0,
-                            behavior: "smooth",
-                          });
-                        }
-                        return next;
-                      });
-                    }}
-                    className="text-[12px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
-                  >
-                    <span className="font-mono-tabular">{rejectedCards.length}</span>{" "}
-                    filtered out · Review
-                  </button>
-                )}
-              </footer>
-            )}
+                  {showSkippedControl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSkippedDrawer((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            scrollContainerRef.current?.scrollTo({
+                              top: 0,
+                              behavior: "smooth",
+                            });
+                          }
+                          return next;
+                        });
+                      }}
+                      className="text-[12px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
+                    >
+                      <span className="font-mono-tabular">{rejectedCards.length}</span>{" "}
+                      filtered out · Review
+                    </button>
+                  )}
+
+                  {hasPexelsVisible && (showLoadControl || showSkippedControl) && (
+                    <span aria-hidden="true" className="text-[#5C5750]">
+                      ·
+                    </span>
+                  )}
+
+                  {hasPexelsVisible && (
+                    <a
+                      href="https://www.pexels.com"
+                      target="_blank"
+                      rel="noopener"
+                      className="text-[12px] text-[#A69F95] underline decoration-white/15 underline-offset-4 transition-colors hover:text-[#F3EFEA] hover:decoration-white/40"
+                    >
+                      Photos provided by Pexels
+                    </a>
+                  )}
+                </footer>
+              );
+            })()}
           </>
         )}
       </main>

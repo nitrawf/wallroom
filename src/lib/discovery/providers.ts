@@ -34,8 +34,20 @@ import {
 
 export { inferWallhavenProfileFromTags };
 
-export const WALLROOM_USER_AGENT =
-  "Wallroom/1.0 (https://github.com/nitrawf/wallroom; wallpaper-curator)";
+/**
+ * WMF & upstream API-compliant User-Agent string.
+ * Configure `WALLROOM_CONTACT_EMAIL` on public deployments so Wikimedia Commons admins
+ * have a direct operator email alongside the project repository and issue tracker.
+ */
+export function getWallroomUserAgent(contactEmail?: string): string {
+  const email = (contactEmail ?? process.env.WALLROOM_CONTACT_EMAIL ?? "").trim();
+  const contact = email
+    ? `mailto:${email}`
+    : "https://github.com/nitrawf/wallroom/issues";
+  return `Wallroom/1.0 (https://github.com/nitrawf/wallroom; ${contact}; wallpaper-curator)`;
+}
+
+export const WALLROOM_USER_AGENT = getWallroomUserAgent();
 
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 10_000;
@@ -53,6 +65,13 @@ const WALLHAVEN_SECONDARY_PASS_LIMIT = 38;
 const UNSPLASH_WINDOW_MS = 60 * 60 * 1000;
 const UNSPLASH_HOURLY_CAP = 40;
 const UNSPLASH_MIN_REMAINING = 5;
+const PEXELS_DEFAULT_COOLDOWN_MS = 60 * 60 * 1000;
+const PEXELS_MIN_REMAINING = 5;
+const WIKIMEDIA_DEFAULT_COOLDOWN_MS = 60_000;
+const WIKIMEDIA_MAX_COOLDOWN_MS = 10 * 60_000;
+const WIKIMEDIA_INLINE_RETRY_MAX_MS = 2_000;
+const KONACHAN_PACE_MS = 350;
+const KONACHAN_COOLDOWN_MS = 60_000;
 
 interface AspectSpec {
   id: AspectRatioId;
@@ -231,6 +250,85 @@ function extractDomainFromUrl(rawUrl?: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function normalizeHttpUrlToHttps(
+  rawUrl?: string,
+  opts?: { allowProtocolRelative?: boolean },
+): string | undefined {
+  if (!rawUrl || typeof rawUrl !== "string") return undefined;
+  let trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return undefined;
+  }
+  if (opts?.allowProtocolRelative && trimmed.startsWith("//")) {
+    trimmed = `https:${trimmed}`;
+  } else if (/^http:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed.slice(7)}`;
+  } else if (!/^https:\/\//i.test(trimmed)) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:") return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  const host = parsed.hostname.toLowerCase();
+  if (!host.includes(".") || host === "localhost" || host.endsWith(".local")) {
+    return undefined;
+  }
+  return parsed.toString();
+}
+
+function extractFirstHrefFromHtml(rawHtml?: string): string | undefined {
+  if (!rawHtml || typeof rawHtml !== "string") return undefined;
+  const m = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(rawHtml);
+  const href = m ? (m[1] ?? m[2] ?? "").trim() : "";
+  if (!href || href.startsWith("#") || href.startsWith("/w/index.php")) {
+    return undefined;
+  }
+  if (href.startsWith("/wiki/")) {
+    return normalizeHttpUrlToHttps(`https://commons.wikimedia.org${href}`);
+  }
+  return normalizeHttpUrlToHttps(href, { allowProtocolRelative: true });
+}
+
+export function appendUnsplashUtm(rawUrl?: string): string | undefined {
+  const normalized = normalizeHttpUrlToHttps(rawUrl);
+  if (!normalized) return undefined;
+  try {
+    const parsed = new URL(normalized);
+    parsed.searchParams.set("utm_source", "wallroom");
+    parsed.searchParams.set("utm_medium", "referral");
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function parseRetryAfterMs(
+  rawHeader: string | null,
+  defaultMs: number,
+  maxMs: number,
+  now = Date.now(),
+): number {
+  if (!rawHeader) return defaultMs;
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return defaultMs;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number.parseFloat(trimmed);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(maxMs, Math.max(0, Math.round(secs * 1000)));
+    }
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.min(maxMs, Math.max(0, parsedDate - now));
+  }
+  return defaultMs;
 }
 
 function parseCreatedEra(raw?: string): { createdYear?: number; isPreAiEra?: boolean } {
@@ -600,7 +698,7 @@ async function fetchJsonWithMeta<T>(
     const res = await fetch(url, {
       method: "GET",
       headers: {
-        "User-Agent": WALLROOM_USER_AGENT,
+        "User-Agent": getWallroomUserAgent(),
         Accept: "application/json",
         ...opts.headers,
       },
@@ -691,10 +789,15 @@ interface WallhavenMetaCacheEntry {
 const wallhavenMetaCache = new Map<string, WallhavenMetaCacheEntry>();
 let wallhavenCooldownUntil = 0;
 
-// Sliding-window upstream quota governors (Wallhaven 36/60s soft cap; Unsplash 40/hr + fail-open)
+// Sliding-window upstream quota governors (Wallhaven 36/60s soft cap; Unsplash 40/hr + fail-open;
+// Pexels remaining/429 cooldown; Wikimedia Retry-After cooldown; Konachan 350ms pacing + 429 cooldown)
 const wallhavenRequestTimestamps: number[] = [];
 const unsplashRequestTimestamps: number[] = [];
 let unsplashCooldownUntil = 0;
+let pexelsCooldownUntil = 0;
+let wikimediaCooldownUntil = 0;
+let konachanLastRequestAt = 0;
+let konachanCooldownUntil = 0;
 
 function pruneWallhavenWindow(now = Date.now()): number {
   const cutoff = now - WALLHAVEN_WINDOW_MS;
@@ -759,11 +862,63 @@ function canInvokeUnsplash(now = Date.now()): boolean {
   return pruneUnsplashWindow(now) < UNSPLASH_HOURLY_CAP;
 }
 
+function computePexelsResetCooldownMs(headers: Headers, now = Date.now()): number {
+  const retryAfter = headers.get("retry-after");
+  if (retryAfter !== null && retryAfter.trim() !== "") {
+    return parseRetryAfterMs(retryAfter, PEXELS_DEFAULT_COOLDOWN_MS, PEXELS_DEFAULT_COOLDOWN_MS, now);
+  }
+  const resetHeader = headers.get("x-ratelimit-reset");
+  if (resetHeader !== null && resetHeader.trim() !== "") {
+    const resetVal = Number.parseInt(resetHeader, 10);
+    if (Number.isFinite(resetVal) && resetVal > 0) {
+      const resetMs = resetVal > 1e12 ? resetVal : resetVal * 1000;
+      const delta = resetMs - now;
+      if (delta > 0) {
+        return Math.min(PEXELS_DEFAULT_COOLDOWN_MS, Math.max(5_000, delta));
+      }
+    }
+  }
+  return PEXELS_DEFAULT_COOLDOWN_MS;
+}
+
+function triggerPexelsCooldown(cooldownMs = PEXELS_DEFAULT_COOLDOWN_MS, now = Date.now()): void {
+  pexelsCooldownUntil = Math.max(pexelsCooldownUntil, now + Math.max(1_000, cooldownMs));
+}
+
+export function isPexelsInCooldown(now = Date.now()): boolean {
+  return now < pexelsCooldownUntil;
+}
+
+function triggerWikimediaCooldown(retryAfterMs: number, now = Date.now()): void {
+  const ms = Math.max(1_000, Math.min(WIKIMEDIA_MAX_COOLDOWN_MS, retryAfterMs));
+  wikimediaCooldownUntil = Math.max(wikimediaCooldownUntil, now + ms);
+}
+
+export function isWikimediaInCooldown(now = Date.now()): boolean {
+  return now < wikimediaCooldownUntil;
+}
+
+export function getWikimediaCooldownUntil(): number {
+  return wikimediaCooldownUntil;
+}
+
+function triggerKonachanCooldown(cooldownMs = KONACHAN_COOLDOWN_MS, now = Date.now()): void {
+  konachanCooldownUntil = Math.max(konachanCooldownUntil, now + Math.max(1_000, cooldownMs));
+}
+
+export function isKonachanInCooldown(now = Date.now()): boolean {
+  return now < konachanCooldownUntil;
+}
+
 export function resetProviderGovernors(): void {
   wallhavenRequestTimestamps.length = 0;
   wallhavenCooldownUntil = 0;
   unsplashRequestTimestamps.length = 0;
   unsplashCooldownUntil = 0;
+  pexelsCooldownUntil = 0;
+  wikimediaCooldownUntil = 0;
+  konachanLastRequestAt = 0;
+  konachanCooldownUntil = 0;
 }
 
 function isWallhavenInCooldown(): boolean {
@@ -835,7 +990,7 @@ export async function fetchWallhavenMeta(
 
   const key = (wallhavenKey ?? process.env.WALLHAVEN_API_KEY ?? "").trim();
   const headers: Record<string, string> = {
-    "User-Agent": WALLROOM_USER_AGENT,
+    "User-Agent": getWallroomUserAgent(),
     Accept: "application/json",
   };
   if (key) {
@@ -1785,11 +1940,14 @@ export async function collectWallhavenCandidates(
         }
         adjustedPre = Math.max(0.0, adjustedPre);
 
+        const artistSourceUrl = normalizeHttpUrlToHttps(meta.source);
+
         return {
           ...cand,
           title: cleanTitle,
           preScore: Math.round(adjustedPre * 10) / 10,
           attribution: cand.attribution || meta.uploader || undefined,
+          artistSourceUrl: artistSourceUrl ?? cand.artistSourceUrl,
           provenance: {
             ...cand.provenance,
             createdYear: era.createdYear,
@@ -1833,7 +1991,11 @@ interface WikimediaImageInfo {
   mime?: string;
   extmetadata?: {
     LicenseShortName?: { value?: string };
+    LicenseUrl?: { value?: string };
+    UsageTerms?: { value?: string };
     Artist?: { value?: string };
+    Credit?: { value?: string };
+    AttributionRequired?: { value?: string };
     Categories?: { value?: string };
     ImageDescription?: { value?: string };
     DateTimeOriginal?: { value?: string };
@@ -2036,8 +2198,20 @@ function parseWikimediaPages(
           ? "space"
           : "general";
 
-    const licenseStr = stripHtml(extMeta.LicenseShortName?.value ?? "");
-    const artistStr = stripHtml(extMeta.Artist?.value ?? "");
+    const licenseShort = stripHtml(extMeta.LicenseShortName?.value ?? "");
+    const usageTerms = stripHtml(extMeta.UsageTerms?.value ?? "");
+    const licenseStr = licenseShort || usageTerms;
+    const licenseUrl = normalizeHttpUrlToHttps(stripHtml(extMeta.LicenseUrl?.value ?? ""), {
+      allowProtocolRelative: true,
+    });
+    const rawArtistHtml = extMeta.Artist?.value ?? "";
+    const artistStr = stripHtml(rawArtistHtml);
+    const rawCreditHtml = extMeta.Credit?.value ?? "";
+    const creditStr = stripHtml(rawCreditHtml);
+    const attribution = (artistStr || creditStr).slice(0, 160).trim() || undefined;
+    const authorUrl = artistStr
+      ? extractFirstHrefFromHtml(rawArtistHtml)
+      : extractFirstHrefFromHtml(rawCreditHtml);
     const sourceUrl = String(ii.descriptionurl || imgUrl);
     const rawThumb = String(ii.thumburl || "");
     const thumbUrl = rawThumb && isAllowedProxyUrl(rawThumb).ok ? rawThumb : imgUrl;
@@ -2095,8 +2269,10 @@ function parseWikimediaPages(
       height: h,
       fileSize: size,
       preScore: Math.round(Math.max(40.0, Math.min(95.0, pre)) * 10) / 10,
-      license: licenseStr || "Wikimedia Commons",
-      attribution: artistStr || undefined,
+      license: licenseStr || undefined,
+      licenseUrl,
+      attribution,
+      authorUrl,
       sourceUrl,
       provenance: {
         camera,
@@ -2187,12 +2363,64 @@ function selectCuratedWikimediaCategories(
   return { categories: selected, reverseDir };
 }
 
+async function fetchWikimediaJson(
+  url: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<WikimediaQueryResponse> {
+  if (isWikimediaInCooldown()) {
+    throw new Error("HTTP 429 Wikimedia cooldown active");
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetchJsonWithMeta<WikimediaQueryResponse>(url, {
+      headers: { "User-Agent": getWallroomUserAgent() },
+      timeoutMs,
+      signal,
+      allowErrorStatus: (status) => status === 429,
+    });
+
+    if (res.status !== 429) {
+      return res.data;
+    }
+
+    const retryHeader = res.headers.get("retry-after");
+    const retryMs = parseRetryAfterMs(
+      retryHeader,
+      WIKIMEDIA_DEFAULT_COOLDOWN_MS,
+      WIKIMEDIA_MAX_COOLDOWN_MS,
+    );
+
+    if (
+      attempt === 0 &&
+      retryHeader !== null &&
+      retryMs <= WIKIMEDIA_INLINE_RETRY_MAX_MS &&
+      !signal?.aborted
+    ) {
+      await sleep(retryMs, signal);
+      if (signal?.aborted) {
+        throw new Error("Request aborted");
+      }
+      continue;
+    }
+
+    triggerWikimediaCooldown(retryMs);
+    throw new Error(`HTTP 429 Too Many Requests (Retry-After ${Math.ceil(retryMs / 1000)}s)`);
+  }
+
+  throw new Error("HTTP 429 Too Many Requests");
+}
+
 export async function collectWikimediaCandidates(
   payload: DiscoverQueryPayload,
   maxItems = 36,
   signal?: AbortSignal,
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
+  if (isWikimediaInCooldown()) {
+    throw new Error("HTTP 429 Wikimedia cooldown active");
+  }
+
   const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const page = normalizePage(payload.page);
   const resolvedProfile = resolveMediaProfile(payload);
@@ -2219,18 +2447,14 @@ export async function collectWikimediaCandidates(
         gsrlimit: "36",
         prop: "imageinfo",
         iiprop: "url|size|mime|extmetadata|metadata",
-        iiurlwidth: "640",
+        iiurlwidth: "960",
         format: "json",
       });
       if (offset > 0) {
         params.set("gsroffset", String(offset));
       }
       const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
-      const res = await fetchJsonWithTimeout<WikimediaQueryResponse>(url, {
-        headers: { "User-Agent": WALLROOM_USER_AGENT },
-        timeoutMs: Math.min(7_500, PROVIDER_TIMEOUT_MS),
-        signal,
-      });
+      const res = await fetchWikimediaJson(url, Math.min(7_500, PROVIDER_TIMEOUT_MS), signal);
       return parseWikimediaPages(res, aspect, customQ, seenUrls, {
         fromFeaturedCategory: false,
         stats,
@@ -2255,7 +2479,7 @@ export async function collectWikimediaCandidates(
     }
 
     // Call 2
-    if (out.length < 6 && !signal?.aborted) {
+    if (out.length < 6 && !signal?.aborted && !isWikimediaInCooldown()) {
       try {
         const pass2 = await runCirrusPass(
           `${primaryQ} filetype:bitmap ${dimFilter} ${exclusions}`,
@@ -2266,6 +2490,8 @@ export async function collectWikimediaCandidates(
           throw err;
         }
       }
+    } else if (pass1Error && out.length === 0) {
+      throw pass1Error;
     }
 
     out.sort((a, b) => {
@@ -2279,56 +2505,53 @@ export async function collectWikimediaCandidates(
     return out.slice(0, maxItems);
   }
 
-  // Empty-query curated feed: pull from photographic or fine-art Featured Pictures categories
+  // Empty-query curated feed: pull from photographic or fine-art Featured Pictures categories serially
   const { categories, reverseDir } = selectCuratedWikimediaCategories(
     payload,
     page,
     resolvedProfile,
   );
 
-  const settled = await Promise.allSettled(
-    categories.map(async (cat) => {
-      const params = new URLSearchParams({
-        action: "query",
-        generator: "categorymembers",
-        gcmtitle: `Category:${cat}`,
-        gcmtype: "file",
-        gcmlimit: "36",
-        prop: "imageinfo",
-        iiprop: "url|size|mime|extmetadata|metadata",
-        iiurlwidth: "640",
-        format: "json",
-      });
-      if (reverseDir) {
-        params.set("gcmsort", "timestamp");
-        params.set("gcmdir", "descending");
-      }
-      const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
-      const res = await fetchJsonWithTimeout<WikimediaQueryResponse>(url, {
-        headers: { "User-Agent": WALLROOM_USER_AGENT },
-        timeoutMs: PROVIDER_TIMEOUT_MS,
-        signal,
-      });
-      return parseWikimediaPages(res, aspect, "", seenUrls, {
-        fromFeaturedCategory: /^Featured_pictures/i.test(cat),
-        stats,
-        mediaProfile: resolvedProfile,
-        allowSketchy: payload.allowSketchy,
-        strictAi,
-      });
-    }),
-  );
-
   let rejectedErr: unknown = null;
   let fulfilledCount = 0;
-  for (const r of settled) {
-    if (r.status === "fulfilled") {
+
+  for (const cat of categories) {
+    if (signal?.aborted || isWikimediaInCooldown()) break;
+    const params = new URLSearchParams({
+      action: "query",
+      generator: "categorymembers",
+      gcmtitle: `Category:${cat}`,
+      gcmtype: "file",
+      gcmlimit: "36",
+      prop: "imageinfo",
+      iiprop: "url|size|mime|extmetadata|metadata",
+      iiurlwidth: "960",
+      format: "json",
+    });
+    if (reverseDir) {
+      params.set("gcmsort", "timestamp");
+      params.set("gcmdir", "descending");
+    }
+    const url = `https://commons.wikimedia.org/w/api.php?${params.toString()}`;
+    try {
+      const res = await fetchWikimediaJson(url, PROVIDER_TIMEOUT_MS, signal);
       fulfilledCount++;
-      out.push(...r.value);
-    } else if (!rejectedErr) {
-      rejectedErr = r.reason;
+      out.push(
+        ...parseWikimediaPages(res, aspect, "", seenUrls, {
+          fromFeaturedCategory: /^Featured_pictures/i.test(cat),
+          stats,
+          mediaProfile: resolvedProfile,
+          allowSketchy: payload.allowSketchy,
+          strictAi,
+        }),
+      );
+    } catch (err) {
+      if (!rejectedErr) {
+        rejectedErr = err;
+      }
     }
   }
+
   if (fulfilledCount === 0 && rejectedErr) {
     throw rejectedErr;
   }
@@ -2346,6 +2569,7 @@ interface NasaSearchEntry {
   data?: Array<{
     nasa_id?: string;
     title?: string;
+    photographer?: string;
     secondary_creator?: string;
     center?: string;
     date_created?: string;
@@ -2451,15 +2675,17 @@ export async function collectNasaCandidates(
           }
         }
       }
-      const credit = String(meta?.secondary_creator || meta?.center || "NASA").trim();
+      const credit = String(
+        meta?.photographer || meta?.secondary_creator || meta?.center || "NASA",
+      ).trim();
       const era = parseCreatedEra(meta?.date_created);
       const title = cleanNasaTitle(rawTitle) || nasaId;
       return { nasaId, title, collHref, thumbUrl, credit, era };
     })
     .filter((v): v is NonNullable<typeof v> => v !== null);
 
-  // Resolve up to 6 NASA asset manifests concurrently with a 6s timeout each
-  const resolved = await mapWithConcurrency(candidatesToResolve, 6, async (item, idx) => {
+  // Resolve up to 3 NASA asset manifests concurrently with a 6s timeout each
+  const resolved = await mapWithConcurrency(candidatesToResolve, 3, async (item, idx) => {
     if (signal?.aborted) return null;
     try {
       const assets = await fetchJsonWithTimeout<unknown>(item.collHref, {
@@ -2620,6 +2846,10 @@ export async function collectKonachanCandidates(
   signal?: AbortSignal,
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
+  if (isKonachanInCooldown()) {
+    throw new Error("HTTP 429 Konachan cooldown active");
+  }
+
   const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const page = normalizePage(payload.page);
   const allowSketchy = Boolean(payload.allowSketchy);
@@ -2646,17 +2876,40 @@ export async function collectKonachanCandidates(
 
   let posts: KonachanPost[] = [];
   for (let qi = 0; qi < tagQueries.length; qi++) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || isKonachanInCooldown()) break;
+
+    const now = Date.now();
+    const waitMs =
+      konachanLastRequestAt > 0
+        ? Math.max(0, konachanLastRequestAt + KONACHAN_PACE_MS - now)
+        : 0;
+    konachanLastRequestAt = now + waitMs;
+    if (waitMs > 0) {
+      await sleep(waitMs, signal);
+      if (signal?.aborted) break;
+    }
+
     const params = new URLSearchParams({
       tags: tagQueries[qi],
       limit: "40",
       page: String(page),
     });
     const url = `https://konachan.net/post.json?${params.toString()}`;
-    const res = await fetchJsonWithTimeout<unknown>(url, {
+    const metaRes = await fetchJsonWithMeta<unknown>(url, {
       timeoutMs: Math.min(8_000, PROVIDER_TIMEOUT_MS),
       signal,
+      allowErrorStatus: (status) => status === 429,
     });
+    if (metaRes.status === 429) {
+      const retryMs = parseRetryAfterMs(
+        metaRes.headers.get("retry-after"),
+        KONACHAN_COOLDOWN_MS,
+        10 * 60_000,
+      );
+      triggerKonachanCooldown(retryMs);
+      throw new Error(`HTTP 429 Konachan rate limited (Retry-After ${Math.ceil(retryMs / 1000)}s)`);
+    }
+    const res = metaRes.data;
     if (Array.isArray(res) && res.length > 0) {
       posts = res as KonachanPost[];
       break;
@@ -2748,6 +3001,7 @@ export async function collectKonachanCandidates(
     const era = parseUnixOrDateEra(post.created_at);
     const uploader = String(post.author ?? "").trim() || undefined;
     const sourceDomain = extractDomainFromUrl(sourceStr);
+    const artistSourceUrl = normalizeHttpUrlToHttps(sourceStr);
     const score = Math.max(0, Number(post.score ?? 0));
     const scoreBoost = Math.min(12.0, Math.log1p(score) * 2.5);
     const resBonus = w >= 5120 ? 5.0 : w >= 3840 ? 3.5 : 1.5;
@@ -2766,8 +3020,11 @@ export async function collectKonachanCandidates(
       height: h,
       fileSize: fsize || undefined,
       preScore: Math.round(pre * 10) / 10,
-      attribution: uploader,
+      // Never miscredit the booru uploader (`post.author`) as the original artist;
+      // surface `provenance.uploader` separately and expose clickable `artistSourceUrl`.
+      attribution: undefined,
       sourceUrl: `https://konachan.net/post/show/${encodeURIComponent(id)}`,
+      artistSourceUrl,
       provenance: {
         uploader,
         sourceDomain,
@@ -2947,6 +3204,7 @@ export async function collectClevelandCandidates(
       fileSize: fsize || undefined,
       preScore: Math.round(pre * 10) / 10,
       license: "CC0 (Cleveland Museum of Art)",
+      licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
       attribution,
       sourceUrl,
       provenance: {
@@ -2976,6 +3234,7 @@ interface PexelsSearchResponse {
     height?: number;
     alt?: string;
     photographer?: string;
+    photographer_url?: string;
     url?: string;
     src?: { original?: string; large?: string; medium?: string };
   }>;
@@ -2992,6 +3251,10 @@ export async function collectPexelsCandidates(
   const customQ = (payload.query ?? "").trim();
   const query = customQ || (payload.optionalQuery ?? "").trim();
   if (!key || !query) {
+    return [];
+  }
+
+  if (isPexelsInCooldown()) {
     return [];
   }
 
@@ -3013,11 +3276,27 @@ export async function collectPexelsCandidates(
     params.set("color", `#${explicitColorHex}`);
   }
   const url = `https://api.pexels.com/v1/search?${params.toString()}`;
-  const res = await fetchJsonWithTimeout<PexelsSearchResponse>(url, {
+  const metaRes = await fetchJsonWithMeta<PexelsSearchResponse>(url, {
     headers: { Authorization: key },
     timeoutMs: PROVIDER_TIMEOUT_MS,
     signal,
+    allowErrorStatus: (status) => status === 429,
   });
+
+  const remainingHeader = metaRes.headers.get("x-ratelimit-remaining");
+  if (remainingHeader !== null && remainingHeader.trim() !== "") {
+    const remaining = Number.parseInt(remainingHeader, 10);
+    if (Number.isFinite(remaining) && remaining <= PEXELS_MIN_REMAINING) {
+      triggerPexelsCooldown(computePexelsResetCooldownMs(metaRes.headers));
+    }
+  }
+
+  if (metaRes.status === 429) {
+    triggerPexelsCooldown(computePexelsResetCooldownMs(metaRes.headers));
+    return [];
+  }
+
+  const res = metaRes.data;
 
   const out: DiscoveryCandidate[] = [];
   const photos = res?.photos ?? [];
@@ -3061,6 +3340,8 @@ export async function collectPexelsCandidates(
     const thumbUrl = isAllowedProxyUrl(rawThumb).ok ? rawThumb : orig;
     const resBonus = w >= 5120 ? 4.5 : w >= 3840 ? 3.0 : w >= 2560 ? 1.5 : 0.0;
     const pre = Math.max(66.0, Math.min(92.0, 84.0 + resBonus - idx * 1.1));
+    const authorUrl = normalizeHttpUrlToHttps(p.photographer_url);
+    const sourceUrl = normalizeHttpUrlToHttps(p.url) || "https://www.pexels.com";
 
     out.push({
       uid: `pexels-${pid}`,
@@ -3075,7 +3356,8 @@ export async function collectPexelsCandidates(
       preScore: Math.round(pre * 10) / 10,
       license: "Pexels License",
       attribution: String(p.photographer ?? "").trim() || undefined,
-      sourceUrl: String(p.url ?? "").trim() || undefined,
+      authorUrl,
+      sourceUrl,
       provenance: {
         providerCategory: "general",
         detectedProfile: resolvedProfile,
@@ -3095,7 +3377,11 @@ interface UnsplashSearchResponse {
     alt_description?: string;
     urls?: { raw?: string; regular?: string; small?: string };
     links?: { html?: string; download_location?: string };
-    user?: { name?: string };
+    user?: {
+      name?: string;
+      username?: string;
+      links?: { html?: string };
+    };
   }>;
 }
 
@@ -3152,7 +3438,10 @@ export async function collectUnsplashCandidates(
   const url = `https://api.unsplash.com/search/photos?${params.toString()}`;
   recordUnsplashRequest();
   const metaRes = await fetchJsonWithMeta<UnsplashSearchResponse>(url, {
-    headers: { Authorization: `Client-ID ${key}` },
+    headers: {
+      Authorization: `Client-ID ${key}`,
+      "Accept-Version": "v1",
+    },
     timeoutMs: PROVIDER_TIMEOUT_MS,
     signal,
     allowErrorStatus: (status) => status === 403 || status === 429,
@@ -3223,6 +3512,19 @@ export async function collectUnsplashCandidates(
     const resBonus = w >= 5120 ? 4.5 : w >= 3840 ? 3.0 : w >= 2560 ? 1.5 : 0.0;
     const pre = Math.max(67.0, Math.min(93.0, 85.0 + resBonus - idx * 1.1));
 
+    const rawAuthorUrl =
+      String(u.user?.links?.html ?? "").trim() ||
+      (u.user?.username && String(u.user.username).trim()
+        ? `https://unsplash.com/@${encodeURIComponent(String(u.user.username).trim().replace(/^@+/, ""))}`
+        : "");
+    const authorUrl = appendUnsplashUtm(rawAuthorUrl);
+    const rawPhotoUrl =
+      String(u.links?.html ?? "").trim() ||
+      (u.id && String(u.id).trim()
+        ? `https://unsplash.com/photos/${encodeURIComponent(String(u.id).trim())}`
+        : "");
+    const sourceUrl = appendUnsplashUtm(rawPhotoUrl);
+
     out.push({
       uid: `unsplash-${id}`,
       title: `Unsplash: ${(alt || id).slice(0, 48)}`,
@@ -3236,7 +3538,8 @@ export async function collectUnsplashCandidates(
       preScore: Math.round(pre * 10) / 10,
       license: "Unsplash License",
       attribution: String(u.user?.name ?? "").trim() || undefined,
-      sourceUrl: String(u.links?.html ?? "").trim() || undefined,
+      authorUrl,
+      sourceUrl,
       downloadLocation: String(u.links?.download_location ?? "").trim() || undefined,
       provenance: {
         providerCategory: "general",
@@ -3586,7 +3889,7 @@ export async function discoverWallpapers(
     if (requested.has("pexels")) {
       if (pexelsKey) {
         const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
-        if (hasOptQ) {
+        if (hasOptQ && !isPexelsInCooldown()) {
           tasks.push({
             provider: "pexels",
             stats: createEmptyStats(),

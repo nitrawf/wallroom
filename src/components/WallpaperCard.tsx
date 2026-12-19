@@ -163,14 +163,22 @@ function formatDimensions(
 function formatShortProvenance(item: CuratedCardItem): string {
   const { candidate, report } = item;
   const rawCamera = report?.forensics?.camera || candidate.provenance?.camera;
-  if (rawCamera) {
-    const shortCam = formatCameraLabel(rawCamera);
-    if (shortCam) return shortCam;
+  const shortCam = rawCamera ? formatCameraLabel(rawCamera) : "";
+  const author = candidate.attribution?.trim() || "";
+  const providerName = PROVIDER_DISPLAY_NAMES[candidate.provider] || candidate.provider;
+
+  if (candidate.provider === "wallhaven" || candidate.provider === "konachan") {
+    const uploader = candidate.provenance?.uploader?.trim() || author;
+    if (uploader) {
+      return shortCam ? `Uploaded by ${uploader} · ${shortCam}` : `Uploaded by ${uploader}`;
+    }
+    return shortCam || providerName;
   }
-  if (candidate.attribution && candidate.attribution.trim().length > 0) {
-    return candidate.attribution.trim();
+
+  if (author) {
+    return shortCam ? `${author} · ${shortCam}` : author;
   }
-  return PROVIDER_DISPLAY_NAMES[candidate.provider] || candidate.provider;
+  return shortCam || providerName;
 }
 
 export const WallpaperCard = React.memo(function WallpaperCard({

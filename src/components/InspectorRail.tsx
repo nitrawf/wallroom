@@ -50,6 +50,367 @@ interface InspectorRailProps {
 
 type PaletteSubTab = "presets" | "oklch" | "paste" | "screenshot";
 
+const UNSPLASH_HOME_URL =
+  "https://unsplash.com/?utm_source=wallroom&utm_medium=referral";
+const PEXELS_HOME_URL = "https://www.pexels.com";
+const CMA_CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/";
+
+function ensureUnsplashUtm(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname === "unsplash.com" ||
+      parsed.hostname.endsWith(".unsplash.com")
+    ) {
+      if (!parsed.searchParams.has("utm_source")) {
+        parsed.searchParams.set("utm_source", "wallroom");
+      }
+      if (!parsed.searchParams.has("utm_medium")) {
+        parsed.searchParams.set("utm_medium", "referral");
+      }
+      return parsed.toString();
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+function joinWithMidDot(parts: React.ReactNode[]): React.ReactNode {
+  return parts.map((part, idx) => (
+    <React.Fragment key={idx}>
+      {idx > 0 && (
+        <span aria-hidden="true" className="text-[var(--ink-faint)]">
+          {" · "}
+        </span>
+      )}
+      {part}
+    </React.Fragment>
+  ));
+}
+
+function isShareAlikeLicense(item: StudioItem | null): boolean {
+  if (!item) return false;
+  if (item.license && /(?:by-sa|share\s*-?\s*alike)/i.test(item.license)) {
+    return true;
+  }
+  if (item.licenseUrl && /by-sa/i.test(item.licenseUrl)) {
+    return true;
+  }
+  return false;
+}
+
+function hasStudioAttribution(item: StudioItem | null): boolean {
+  if (!item) return false;
+  if (
+    item.attribution ||
+    item.license ||
+    item.licenseUrl ||
+    item.sourceUrl ||
+    item.artistSourceUrl
+  ) {
+    return true;
+  }
+  return (
+    item.provider === "unsplash" ||
+    item.provider === "pexels" ||
+    item.provider === "wikimedia" ||
+    item.provider === "cleveland" ||
+    item.provider === "nasa" ||
+    item.provider === "konachan" ||
+    item.provider === "wallhaven"
+  );
+}
+
+function renderStudioAttribution(item: StudioItem): React.ReactNode {
+  const linkClass =
+    "text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[2.5px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50";
+  const authorName = item.attribution?.trim();
+
+  switch (item.provider) {
+    case "unsplash": {
+      const authorHref = ensureUnsplashUtm(item.authorUrl);
+      return (
+        <>
+          {authorName ? (
+            <>
+              Photo by{" "}
+              {authorHref ? (
+                <a
+                  href={authorHref}
+                  target="_blank"
+                  rel="noopener"
+                  className={linkClass}
+                >
+                  {authorName}
+                </a>
+              ) : (
+                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+              )}{" "}
+              on{" "}
+            </>
+          ) : (
+            "Photo on "
+          )}
+          <a
+            href={UNSPLASH_HOME_URL}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Unsplash
+          </a>
+        </>
+      );
+    }
+
+    case "pexels": {
+      return (
+        <>
+          {authorName ? (
+            <>
+              Photo by{" "}
+              {item.authorUrl ? (
+                <a
+                  href={item.authorUrl}
+                  target="_blank"
+                  rel="noopener"
+                  className={linkClass}
+                >
+                  {authorName}
+                </a>
+              ) : (
+                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+              )}{" "}
+              on{" "}
+            </>
+          ) : (
+            "Photo on "
+          )}
+          <a
+            href={PEXELS_HOME_URL}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Pexels
+          </a>
+        </>
+      );
+    }
+
+    case "wikimedia": {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          item.authorUrl ? (
+            <a
+              key="author"
+              href={item.authorUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="author" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      if (item.license || item.licenseUrl) {
+        parts.push(
+          item.licenseUrl ? (
+            <a
+              key="license"
+              href={item.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {item.license || "License"}
+            </a>
+          ) : (
+            <span key="license">{item.license}</span>
+          )
+        );
+      }
+      parts.push(
+        item.sourceUrl ? (
+          <a
+            key="source"
+            href={item.sourceUrl}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Wikimedia Commons
+          </a>
+        ) : (
+          <span key="source">Wikimedia Commons</span>
+        )
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "cleveland": {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          item.authorUrl ? (
+            <a
+              key="artist"
+              href={item.authorUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="artist" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      parts.push(
+        <a
+          key="cc0"
+          href={item.licenseUrl || CMA_CC0_URL}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          CC0 1.0
+        </a>
+      );
+      parts.push(
+        <a
+          key="cma"
+          href={item.sourceUrl || "https://www.clevelandart.org/open-access"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Cleveland Museum of Art
+        </a>
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "nasa": {
+      const courtesyLabel = authorName
+        ? /\bnasa\b/i.test(authorName)
+          ? authorName
+          : `${authorName} / NASA`
+        : "NASA";
+      return joinWithMidDot([
+        <span key="courtesy">
+          Image courtesy of{" "}
+          <span className="text-[var(--ink-secondary)]">{courtesyLabel}</span>
+        </span>,
+        <a
+          key="nasa-lib"
+          href={item.sourceUrl || "https://images.nasa.gov"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          NASA Library
+        </a>,
+      ]);
+    }
+
+    case "konachan":
+    case "wallhaven": {
+      const hostName = item.provider === "konachan" ? "Konachan" : "Wallhaven";
+      const parts: React.ReactNode[] = [];
+      if (item.artistSourceUrl) {
+        parts.push(
+          <a
+            key="artist-source"
+            href={item.artistSourceUrl}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Artist source ↗
+          </a>
+        );
+      }
+      if (authorName) {
+        parts.push(
+          <span key="uploader">
+            Uploaded by{" "}
+            <span className="text-[var(--ink-secondary)]">{authorName}</span>
+          </span>
+        );
+      }
+      parts.push(
+        item.sourceUrl ? (
+          <a
+            key="host"
+            href={item.sourceUrl}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            {hostName}
+          </a>
+        ) : (
+          <span key="host">{hostName}</span>
+        )
+      );
+      return joinWithMidDot(parts);
+    }
+
+    default: {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          item.authorUrl ? (
+            <a
+              key="author"
+              href={item.authorUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {authorName}
+            </a>
+          ) : (
+            <span key="author" className="text-[var(--ink-secondary)]">
+              {authorName}
+            </span>
+          )
+        );
+      }
+      if (item.license || item.licenseUrl) {
+        parts.push(
+          item.licenseUrl ? (
+            <a
+              key="license"
+              href={item.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {item.license || "License"}
+            </a>
+          ) : (
+            <span key="license">{item.license}</span>
+          )
+        );
+      }
+      return joinWithMidDot(parts);
+    }
+  }
+}
+
 function meterTone(score: number): string {
   if (score >= 80) return "bg-[var(--ok)]";
   if (score >= 65) return "bg-[var(--warn)]";
@@ -829,31 +1190,53 @@ export function InspectorRail({
           </button>
         </div>
 
-        {activeItem && (activeItem.attribution || activeItem.license || activeItem.sourceUrl) && (
-          <div className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[10px] text-[var(--ink-muted)]">
-            <div className="min-w-0 truncate">
-              {activeItem.attribution && (
-                <span className="text-[var(--ink-secondary)]">
-                  {activeItem.attribution}
-                </span>
-              )}
-              {activeItem.license && (
-                <span>
-                  {activeItem.attribution ? " · " : ""}
-                  {activeItem.license}
-                </span>
+        {isShareAlikeLicense(activeItem) && activeItem && (
+          <p className="text-[10.5px] leading-snug text-[var(--ink-muted)]">
+            ShareAlike license — credit the author and preserve{" "}
+            {activeItem.licenseUrl ? (
+              <a
+                href={activeItem.licenseUrl}
+                target="_blank"
+                rel="noopener"
+                className="text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-2 transition-colors hover:text-[var(--ink-primary)]"
+              >
+                {activeItem.license || "ShareAlike"}
+              </a>
+            ) : (
+              <span className="text-[var(--ink-secondary)]">
+                {activeItem.license || "ShareAlike"}
+              </span>
+            )}{" "}
+            if redistributing edited exports.
+          </p>
+        )}
+
+        {activeItem && hasStudioAttribution(activeItem) && (
+          <div className="space-y-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 text-[10.5px] leading-relaxed text-[var(--ink-muted)]">
+            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+              <div className="min-w-0 flex-1">
+                {renderStudioAttribution(activeItem)}
+              </div>
+              {activeItem.sourceUrl && (
+                <a
+                  href={
+                    activeItem.provider === "unsplash"
+                      ? ensureUnsplashUtm(activeItem.sourceUrl)
+                      : activeItem.sourceUrl
+                  }
+                  target="_blank"
+                  rel="noopener"
+                  className="flex shrink-0 items-center gap-0.5 text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-2 transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  <span>Source</span>
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
               )}
             </div>
-            {activeItem.sourceUrl && (
-              <a
-                href={activeItem.sourceUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex shrink-0 items-center gap-0.5 text-[var(--accent)] hover:underline"
-              >
-                <span>Source</span>
-                <ExternalLink className="h-2.5 w-2.5" />
-              </a>
+            {activeItem.provider === "nasa" && (
+              <p className="text-[10px] text-[var(--ink-muted)]">
+                NASA imagery does not imply endorsement.
+              </p>
             )}
           </div>
         )}

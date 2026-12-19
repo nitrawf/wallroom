@@ -219,8 +219,11 @@ export interface DiscoveryCandidate {
   preScore: number;
   colors?: string[];
   license?: string;
+  licenseUrl?: string;
   attribution?: string;
+  authorUrl?: string;
   sourceUrl?: string;
+  artistSourceUrl?: string;
   downloadLocation?: string;
   provenance?: ProvenanceInfo;
 }
@@ -285,8 +288,12 @@ export interface StudioItem {
   fileSize: number;
   mimeType: string;
   license?: string;
+  licenseUrl?: string;
   attribution?: string;
+  authorUrl?: string;
   sourceUrl?: string;
+  artistSourceUrl?: string;
+  downloadLocation?: string;
   report?: QualityReport;
   analyzing?: boolean;
   error?: string;
@@ -302,8 +309,12 @@ export interface PinnedRecord {
   remoteUrl?: string;
   thumbUrl?: string;
   sourceUrl?: string;
+  artistSourceUrl?: string;
   attribution?: string;
+  authorUrl?: string;
   license?: string;
+  licenseUrl?: string;
+  downloadLocation?: string;
   width?: number;
   height?: number;
   totalScore?: number;

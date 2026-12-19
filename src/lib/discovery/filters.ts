@@ -170,6 +170,38 @@ export const ALLOWED_PROXY_HOSTS: ReadonlySet<string> = new Set([
 const EXPLICIT_PORT_RE = /^https?:\/\/[^/?#]*:\d+(?:[/?#]|$)/i;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const NUMERIC_HOST_RE = /^(?:0x[0-9a-f]+|\d+)$/i;
+const UNSPLASH_DOWNLOAD_TRACK_PATH_RE = /^\/photos\/[A-Za-z0-9_-]{1,128}\/download$/;
+
+function isLocalHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+}
+
+export function validateSameOriginHeader(
+  rawHeader: string,
+  requestHost: string,
+): { ok: true; origin: string } | { ok: false } {
+  const trimmed = rawHeader.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") {
+    return { ok: false };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false };
+  }
+  if (
+    parsed.host.toLowerCase() === requestHost.toLowerCase() ||
+    isLocalHostname(parsed.hostname)
+  ) {
+    return { ok: true, origin: parsed.origin };
+  }
+  return { ok: false };
+}
 
 function extractQueryWords(text: string): Set<string> {
   const matches = text.toLowerCase().match(/[a-z0-9]{2,}/g);
@@ -412,6 +444,12 @@ export function isAllowedUnsplashTrackUrl(rawUrl: string): {
   }
   if (parsed.hostname.toLowerCase() !== "api.unsplash.com") {
     return { ok: false, reason: "Track URL host must be api.unsplash.com" };
+  }
+  if (!UNSPLASH_DOWNLOAD_TRACK_PATH_RE.test(parsed.pathname)) {
+    return {
+      ok: false,
+      reason: "Track URL path must match /photos/<id>/download",
+    };
   }
   return { ok: true, url: parsed };
 }

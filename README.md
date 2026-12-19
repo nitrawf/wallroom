@@ -6,7 +6,7 @@ Zero LLMs. Zero server GPUs. Runs perceptual auditing in a Web Worker, live 3D-L
 
 ## What Makes Wallroom Different
 
-- **Multi-Source 4K Discovery (Zero-Key Out of the Box):** Queries Wallhaven v1 (with `ai_art_filter=1` + OKLab 5-swatch pre-ranking), Wikimedia Commons Featured Pictures, and NASA Image Library concurrently with round-robin interleaving. Add optional `WALLHAVEN_API_KEY`, `PEXELS_API_KEY`, or `UNSPLASH_ACCESS_KEY` on Vercel to unlock higher limits and Pexels/Unsplash 4K photography.
+- **Multi-Source 4K Discovery (Zero-Key Out of the Box):** Queries Wallhaven v1 (with `ai_art_filter=1` + OKLab 5-swatch pre-ranking), Wikimedia Commons Featured & Quality Pictures, Cleveland Museum of Art Open Access (CC0), NASA Image Library, and Konachan concurrently with round-robin interleaving. Optional `WALLHAVEN_API_KEY` unlocks Wallhaven `Sketchy` purity (`110`; does **not** raise Wallhaven's standard 45 req/min rate limit). Optional `PEXELS_API_KEY` and `UNSPLASH_ACCESS_KEY` are supported for local/personal BYOK use only (leave unset on public deploys due to Unsplash/Pexels Production standalone-wallpaper API terms).
 - **Perceptual OKLab & Technical Quality Audit (Web Worker):**
   - 8-cluster Björn Ottosson OKLab k-means palette conformity (2.8× chroma weighting, hue-clash penalty, multi-tone coverage bonus, polarity/chroma/OLED checks)
   - Fake-4K sharpness detector (center + off-center 512×512 Laplacian variance vs. 2× downscale)
@@ -38,4 +38,5 @@ npm run build
 ## Deploy to Vercel
 
 1. Push this repo to GitHub and import it in [Vercel](https://vercel.com/new).
-2. *(Optional)* Add any of `WALLHAVEN_API_KEY`, `PEXELS_API_KEY`, `UNSPLASH_ACCESS_KEY` in Vercel Project Settings → Environment Variables. Everything works out of the box without them.
+2. *(Optional)* Configure `WALLHAVEN_API_KEY` (unlocks Wallhaven `Sketchy` purity `110`; does **not** raise Wallhaven's standard 45 req/min rate limit) and `WALLROOM_CONTACT_EMAIL` (recommended for Wikimedia Commons User-Agent contact compliance) in Vercel Project Settings → Environment Variables.
+3. **BYOK Policy Note (`UNSPLASH_ACCESS_KEY`, `PEXELS_API_KEY`):** Unsplash and Pexels Production API terms restrict standalone wallpaper applications. Use `UNSPLASH_ACCESS_KEY` and `PEXELS_API_KEY` strictly as optional local/personal BYOK keys and leave them unset on public deployments. Everything works out of the box without them.
