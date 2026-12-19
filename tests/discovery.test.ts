@@ -2656,4 +2656,128 @@ describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, an
     expect(sp.get("colors")).toBe("000000");
     expect(sp.get("q")?.toLowerCase()).toContain("minimalism");
   });
+
+  it("detects 're zero' directly as anime AND dynamically self-corrects unlisted anime titles in Auto mode (dropping stock photos & pulling Konachan)", async () => {
+    expect(detectMediaProfileFromQuery("re zero")).toBe("anime");
+    expect(detectMediaProfileFromQuery("Re:Zero")).toBe("anime");
+    expect(detectMediaProfileFromQuery("solo leveling")).toBe("anime");
+    expect(detectMediaProfileFromQuery("attack on titan")).toBe("anime");
+
+    // Unlisted niche title ("mushishi") falls back to photo initially, triggers Wallhaven 110,
+    // sees >=60% anime hits, flips resolvedMediaProfile -> "anime", drops Wikimedia, and calls Konachan!
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        const sp = new URL(url).searchParams;
+        if (sp.get("categories") === "100") {
+          return new Response(JSON.stringify({ data: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "mush01",
+                url: "https://wallhaven.cc/w/mush01",
+                path: "https://w.wallhaven.cc/full/mu/wallhaven-mush01.jpg",
+                thumbs: { large: "https://th.wallhaven.cc/lg/mu/mush01.jpg" },
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                file_size: 2_200_000,
+                favorites: 210,
+                category: "anime",
+                colors: ["#000000", "#336600"],
+              },
+              {
+                id: "mush02",
+                url: "https://wallhaven.cc/w/mush02",
+                path: "https://w.wallhaven.cc/full/mu/wallhaven-mush02.jpg",
+                thumbs: { large: "https://th.wallhaven.cc/lg/mu/mush02.jpg" },
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+                file_size: 2_100_000,
+                favorites: 180,
+                category: "anime",
+                colors: ["#000000", "#336600"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/w/")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              created_at: "2020-04-01 00:00:00",
+              tags: [{ name: "Mushishi" }, { name: "anime" }, { name: "forest" }],
+              uploader: { username: "ginko" },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "999": {
+                  title: "File:Random_Mushroom_Photo.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/a/aa/Random_Mushroom_Photo.jpg",
+                      width: 4000,
+                      height: 2250,
+                      size: 4_000_000,
+                      mime: "image/jpeg",
+                      extmetadata: { Categories: { value: "Quality images" } },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("konachan.net/post.json")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 555001,
+              tags: "mushishi forest scenic",
+              created_at: 1600000000,
+              author: "ginko_art",
+              source: "https://www.pixiv.net/artworks/12345",
+              score: 95,
+              file_size: 5_200_000,
+              file_url: "https://konachan.net/image/abc123/Konachan.com%20-%20555001.jpg",
+              sample_url: "https://konachan.net/sample/abc123/Konachan.com%20-%20555001.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "mushishi",
+      mediaProfile: "auto",
+      limit: 10,
+    });
+
+    expect(res.resolvedMediaProfile).toBe("anime");
+    expect(res.candidates.some((c) => c.provider === "wikimedia")).toBe(false);
+    expect(res.candidates.some((c) => c.provider === "wallhaven")).toBe(true);
+    expect(res.candidates.some((c) => c.provider === "konachan")).toBe(true);
+  });
 });

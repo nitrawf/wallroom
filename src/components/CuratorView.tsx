@@ -1577,24 +1577,43 @@ export function CuratorView({
 
               {/* 4 Tailored Media Profiles */}
               <div className="flex max-w-full flex-wrap items-center rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
-                {MEDIA_PROFILE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={mediaProfile === opt.id}
-                    onClick={() => {
-                      setMediaProfile(opt.id);
-                      triggerFreshSearch({ profile: opt.id });
-                    }}
-                    className={`rounded-[3px] px-1.5 py-0.5 text-[11px] font-medium transition-colors sm:px-2 ${
-                      mediaProfile === opt.id
-                        ? "bg-[var(--bg-raised)] text-[var(--accent)]"
-                        : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                {MEDIA_PROFILE_OPTIONS.map((opt) => {
+                  const autoResolvedLabel =
+                    opt.id === "auto" && mediaProfile === "auto"
+                      ? `Auto · ${
+                          resolvedProfile === "photo"
+                            ? "Photo"
+                            : resolvedProfile === "anime"
+                              ? "Anime"
+                              : resolvedProfile === "art"
+                                ? "Art"
+                                : "Digital"
+                        }`
+                      : opt.label;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={mediaProfile === opt.id}
+                      onClick={() => {
+                        setMediaProfile(opt.id);
+                        triggerFreshSearch({ profile: opt.id });
+                      }}
+                      title={
+                        opt.id === "auto"
+                          ? "Automatically detects Photos, Anime, Fine Art, or Digital from your search — click any tab beside it to override"
+                          : `Force ${opt.label} sources and quality rules`
+                      }
+                      className={`rounded-[3px] px-1.5 py-0.5 text-[11px] font-medium transition-colors sm:px-2 ${
+                        mediaProfile === opt.id
+                          ? "bg-[var(--bg-raised)] text-[var(--accent)]"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
+                      }`}
+                    >
+                      {autoResolvedLabel}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Aspect Ratio + Match Screen */}

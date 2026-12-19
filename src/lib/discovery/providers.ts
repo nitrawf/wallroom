@@ -2977,6 +2977,11 @@ export async function collectUnsplashCandidates(
     if (colorName) {
       params.set("color", colorName);
     }
+  } else if (
+    payload.tone === "oled" ||
+    /\b(?:oled|amoled|true\s+black|pure\s+black)\b/i.test(query)
+  ) {
+    params.set("color", "black");
   }
   const url = `https://api.unsplash.com/search/photos?${params.toString()}`;
   const res = await fetchJsonWithTimeout<UnsplashSearchResponse>(url, {
@@ -3391,8 +3396,67 @@ export async function discoverWallpapers(
     }
   }
 
+  let effectiveResolvedProfile: MediaProfile = resolvedMediaProfile;
+  const isAutoProfileMode = !payload.mediaProfile || payload.mediaProfile === "auto";
+
+  // Dynamic Auto-Anime self-correction: if an unlisted/brand-new anime title fell back to
+  // "photo" in Auto mode, and Wallhaven's categories=110 fallback returned predominantly anime
+  // hits, flip the resolved profile to "anime", drop noisy stock-photo buckets (Wikimedia /
+  // Unsplash / Pexels), and pull Konachan so niche anime queries work automatically.
+  if (
+    isAutoProfileMode &&
+    !explicitSources &&
+    userQuery.length > 0 &&
+    effectiveResolvedProfile === "photo"
+  ) {
+    const whBucket = buckets.find((b) => b[0]?.provider === "wallhaven");
+    if (whBucket && whBucket.length >= 2) {
+      const animeHits = whBucket.filter(
+        (c) =>
+          c.provenance?.providerCategory === "anime" ||
+          c.provenance?.detectedProfile === "anime",
+      ).length;
+      if (animeHits / whBucket.length >= 0.6) {
+        effectiveResolvedProfile = "anime";
+        for (let bi = buckets.length - 1; bi >= 0; bi--) {
+          const prov = buckets[bi][0]?.provider;
+          if (prov === "wikimedia" || prov === "unsplash" || prov === "pexels") {
+            buckets.splice(bi, 1);
+          }
+        }
+        if (!buckets.some((b) => b[0]?.provider === "konachan")) {
+          const knController = new AbortController();
+          const knTimer = setTimeout(() => knController.abort(), 6_000);
+          try {
+            const knStats = createEmptyStats();
+            const knItems = await collectKonachanCandidates(
+              { ...payload, mediaProfile: "anime" },
+              perProviderCap,
+              knController.signal,
+              knStats,
+            );
+            filteredStats.aiBlocked += knStats.aiBlocked;
+            filteredStats.lowResOrDensity += knStats.lowResOrDensity;
+            filteredStats.nonWallpaper += knStats.nonWallpaper;
+            filteredStats.totalScanned += knStats.totalScanned;
+            if (knItems.length > 0) {
+              buckets.push(knItems);
+              if (!enabledProviders.includes("konachan")) {
+                enabledProviders.push("konachan");
+              }
+            }
+          } catch {
+            // Non-fatal fallback; Wallhaven anime hits already succeeded
+          } finally {
+            clearTimeout(knTimer);
+          }
+        }
+      }
+    }
+  }
+
   const isTraditionalArtSearch =
-    resolvedMediaProfile === "art" && !ART_DIGITAL_FANTASY_QUERY_RE.test(userQuery);
+    effectiveResolvedProfile === "art" && !ART_DIGITAL_FANTASY_QUERY_RE.test(userQuery);
   const artBucketPriority = (provider?: ProviderId): number => {
     if (provider === "cleveland") return 0;
     if (provider === "wikimedia") return 1;
@@ -3417,7 +3481,7 @@ export async function discoverWallpapers(
       expiresAt: Date.now() + CACHE_TTL_MS,
       buckets,
       enabledProviders,
-      resolvedMediaProfile,
+      resolvedMediaProfile: effectiveResolvedProfile,
       warnings,
       filteredStats,
     });
@@ -3427,7 +3491,7 @@ export async function discoverWallpapers(
   return {
     candidates,
     enabledProviders,
-    resolvedMediaProfile,
+    resolvedMediaProfile: effectiveResolvedProfile,
     keyedProvidersAvailable,
     warnings,
     page,
