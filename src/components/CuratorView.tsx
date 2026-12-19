@@ -188,9 +188,10 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
 };
 
 const MAX_BLOB_LRU = 5;
-const MAX_TOTAL_WORKERS = 3;
-const MAX_PROXY_WORKERS = 2;
-const INITIAL_VERIFY_BATCH = 9;
+const MAX_TOTAL_WORKERS = 4;
+const MAX_PROXY_WORKERS = 3;
+const INITIAL_VERIFY_BATCH = 18;
+const SCROLL_VERIFY_BATCH = 12;
 const INITIAL_FEED_LIMIT = 42;
 const APPEND_FEED_LIMIT = 36;
 const MAX_AUTO_PREFETCH_WAVES = 2;
@@ -512,14 +513,17 @@ export function CuratorView({
     unsplash: false,
   });
 
-  // UI overlays
+  // UI overlays & smooth curation wave state
   const [showSkippedDrawer, setShowSkippedDrawer] = useState(false);
   const [lightboxUid, setLightboxUid] = useState<string | null>(null);
   const [downloadingUid, setDownloadingUid] = useState<string | null>(null);
+  const [isHydratingBatch, setIsHydratingBatch] = useState(false);
+  const [waveVersion, setWaveVersion] = useState(0);
 
   // Stable refs for async workers & observers
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const sentinelIntersectingRef = useRef(false);
   const searchGenRef = useRef(0);
   const sessionIdRef = useRef(`sess-${Date.now()}`);
   const verifyAbortRef = useRef<AbortController | null>(null);
@@ -533,11 +537,20 @@ export function CuratorView({
   blocklistRef.current = blocklist;
   const cardsRef = useRef<CuratedCardItem[]>([]);
   cardsRef.current = cards;
+  const visibleCardsRef = useRef<CuratedCardItem[]>([]);
   const similarKnnRef = useRef<number[] | null>(null);
   similarKnnRef.current = similarCtx?.seedKnnVec ?? null;
 
-  // Pre-download auto-filtered entity keys (uploader/domain/tag)
+  // Monotonic reveal sequence + active verification wave tracker (Gate-Before-Reveal)
+  const revealedOrderRef = useRef<Map<string, number>>(new Map());
+  const revealedSeqCounterRef = useRef(0);
+  const waveUidsRef = useRef<Set<string>>(new Set());
+  const hydratingCountRef = useRef(0);
+
+  // Pre-download auto-filtered entity keys & learned taste affinities for queue ordering
   const autoFilteredEntitiesRef = useRef<Set<string>>(new Set());
+  const entityAffinityRef = useRef<Map<string, number>>(new Map());
+  const profileAffinityRef = useRef<Partial<Record<MediaProfile, number>>>({});
 
   // For You & Shuffle pool buffers
   const activeMixSlotsRef = useRef<ForYouMixSlot[]>([]);
@@ -556,7 +569,7 @@ export function CuratorView({
   const blobLruRef = useRef<Map<string, { blob: Blob; objectUrl: string }>>(new Map());
   const seenDhashesRef = useRef<Array<{ uid: string; dhash: string }>>([]);
 
-  // Viewport-gated priority queue (concurrency: 2 proxy / 3 total) + Impression tracker
+  // Priority worker queue (concurrency: 3 proxy / 4 total) + Impression tracker
   const pendingQueueRef = useRef<string[]>([]);
   const inFlightSetRef = useRef<Set<string>>(new Set());
   const activeWorkersRef = useRef(0);
@@ -565,8 +578,6 @@ export function CuratorView({
   const lightboxClosedUidsRef = useRef<Set<string>>(new Set());
   const impressionTimersRef = useRef<Map<string, number>>(new Map());
   const highestViewedIndexRef = useRef(-1);
-  const aboveFoldLockedRef = useRef<Set<string>>(new Set());
-  const prefetchObserverRef = useRef<IntersectionObserver | null>(null);
   const impressionObserverRef = useRef<IntersectionObserver | null>(null);
   const cardNodeMapRef = useRef<Map<string, HTMLElement>>(new Map());
   const cardRefCallbacksRef = useRef<Map<string, (el: HTMLElement | null) => void>>(
@@ -613,18 +624,74 @@ export function CuratorView({
     return activeCollection.recipe.tone;
   }, [activeCollection, similarCtx, toneOverride, viewMode]);
 
-  // Refresh auto-filtered entities from local reputation store
+  // Refresh auto-filtered entities & learned entity/profile affinities for pre-audit queue prioritization
   const refreshAutoFilteredEntities = useCallback(async () => {
     try {
-      const records = await loadEntityReputations();
+      const [records, summary] = await Promise.all([
+        loadEntityReputations(),
+        getLearningSummary().catch(() => null),
+      ]);
       const blocked = new Set<string>();
+      const entityAffinity = new Map<string, number>();
       const now = Date.now();
+
       for (const rec of records) {
         if (computeEntityRisk(rec, now).shouldAutoFilter) {
           blocked.add(rec.entityKey);
         }
+        if (rec.userPinnedTrust === "trusted") {
+          entityAffinity.set(rec.entityKey, 14);
+        } else if (rec.userPinnedTrust === "muted") {
+          entityAffinity.set(rec.entityKey, -20);
+        } else {
+          const pos = rec.tastePosWeight + 0.5 * rec.cleanWeight;
+          const neg =
+            rec.tasteNegWeight + 1.5 * rec.aiSlopWeight + 0.8 * rec.lowTechWeight;
+          if (pos > 0 || neg > 0) {
+            entityAffinity.set(
+              rec.entityKey,
+              ((pos - neg) / (pos + neg + 3)) * 16
+            );
+          }
+        }
       }
+
+      const profCounts: Record<MediaProfile, number> = {
+        photo: 0,
+        anime: 0,
+        art: 0,
+        digital: 0,
+      };
+      for (const pin of pinsRef.current) {
+        if (pin.mediaProfile) {
+          profCounts[pin.mediaProfile] += 1;
+        }
+      }
+      if (summary?.profiles) {
+        for (const prof of ["photo", "anime", "art", "digital"] as const) {
+          const pInfo = summary.profiles[prof];
+          if (pInfo) {
+            profCounts[prof] += Math.min(8, pInfo.tasteEffectiveN * 0.5);
+          }
+        }
+      }
+      const maxProf = Math.max(
+        0,
+        profCounts.photo,
+        profCounts.anime,
+        profCounts.art,
+        profCounts.digital
+      );
+      const profAffinity: Partial<Record<MediaProfile, number>> = {};
+      if (maxProf > 0) {
+        for (const prof of ["photo", "anime", "art", "digital"] as const) {
+          profAffinity[prof] = (profCounts[prof] / maxProf) * 8;
+        }
+      }
+
       autoFilteredEntitiesRef.current = blocked;
+      entityAffinityRef.current = entityAffinity;
+      profileAffinityRef.current = profAffinity;
     } catch {
       // ignore
     }
@@ -679,7 +746,6 @@ export function CuratorView({
     return () => {
       verifyAbortRef.current?.abort();
       clearBlobLru();
-      prefetchObserverRef.current?.disconnect();
       impressionObserverRef.current?.disconnect();
       if (rerankTimerRef.current !== null) {
         window.clearTimeout(rerankTimerRef.current);
@@ -691,60 +757,72 @@ export function CuratorView({
     };
   }, [clearBlobLru, refreshAutoFilteredEntities]);
 
-  // Below-the-fold-only reranking (zero live teleportation of visible cards!)
+  // Score an unverified queued candidate using preScore + learned profile/tag/entity affinity (+ kNN in Similar mode)
+  const scoreQueuedCandidate = useCallback(
+    (cand: DiscoveryCandidate, originalIndex: number): number => {
+      const base = Number.isFinite(cand.preScore) ? cand.preScore : 50;
+
+      let entityDelta = 0;
+      const entityMap = entityAffinityRef.current;
+      if (entityMap.size > 0) {
+        for (const k of extractEntityKeysFromCandidate(cand)) {
+          entityDelta += entityMap.get(k.entityKey) ?? 0;
+        }
+        entityDelta = Math.max(-24, Math.min(24, entityDelta));
+      }
+
+      const detectedProf = cand.provenance?.detectedProfile;
+      const profileBonus = detectedProf
+        ? (profileAffinityRef.current[detectedProf] ?? 0)
+        : 0;
+
+      // Gentle position decay preserves freshness & For You mix balance on ties
+      let score = base + entityDelta + profileBonus - originalIndex * 0.25;
+
+      const seedVec = similarKnnRef.current;
+      if (seedVec) {
+        const snap = buildFallbackSnapshot(cand);
+        const vec = buildKnnPrototypeVector(snap);
+        const sim = computeRbfSimilarity(seedVec, vec);
+        score = 0.6 * (sim * 100) + 0.4 * score;
+      }
+
+      return score;
+    },
+    []
+  );
+
+  // Re-order queued unverified candidates in pendingQueueRef so the strongest candidates are audited & revealed sooner
+  const prioritizePendingQueue = useCallback(() => {
+    const q = pendingQueueRef.current;
+    if (q.length < 2) return;
+
+    const indexByUid = new Map<string, { cand: DiscoveryCandidate; idx: number }>();
+    for (let i = 0; i < cardsRef.current.length; i++) {
+      const c = cardsRef.current[i];
+      indexByUid.set(c.candidate.uid, { cand: c.candidate, idx: i });
+    }
+
+    const scoreMap = new Map<string, number>();
+    for (const uid of q) {
+      const entry = indexByUid.get(uid);
+      scoreMap.set(
+        uid,
+        entry ? scoreQueuedCandidate(entry.cand, entry.idx) : -Infinity
+      );
+    }
+
+    q.sort((a, b) => (scoreMap.get(b) ?? -Infinity) - (scoreMap.get(a) ?? -Infinity));
+  }, [scoreQueuedCandidate]);
+
+  // Queue-only taste prioritization (NEVER reorders already-visible DOM cards — zero layout jumps!)
   const scheduleBelowFoldRerank = useCallback(() => {
     if (rerankTimerRef.current !== null) return;
     rerankTimerRef.current = window.setTimeout(() => {
       rerankTimerRef.current = null;
-      const seedVec = similarKnnRef.current;
-      const freezeBoundary = Math.max(INITIAL_VERIFY_BATCH, highestViewedIndexRef.current + 1);
-
-      setCards((prev) => {
-        if (prev.length <= freezeBoundary + 1) return prev;
-        const head = prev.slice(0, freezeBoundary);
-        const tail = prev.slice(freezeBoundary);
-
-        const scoredIndices: number[] = [];
-        const scoredItems: Array<{ item: CuratedCardItem; score: number }> = [];
-
-        for (let i = 0; i < tail.length; i++) {
-          const item = tail[i];
-          if (
-            (item.status === "verified" || item.status === "caution") &&
-            item.report
-          ) {
-            const baseRank =
-              item.learningAdj?.finalRankScore ??
-              item.report.humanQualityScore ??
-              item.report.totalScore ??
-              50;
-            let score = baseRank;
-            if (seedVec) {
-              const snap = extractFeedbackSnapshot(item.report, item.candidate);
-              const vec = buildKnnPrototypeVector(snap);
-              const sim = computeRbfSimilarity(seedVec, vec);
-              score = 0.65 * (sim * 100) + 0.35 * baseRank;
-            }
-            scoredIndices.push(i);
-            scoredItems.push({ item, score });
-          }
-        }
-
-        if (scoredItems.length < 2) return prev;
-        const sorted = [...scoredItems].sort((a, b) => b.score - a.score);
-        let changed = false;
-        const nextTail = [...tail];
-        for (let k = 0; k < scoredIndices.length; k++) {
-          const targetIdx = scoredIndices[k];
-          if (nextTail[targetIdx].candidate.uid !== sorted[k].item.candidate.uid) {
-            changed = true;
-          }
-          nextTail[targetIdx] = sorted[k].item;
-        }
-        return changed ? [...head, ...nextTail] : prev;
-      });
-    }, 320);
-  }, []);
+      prioritizePendingQueue();
+    }, 180);
+  }, [prioritizePendingQueue]);
 
   // Apply a verified/cached QualityReport cleanly (handles blocklist dHash, dupes, learning)
   const applyQualityReportToCard = useCallback(
@@ -811,16 +889,6 @@ export function CuratorView({
       if (signal.aborted || searchGenRef.current !== gen) return;
 
       if (!constraint.ok || learningAdj.entityAutoReject) {
-        // Prevent mid-scroll horizontal row re-wrapping if a card scrolled above viewport finishes late
-        const container = scrollContainerRef.current;
-        const el = cardNodeMapRef.current.get(uid);
-        if (container && el && container.scrollTop > 120) {
-          const elRect = el.getBoundingClientRect();
-          const cRect = container.getBoundingClientRect();
-          if (elRect.bottom < cRect.top + 8) {
-            aboveFoldLockedRef.current.add(uid);
-          }
-        }
         setCards((prev) =>
           prev.map((c) =>
             c.candidate.uid === uid
@@ -849,6 +917,11 @@ export function CuratorView({
         report.verdict === "caution" || Boolean(learningAdj.entityCautionNote)
           ? "caution"
           : "verified";
+
+      // Assign strictly monotonic reveal order so newly verified cards always append smoothly at the end
+      if (!revealedOrderRef.current.has(uid)) {
+        revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+      }
 
       setCards((prev) =>
         prev.map((c) =>
@@ -891,7 +964,7 @@ export function CuratorView({
 
       try {
         // L1b IndexedDB audit_cache fast-path (skips full-res download; ignores context-dependent tone/resolution rejections)
-        const cachedReport = await loadCachedAuditReport(cand.uid);
+        const cachedReport = await loadCachedAuditReport(cand.uid).catch(() => null);
         if (signal.aborted || searchGenRef.current !== gen) return;
         if (cachedReport && !isContextDependentRejection(cachedReport)) {
           await applyQualityReportToCard(uid, cand, cachedReport, gen, vp);
@@ -942,7 +1015,7 @@ export function CuratorView({
     [applyQualityReportToCard]
   );
 
-  // Viewport-prioritized worker queue: max 2 proxy / max 3 total concurrency
+  // Priority worker queue: max 3 proxy / max 4 total concurrency
   const pumpQueue = useCallback(() => {
     if (!isActiveRef.current) return;
     const signal = verifyAbortRef.current?.signal;
@@ -963,7 +1036,11 @@ export function CuratorView({
           continue;
         }
         const card = cardsRef.current.find((c) => c.candidate.uid === uid);
-        if (!card || card.status !== "pending") {
+        if (
+          !card ||
+          card.status !== "pending" ||
+          isEntryBlocked(blocklistRef.current, { uid, dhash: card.report?.dhash })
+        ) {
           pendingQueueRef.current.splice(i, 1);
           i--;
           continue;
@@ -1012,59 +1089,215 @@ export function CuratorView({
       }
       if (priority) q.unshift(uid);
       else q.push(uid);
+      if (verifyParamsRef.current.strict && !waveUidsRef.current.has(uid)) {
+        waveUidsRef.current.add(uid);
+        setWaveVersion((v) => v + 1);
+      }
       pumpQueue();
     },
     [pumpQueue]
   );
 
+  // Pull the next batch of unqueued pending candidates from cardsRef, prioritized by preScore + learned affinity
+  const queueNextPendingBatch = useCallback(
+    (batchSize: number): number => {
+      const vp = verifyParamsRef.current;
+      if (!vp.strict) return 0;
+      const signal = verifyAbortRef.current?.signal;
+      if (!signal || signal.aborted) return 0;
+
+      const queuedSet = new Set(pendingQueueRef.current);
+      const unqueued: Array<{ uid: string; score: number }> = [];
+
+      for (let i = 0; i < cardsRef.current.length; i++) {
+        const c = cardsRef.current[i];
+        if (c.status !== "pending") continue;
+        const uid = c.candidate.uid;
+        if (queuedSet.has(uid) || inFlightSetRef.current.has(uid)) continue;
+        if (isEntryBlocked(blocklistRef.current, { uid, dhash: c.report?.dhash })) {
+          continue;
+        }
+        unqueued.push({
+          uid,
+          score: scoreQueuedCandidate(c.candidate, i),
+        });
+      }
+
+      if (unqueued.length === 0) return 0;
+
+      unqueued.sort((a, b) => b.score - a.score);
+      const picked = unqueued.slice(0, batchSize).map((item) => item.uid);
+
+      for (const uid of picked) {
+        pendingQueueRef.current.push(uid);
+        waveUidsRef.current.add(uid);
+      }
+      prioritizePendingQueue();
+      setWaveVersion((v) => v + 1);
+      pumpQueue();
+      return picked.length;
+    },
+    [prioritizePendingQueue, pumpQueue, scoreQueuedCandidate]
+  );
+
   // Batch hydrate freshly loaded candidates against L1b IndexedDB audit_cache (0 bytes!)
+  // Preserves exact original candidate order for L1b-cached cards in a single atomic commit,
+  // then queues uncached cards prioritized by preScore + learned affinity.
   const hydrateAndQueueBatch = useCallback(
     async (
       candidates: DiscoveryCandidate[],
       gen: number,
-      vp: typeof verifyParamsRef.current
+      vp: typeof verifyParamsRef.current,
+      isAppend = false
     ) => {
       if (!vp.strict || candidates.length === 0) return;
 
-      const lookupResults = await Promise.all(
-        candidates.map(async (cand) => ({
-          cand,
-          cachedReport: await loadCachedAuditReport(cand.uid),
-        }))
-      );
+      hydratingCountRef.current += 1;
+      setIsHydratingBatch(true);
 
-      if (searchGenRef.current !== gen) return;
+      try {
+        const lookupResults = await Promise.all(
+          candidates.map(async (cand) => ({
+            cand,
+            cachedReport: await loadCachedAuditReport(cand.uid).catch(() => null),
+          }))
+        );
 
-      // Preserve exact visual candidate order when identifying uncached top-9 cards
-      const uncachedUids: string[] = [];
-      const applyPromises: Array<Promise<void>> = [];
+        const signal = verifyAbortRef.current?.signal;
+        if (!signal || signal.aborted || searchGenRef.current !== gen) return;
 
-      for (const { cand, cachedReport } of lookupResults) {
-        if (cachedReport && !isContextDependentRejection(cachedReport)) {
-          applyPromises.push(
-            applyQualityReportToCard(cand.uid, cand, cachedReport, gen, vp)
-          );
-        } else {
-          uncachedUids.push(cand.uid);
+        // Evaluate learning adjustments for all L1b cache hits in parallel
+        const evaluatedHits = await Promise.all(
+          lookupResults.map(async ({ cand, cachedReport }) => {
+            if (!cachedReport || isContextDependentRejection(cachedReport)) {
+              return { cand, cachedReport: null, learningAdj: null };
+            }
+            const learningAdj = await evaluateCandidateWithLearning(cand, cachedReport);
+            return { cand, cachedReport, learningAdj };
+          })
+        );
+
+        if (signal.aborted || searchGenRef.current !== gen) return;
+
+        const minDims = RESOLUTION_MIN_DIMS[vp.minResolution][vp.aspectRatio];
+        const updatesByUid = new Map<string, Partial<CuratedCardItem>>();
+        const uncachedUids: string[] = [];
+        let l1bPassedCount = 0;
+
+        // Deterministic sequential pass preserves exact original candidate order & duplicate checks
+        for (const { cand, cachedReport, learningAdj } of evaluatedHits) {
+          const uid = cand.uid;
+          if (!cachedReport || !learningAdj) {
+            uncachedUids.push(uid);
+            continue;
+          }
+
+          waveUidsRef.current.add(uid);
+
+          if (isEntryBlocked(blocklistRef.current, { uid, dhash: cachedReport.dhash })) {
+            updatesByUid.set(uid, {
+              status: "rejected",
+              report: cachedReport,
+              rejectReason: "Matches a previously hidden wallpaper",
+            });
+            continue;
+          }
+
+          if (cachedReport.dhash && cachedReport.dhash !== "0000000000000000") {
+            const dup = seenDhashesRef.current.find(
+              (e) => e.uid !== uid && hammingDistance(e.dhash, cachedReport.dhash) <= 8
+            );
+            if (dup) {
+              updatesByUid.set(uid, {
+                status: "rejected",
+                report: cachedReport,
+                rejectReason: "Near-duplicate of another result",
+              });
+              continue;
+            }
+          }
+
+          const constraint = checkCachedReportAgainstConstraints(cachedReport, {
+            minWidth: minDims.minWidth,
+            minHeight: minDims.minHeight,
+            tone: vp.tone,
+          });
+
+          if (!constraint.ok || learningAdj.entityAutoReject) {
+            updatesByUid.set(uid, {
+              status: "rejected",
+              report: cachedReport,
+              learningAdj,
+              rejectReason: learningAdj.entityAutoReject
+                ? learningAdj.entityCautionNote ||
+                  "Blocked by learned uploader reputation"
+                : constraint.reason || "Did not pass quality verification",
+            });
+            continue;
+          }
+
+          if (cachedReport.dhash && cachedReport.dhash !== "0000000000000000") {
+            seenDhashesRef.current.push({ uid, dhash: cachedReport.dhash });
+          }
+
+          if (!revealedOrderRef.current.has(uid)) {
+            revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+          }
+
+          const nextStatus =
+            cachedReport.verdict === "caution" || Boolean(learningAdj.entityCautionNote)
+              ? "caution"
+              : "verified";
+
+          updatesByUid.set(uid, {
+            status: nextStatus,
+            report: cachedReport,
+            learningAdj,
+            rejectReason: undefined,
+          });
+          l1bPassedCount++;
+        }
+
+        // Single atomic commit of all L1b-hydrated cards in exact original candidate order
+        if (updatesByUid.size > 0) {
+          const applyMap = (list: CuratedCardItem[]) =>
+            list.map((c) => {
+              const patch = updatesByUid.get(c.candidate.uid);
+              return patch ? { ...c, ...patch } : c;
+            });
+          cardsRef.current = applyMap(cardsRef.current);
+          setCards(applyMap);
+        }
+
+        const batchTarget = isAppend ? SCROLL_VERIFY_BATCH : INITIAL_VERIFY_BATCH;
+        const needed = Math.max(0, batchTarget - l1bPassedCount);
+        const initialSlice = uncachedUids.slice(0, needed);
+
+        for (const uid of initialSlice) {
+          if (!pendingQueueRef.current.includes(uid) && !inFlightSetRef.current.has(uid)) {
+            pendingQueueRef.current.push(uid);
+          }
+          waveUidsRef.current.add(uid);
+        }
+
+        if (initialSlice.length > 0) {
+          prioritizePendingQueue();
+        }
+        setWaveVersion((v) => v + 1);
+
+        if (initialSlice.length > 0) {
+          window.setTimeout(() => pumpQueue(), 16);
+        }
+      } finally {
+        if (searchGenRef.current === gen) {
+          hydratingCountRef.current = Math.max(0, hydratingCountRef.current - 1);
+          if (hydratingCountRef.current === 0) {
+            setIsHydratingBatch(false);
+          }
         }
       }
-
-      if (applyPromises.length > 0) {
-        await Promise.all(applyPromises);
-      }
-
-      if (searchGenRef.current !== gen) return;
-
-      // Queue only the top 9 above-the-fold uncached cards immediately in visual order; rest queue via IntersectionObserver
-      const initialSlice = uncachedUids.slice(0, INITIAL_VERIFY_BATCH);
-      for (const uid of initialSlice) {
-        if (!pendingQueueRef.current.includes(uid) && !inFlightSetRef.current.has(uid)) {
-          pendingQueueRef.current.push(uid);
-        }
-      }
-      window.setTimeout(() => pumpQueue(), 16);
     },
-    [applyQualityReportToCard, pumpQueue]
+    [prioritizePendingQueue, pumpQueue]
   );
 
   // Resume queue automatically when returning to Discover view
@@ -1095,26 +1328,10 @@ export function CuratorView({
     };
   }, [learningRevision, refreshAutoFilteredEntities, scheduleBelowFoldRerank]);
 
-  // Dual IntersectionObservers:
-  // 1) Pre-verify ~2 rows ahead (rootMargin: "500px 0px")
-  // 2) Promote visible cards + track >=1s viewport impressions & highest viewed index
+  // Impression IntersectionObserver: tracks seen UIDs & >=1s viewport impressions on revealed cards
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
     const rootEl = scrollContainerRef.current;
-
-    const prefetchObs = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const uid = (entry.target as HTMLElement).dataset.uid;
-          if (!uid) continue;
-          if (verifyParamsRef.current.strict) {
-            enqueueUid(uid, false);
-          }
-        }
-      },
-      { root: rootEl, rootMargin: "500px 0px", threshold: 0.01 }
-    );
 
     const impressionObs = new IntersectionObserver(
       (entries) => {
@@ -1123,11 +1340,9 @@ export function CuratorView({
           const uid = (entry.target as HTMLElement).dataset.uid;
           if (!uid) continue;
           if (entry.isIntersecting) {
-            // Promote visible card to front of verification queue on fast scroll
-            if (verifyParamsRef.current.strict) {
-              enqueueUid(uid, true);
-            }
-            const idx = cardsRef.current.findIndex((c) => c.candidate.uid === uid);
+            const idx = visibleCardsRef.current.findIndex(
+              (c) => c.candidate.uid === uid
+            );
             if (idx > highestViewedIndexRef.current) {
               highestViewedIndexRef.current = idx;
             }
@@ -1158,19 +1373,16 @@ export function CuratorView({
       { root: rootEl, rootMargin: "0px", threshold: 0.25 }
     );
 
-    prefetchObserverRef.current = prefetchObs;
     impressionObserverRef.current = impressionObs;
 
     for (const el of cardNodeMapRef.current.values()) {
-      prefetchObs.observe(el);
       impressionObs.observe(el);
     }
 
     return () => {
-      prefetchObs.disconnect();
       impressionObs.disconnect();
     };
-  }, [enqueueUid]);
+  }, []);
 
   const getCardRefCallback = useCallback((uid: string) => {
     const existing = cardRefCallbacksRef.current.get(uid);
@@ -1178,13 +1390,11 @@ export function CuratorView({
     const cb = (el: HTMLElement | null) => {
       const prev = cardNodeMapRef.current.get(uid);
       if (prev && prev !== el) {
-        prefetchObserverRef.current?.unobserve(prev);
         impressionObserverRef.current?.unobserve(prev);
         cardNodeMapRef.current.delete(uid);
       }
       if (el) {
         cardNodeMapRef.current.set(uid, el);
-        prefetchObserverRef.current?.observe(el);
         impressionObserverRef.current?.observe(el);
       }
     };
@@ -1262,7 +1472,11 @@ export function CuratorView({
         impressedUidsRef.current.clear();
         lightboxClosedUidsRef.current.clear();
         highestViewedIndexRef.current = -1;
-        aboveFoldLockedRef.current.clear();
+        revealedOrderRef.current.clear();
+        revealedSeqCounterRef.current = 0;
+        waveUidsRef.current.clear();
+        hydratingCountRef.current = 0;
+        sentinelIntersectingRef.current = false;
         poolBufferRef.current = [];
         mixNetworkPageOffsetRef.current = 0;
         localShufflesSinceFetchRef.current = 0;
@@ -1270,6 +1484,10 @@ export function CuratorView({
         prefetchInFlightRef.current = false;
         sessionIdRef.current = `sess-${Date.now()}-${gen}`;
         clearBlobLru();
+        cardsRef.current = [];
+        setCards([]);
+        setWaveVersion((v) => v + 1);
+        setIsHydratingBatch(false);
         setLoading(true);
         setShowSkippedDrawer(false);
         scrollContainerRef.current?.scrollTo({ top: 0 });
@@ -1565,14 +1783,16 @@ export function CuratorView({
         }));
 
         if (opts.append) {
+          cardsRef.current = [...cardsRef.current, ...freshItems];
           setCards((prev) => [...prev, ...freshItems]);
         } else {
+          cardsRef.current = freshItems;
           setCards(freshItems);
         }
 
-        // Hydrate from L1b audit_cache immediately & queue top 9 unverified cards
+        // Hydrate from L1b audit_cache immediately & queue initial verified-first wave (zero gap before setLoading(false))
         if (opts.strict && mergedCandidates.length > 0) {
-          void hydrateAndQueueBatch(mergedCandidates, gen, vp);
+          void hydrateAndQueueBatch(mergedCandidates, gen, vp, opts.append);
         }
       } catch (err) {
         if (signal.aborted) return;
@@ -2056,6 +2276,7 @@ export function CuratorView({
 
   // Zero-Burn Shuffle: instant local seeded Fisher-Yates first (0 API calls), finite page step on exhaustion
   const handleShuffle = useCallback(() => {
+    if (loading || loadingMore) return;
     const now = Date.now();
     if (now - lastShuffleAtRef.current < SHUFFLE_DEBOUNCE_MS) return;
     lastShuffleAtRef.current = now;
@@ -2104,18 +2325,57 @@ export function CuratorView({
 
       localShufflesSinceFetchRef.current = 1;
       highestViewedIndexRef.current = -1;
+
+      // Re-seed monotonic reveal order for already-revealed cards in the newly shuffled order
+      revealedOrderRef.current.clear();
+      revealedSeqCounterRef.current = 0;
+      for (const item of nextOrdered) {
+        if (
+          item.status === "verified" ||
+          item.status === "caution" ||
+          item.userRestored
+        ) {
+          revealedOrderRef.current.set(
+            item.candidate.uid,
+            ++revealedSeqCounterRef.current
+          );
+        }
+      }
+
+      const queuedSet = new Set(pendingQueueRef.current);
+      const nextWave = new Set<string>();
+      for (const item of nextOrdered) {
+        const uid = item.candidate.uid;
+        if (
+          item.status !== "pending" ||
+          queuedSet.has(uid) ||
+          inFlightSetRef.current.has(uid)
+        ) {
+          nextWave.add(uid);
+        }
+      }
+      waveUidsRef.current = nextWave;
+      setWaveVersion((v) => v + 1);
+
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      cardsRef.current = nextOrdered;
       setCards(nextOrdered);
 
       // Hydrate/queue any newly surfaced pending cards from L1b cache
       const pendingNew = nextOrdered
-        .filter((it) => it.status === "pending")
+        .filter(
+          (it) =>
+            it.status === "pending" &&
+            !queuedSet.has(it.candidate.uid) &&
+            !inFlightSetRef.current.has(it.candidate.uid)
+        )
         .map((it) => it.candidate);
       if (strictVerify && pendingNew.length > 0) {
         void hydrateAndQueueBatch(
           pendingNew,
           searchGenRef.current,
-          verifyParamsRef.current
+          verifyParamsRef.current,
+          true
         );
       }
       return;
@@ -2151,7 +2411,23 @@ export function CuratorView({
 
     // Fallback: fresh local reshuffle with new seed
     const seed = (now ^ 0x9e3779b9) >>> 0;
-    setCards((prev) => seededShuffle(prev, seed));
+    const reshuffled = seededShuffle(cardsRef.current, seed);
+    revealedOrderRef.current.clear();
+    revealedSeqCounterRef.current = 0;
+    for (const item of reshuffled) {
+      if (
+        item.status === "verified" ||
+        item.status === "caution" ||
+        item.userRestored
+      ) {
+        revealedOrderRef.current.set(
+          item.candidate.uid,
+          ++revealedSeqCounterRef.current
+        );
+      }
+    }
+    cardsRef.current = reshuffled;
+    setCards(reshuffled);
     setShuffling(false);
   }, [
     activeCollection.id,
@@ -2161,6 +2437,8 @@ export function CuratorView({
     hasMore,
     hydrateAndQueueBatch,
     isCandidatePreBlocked,
+    loading,
+    loadingMore,
     page,
     reloadWithOverrides,
     strictVerify,
@@ -2205,37 +2483,309 @@ export function CuratorView({
     viewMode,
   ]);
 
-  // Bounded 2-wave IntersectionObserver auto-prefetch (rootMargin: 700px, 2.5s cooldown, in-flight lock, pauses when hidden)
+  // Gate-Before-Reveal projection & active verification wave progress
+  // When strictVerify === true, ONLY verified/caution/restored cards appear, sorted strictly by monotonic reveal order
+  // so every newly verified wallpaper appends smoothly at the end — zero popping, shifting, or vanishing!
+  const {
+    visibleCards,
+    rejectedCards,
+    unqueuedPendingCount,
+    waveTarget,
+    auditedInWave,
+    remainingInWave,
+  } = useMemo(() => {
+    const visible: CuratedCardItem[] = [];
+    const rejected: CuratedCardItem[] = [];
+    let unqueuedPending = 0;
+    let target = 0;
+    let audited = 0;
+    let remaining = 0;
+    const waveSet = waveUidsRef.current;
+
+    for (const c of cards) {
+      if (isEntryBlocked(blocklist, { uid: c.candidate.uid, dhash: c.report?.dhash })) {
+        continue;
+      }
+
+      const uid = c.candidate.uid;
+      const inWave = waveSet.has(uid);
+
+      if (c.status === "pending") {
+        if (inWave) {
+          target++;
+          remaining++;
+        } else {
+          unqueuedPending++;
+        }
+        if (!strictVerify || c.userRestored) {
+          visible.push(c);
+        }
+        continue;
+      }
+
+      if (c.status === "verifying") {
+        target++;
+        remaining++;
+        if (!strictVerify || c.userRestored) {
+          visible.push(c);
+        }
+        continue;
+      }
+
+      if (c.status === "error") {
+        if (inWave) {
+          target++;
+          audited++;
+        }
+        if (!strictVerify || c.userRestored) {
+          visible.push(c);
+        }
+        continue;
+      }
+
+      if (c.status === "rejected" && !c.userRestored) {
+        if (inWave) {
+          target++;
+          audited++;
+        }
+        rejected.push(c);
+        continue;
+      }
+
+      // status === "verified" || status === "caution" || c.userRestored
+      if (inWave) {
+        target++;
+        audited++;
+      }
+      visible.push(c);
+    }
+
+    if (strictVerify && visible.length > 1) {
+      const orderMap = revealedOrderRef.current;
+      visible.sort((a, b) => {
+        const seqA = orderMap.get(a.candidate.uid) ?? Number.MAX_SAFE_INTEGER;
+        const seqB = orderMap.get(b.candidate.uid) ?? Number.MAX_SAFE_INTEGER;
+        return seqA - seqB;
+      });
+    }
+
+    return {
+      visibleCards: visible,
+      rejectedCards: rejected,
+      unqueuedPendingCount: unqueuedPending,
+      waveTarget: target,
+      auditedInWave: audited,
+      remainingInWave: remaining,
+    };
+    // waveVersion tracks waveUidsRef mutations so progress updates deterministically
+  }, [blocklist, cards, strictVerify, waveVersion]);
+
+  visibleCardsRef.current = visibleCards;
+
+  // Keep auditing seamlessly if wave 1 yielded few survivors while unchecked local candidates remain
+  const willAutoContinueWave =
+    strictVerify &&
+    !loading &&
+    !isHydratingBatch &&
+    remainingInWave === 0 &&
+    unqueuedPendingCount > 0 &&
+    visibleCards.length < 9;
+
+  const isAuditing =
+    strictVerify &&
+    !loading &&
+    (isHydratingBatch || remainingInWave > 0 || willAutoContinueWave);
+
+  const isCurating = loading || loadingMore || isAuditing;
+
+  const curatingProgress = useMemo(() => {
+    if (loading) return undefined;
+    if (isAuditing && waveTarget > 0) {
+      return Math.min(1, auditedInWave / waveTarget);
+    }
+    return undefined;
+  }, [auditedInWave, isAuditing, loading, waveTarget]);
+
+  // Two-tier scroll advancement:
+  // Tier 1 (strictVerify): smoothly queue next 12 local pending UIDs before touching the network
+  // Tier 2: bounded 2-wave network page+1 auto-prefetch ONLY once current page's pending cards are nearly exhausted
+  const maybeAdvanceScrollQueueOrPrefetch = useCallback(() => {
+    if (!isActiveRef.current) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+    if (loading || loadingMore || isHydratingBatch) return;
+
+    const vp = verifyParamsRef.current;
+
+    if (vp.strict) {
+      // Prune stale, non-pending, or blocked UIDs from pendingQueueRef so activeRemaining matches remainingInWave
+      const cardByUid = new Map<string, CuratedCardItem>();
+      for (const c of cardsRef.current) {
+        cardByUid.set(c.candidate.uid, c);
+      }
+      const q = pendingQueueRef.current;
+      for (let i = q.length - 1; i >= 0; i--) {
+        const uid = q[i];
+        const card = cardByUid.get(uid);
+        if (
+          !card ||
+          card.status !== "pending" ||
+          inFlightSetRef.current.has(uid) ||
+          isEntryBlocked(blocklistRef.current, { uid, dhash: card.report?.dhash })
+        ) {
+          q.splice(i, 1);
+        }
+      }
+
+      const activeRemaining = q.length + activeWorkersRef.current;
+
+      const queuedSet = new Set(q);
+      let localUnqueued = 0;
+      for (const c of cardsRef.current) {
+        if (
+          c.status === "pending" &&
+          !queuedSet.has(c.candidate.uid) &&
+          !inFlightSetRef.current.has(c.candidate.uid) &&
+          !isEntryBlocked(blocklistRef.current, {
+            uid: c.candidate.uid,
+            dhash: c.report?.dhash,
+          })
+        ) {
+          localUnqueued++;
+        }
+      }
+
+      if (localUnqueued > 0) {
+        if (activeRemaining > 3) return;
+
+        const container = scrollContainerRef.current;
+        const sentinel = sentinelRef.current;
+        const hasScrolled = (container?.scrollTop ?? 0) >= 24;
+
+        let sentinelInsideViewport = false;
+        if (container && sentinel) {
+          const sRect = sentinel.getBoundingClientRect();
+          const cRect = container.getBoundingClientRect();
+          sentinelInsideViewport = sRect.top < cRect.bottom + 120;
+        }
+
+        const needsInitialFill =
+          visibleCardsRef.current.length + activeRemaining < 9 ||
+          (activeRemaining === 0 && sentinelInsideViewport);
+
+        const needsScrollFill =
+          sentinelIntersectingRef.current &&
+          (hasScrolled || sentinelInsideViewport);
+
+        if (needsInitialFill || needsScrollFill) {
+          queueNextPendingBatch(SCROLL_VERIFY_BATCH);
+        }
+        return;
+      }
+
+      // All local candidates are already queued/audited — wait until nearly exhausted before page+1 prefetch
+      if (activeRemaining > 3) return;
+      if (visibleCardsRef.current.length === 0) return;
+    }
+
+    if (!sentinelIntersectingRef.current) return;
+    if (prefetchInFlightRef.current) return;
+    if (!hasMore) return;
+    if (autoWavesUsedRef.current >= MAX_AUTO_PREFETCH_WAVES) return;
+
+    const now = Date.now();
+    if (now - lastPrefetchAtRef.current < AUTO_PREFETCH_COOLDOWN_MS) return;
+
+    autoWavesUsedRef.current += 1;
+    lastPrefetchAtRef.current = now;
+    prefetchInFlightRef.current = true;
+    handleLoadMore();
+  }, [
+    handleLoadMore,
+    hasMore,
+    isHydratingBatch,
+    loading,
+    loadingMore,
+    queueNextPendingBatch,
+  ]);
+
+  const hasVisibleGrid = !loading && visibleCards.length > 0;
+
+  // Observe trailing sentinel with 800px lookahead + passive scroll hook for smooth local-queue -> network-page flow
   useEffect(() => {
     const sentinel = sentinelRef.current;
+    const container = scrollContainerRef.current;
     if (!sentinel || typeof IntersectionObserver === "undefined") return;
 
     const obs = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        if (!entry?.isIntersecting) return;
-        if (!isActiveRef.current) return;
-        if (typeof document !== "undefined" && document.visibilityState !== "visible") {
-          return;
+        const intersecting = Boolean(entry?.isIntersecting);
+        sentinelIntersectingRef.current = intersecting;
+        if (intersecting) {
+          maybeAdvanceScrollQueueOrPrefetch();
         }
-        if (loading || loadingMore || prefetchInFlightRef.current) return;
-        if (!hasMore) return;
-        if (autoWavesUsedRef.current >= MAX_AUTO_PREFETCH_WAVES) return;
-
-        const now = Date.now();
-        if (now - lastPrefetchAtRef.current < AUTO_PREFETCH_COOLDOWN_MS) return;
-
-        autoWavesUsedRef.current += 1;
-        lastPrefetchAtRef.current = now;
-        prefetchInFlightRef.current = true;
-        handleLoadMore();
       },
-      { root: scrollContainerRef.current, rootMargin: "700px 0px", threshold: 0.01 }
+      { root: container, rootMargin: "800px 0px", threshold: 0.01 }
     );
 
+    const onScroll = () => {
+      if (sentinelIntersectingRef.current) {
+        maybeAdvanceScrollQueueOrPrefetch();
+      }
+    };
+
     obs.observe(sentinel);
-    return () => obs.disconnect();
-  }, [handleLoadMore, hasMore, loading, loadingMore, cards.length]);
+    container?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      obs.disconnect();
+      container?.removeEventListener("scroll", onScroll);
+      sentinelIntersectingRef.current = false;
+    };
+  }, [hasVisibleGrid, maybeAdvanceScrollQueueOrPrefetch]);
+
+  // Auto-continue local verification wave when active batch drains and viewport/scroll still needs cards
+  useEffect(() => {
+    if (!isActive || loading || loadingMore || isHydratingBatch) return;
+    if (!strictVerify) return;
+    if (remainingInWave <= 3) {
+      maybeAdvanceScrollQueueOrPrefetch();
+    }
+  }, [
+    isActive,
+    isHydratingBatch,
+    loading,
+    loadingMore,
+    maybeAdvanceScrollQueueOrPrefetch,
+    remainingInWave,
+    strictVerify,
+    visibleCards.length,
+  ]);
+
+  // Resume workers & auto-continue wave when returning from another browser tab (prevents visibilityState deadlock)
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && isActiveRef.current) {
+        pumpQueue();
+        maybeAdvanceScrollQueueOrPrefetch();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [maybeAdvanceScrollQueueOrPrefetch, pumpQueue]);
+
+  // Footer Load More action: drains unchecked local page candidates before issuing network page+1 fetch
+  const handleFooterLoadMore = useCallback(() => {
+    if (strictVerify && unqueuedPendingCount > 0) {
+      queueNextPendingBatch(INITIAL_VERIFY_BATCH);
+      return;
+    }
+    handleLoadMore();
+  }, [handleLoadMore, queueNextPendingBatch, strictVerify, unqueuedPendingCount]);
 
   // Display preference handlers (persisted cleanly in localStorage)
   const handleChangeAspectRatio = useCallback(
@@ -2299,13 +2849,14 @@ export function CuratorView({
     (winner: CuratedCardItem) => {
       if (!winner.report) return;
       const prof = winner.report.mediaProfile ?? resolvedProfile;
-      const allVis = cardsRef.current.filter(
+      const orderedVis = visibleCardsRef.current;
+      const allVis = orderedVis.filter(
         (c) =>
           (c.status === "verified" || c.status === "caution") &&
           Boolean(c.report) &&
           c.candidate.uid !== winner.candidate.uid
       );
-      const winnerIdx = cardsRef.current.findIndex(
+      const winnerIdx = orderedVis.findIndex(
         (c) => c.candidate.uid === winner.candidate.uid
       );
 
@@ -2326,9 +2877,9 @@ export function CuratorView({
           });
         }
       }
-      for (let i = 0; i < cardsRef.current.length && losers.length < 4; i++) {
-        if (i >= winnerIdx) break;
-        const c = cardsRef.current[i];
+      for (let i = 0; i < orderedVis.length && losers.length < 4; i++) {
+        if (winnerIdx >= 0 && i >= winnerIdx) break;
+        const c = orderedVis[i];
         if (
           c.candidate.uid !== winner.candidate.uid &&
           (c.status === "verified" || c.status === "caution") &&
@@ -2474,6 +3025,12 @@ export function CuratorView({
 
   const handleRestoreRejected = useCallback(
     (rc: CuratedCardItem) => {
+      if (!revealedOrderRef.current.has(rc.candidate.uid)) {
+        revealedOrderRef.current.set(
+          rc.candidate.uid,
+          ++revealedSeqCounterRef.current
+        );
+      }
       setCards((prev) =>
         prev.map((c) =>
           c.candidate.uid === rc.candidate.uid
@@ -2492,29 +3049,6 @@ export function CuratorView({
     },
     [onFeedbackRecorded, onNotify]
   );
-
-  // Split visible vs skipped cards silently (zero live teleportation!)
-  const { visibleCards, rejectedCards } = useMemo(() => {
-    const visible: CuratedCardItem[] = [];
-    const rejected: CuratedCardItem[] = [];
-
-    for (const c of cards) {
-      if (isEntryBlocked(blocklist, { uid: c.candidate.uid, dhash: c.report?.dhash })) {
-        continue;
-      }
-      if (
-        c.status === "rejected" &&
-        !c.userRestored &&
-        !aboveFoldLockedRef.current.has(c.candidate.uid)
-      ) {
-        rejected.push(c);
-        continue;
-      }
-      visible.push(c);
-    }
-
-    return { visibleCards: visible, rejectedCards: rejected };
-  }, [blocklist, cards]);
 
   const handleBlockWithReason = useCallback(
     (
@@ -2740,10 +3274,12 @@ export function CuratorView({
         onSelectCollection={handleSelectCollection}
         onShuffle={handleShuffle}
         shuffling={shuffling}
+        isCurating={isCurating}
+        curatingProgress={curatingProgress}
       />
 
       {/* Main Exhibition Wall (Row 1 starts ~160px from top on desktop, <140px on mobile!) */}
-      <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-4 pt-3 pb-10 sm:px-6 sm:pt-4 lg:px-10">
+      <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-4 pt-2.5 pb-10 sm:px-6 sm:pt-3 lg:px-10">
         {/* Quiet Skipped Review Drawer (hidden unless opened from Filters or Footer) */}
         {showSkippedDrawer && rejectedCards.length > 0 && (
           <section
@@ -2813,25 +3349,134 @@ export function CuratorView({
           </div>
         )}
 
-        {/* Loading Skeletons */}
+        {/* Subtle Unboxed Whisper Curation Status Row Above Row 1 */}
         {loading ? (
           <div
+            role="status"
+            aria-live="polite"
+            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[#A69F95] sm:h-6"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#C8A878] motion-reduce:animate-none"
+              />
+              <span className="truncate">Finding high-resolution candidates…</span>
+            </div>
+          </div>
+        ) : strictVerify && isAuditing ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[#A69F95] sm:h-6"
+          >
+            <div
+              title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
+              className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+            >
+              <span
+                aria-hidden="true"
+                className="mr-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#C8A878] motion-reduce:animate-none"
+              />
+              <span>Checking wallpapers at 1:1 for sharpness &amp; authenticity</span>
+              <span aria-hidden="true" className="text-[#5C5750]">
+                ·
+              </span>
+              <span className="font-mono-tabular text-[#F3EFEA]/85">
+                {visibleCards.length} ready
+              </span>
+              {rejectedCards.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-[#5C5750]">
+                    ·
+                  </span>
+                  <span className="font-mono-tabular text-[#847D74]">
+                    {rejectedCards.length} filtered out
+                  </span>
+                </>
+              )}
+            </div>
+            {waveTarget > 0 && (
+              <span className="font-mono-tabular shrink-0 text-[11.5px] text-[#847D74]">
+                {auditedInWave} / {waveTarget}
+              </span>
+            )}
+          </div>
+        ) : visibleCards.length > 0 ? (
+          <div className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[#847D74] sm:h-6">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span
+                title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
+                className="cursor-default"
+              >
+                {strictVerify ? (
+                  <>
+                    <span className="font-mono-tabular text-[#A69F95]">
+                      {visibleCards.length}
+                    </span>{" "}
+                    verified
+                  </>
+                ) : (
+                  <>
+                    Showing{" "}
+                    <span className="font-mono-tabular text-[#A69F95]">
+                      {visibleCards.length}
+                    </span>
+                  </>
+                )}
+              </span>
+              {rejectedCards.length > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-[#5C5750]">
+                    ·
+                  </span>
+                  <span className="font-mono-tabular">
+                    {rejectedCards.length} filtered out
+                  </span>
+                  <span aria-hidden="true" className="text-[#5C5750]">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={showSkippedDrawer}
+                    onClick={() => setShowSkippedDrawer((v) => !v)}
+                    className="text-[#A69F95] transition-colors hover:text-[#F3EFEA]"
+                  >
+                    {showSkippedDrawer ? "Hide review" : "Review"}
+                  </button>
+                </>
+              )}
+            </div>
+            {loadingMore && (
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#A69F95]">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#C8A878] motion-reduce:animate-none"
+                />
+                <span>Finding more…</span>
+              </span>
+            )}
+          </div>
+        ) : null}
+
+        {/* Initial Calm Matte Charcoal Placeholders (fetching API or initial 1:1 wave before first reveal) */}
+        {loading || (strictVerify && isAuditing && visibleCards.length === 0) ? (
+          <div
+            aria-label="Preparing verified wallpapers"
             className={`grid w-full min-w-0 ${
               aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
             } ${gridColsClass(aspectRatio)}`}
           >
-            {Array.from({ length: 9 }).map((_, idx) => (
+            {Array.from({ length: aspectRatio === "21:9" ? 6 : 9 }).map((_, idx) => (
               <div
                 key={idx}
-                className="min-w-0 overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.04]"
+                className="min-w-0 animate-pulse overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.05] motion-reduce:animate-none"
               >
-                <div
-                  className={`${aspectCardClass(aspectRatio)} animate-pulse bg-[#1B1917]`}
-                />
+                <div className={aspectCardClass(aspectRatio)} />
               </div>
             ))}
           </div>
-        ) : visibleCards.length === 0 ? (
+        ) : !isAuditing && visibleCards.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-4 py-24 text-center">
             <div className="space-y-1.5">
               <h2 className="font-serif text-[22px] font-normal text-[#F3EFEA]">
@@ -2875,7 +3520,7 @@ export function CuratorView({
           </div>
         ) : (
           <>
-            {/* Zero-Chrome Uniform Aspect-Locked Gallery Grid */}
+            {/* Zero-Chrome Uniform Aspect-Locked Gallery Grid (Verified-First Monotonic Streaming) */}
             <div
               className={`grid w-full min-w-0 ${
                 aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
@@ -2897,34 +3542,62 @@ export function CuratorView({
                   onHide={handleHideFromCard}
                 />
               ))}
+
+              {/* Up to 3 quiet matte trailing placeholder frames while active 1:1 wave streams in */}
+              {strictVerify &&
+                isAuditing &&
+                Array.from({
+                  length: Math.min(
+                    3,
+                    Math.max(
+                      1,
+                      remainingInWave > 0 ? remainingInWave : unqueuedPendingCount || 3
+                    )
+                  ),
+                }).map((_, idx) => (
+                  <div
+                    key={`trailing-ph-${idx}`}
+                    aria-hidden="true"
+                    className="min-w-0 animate-pulse overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.05] motion-reduce:animate-none"
+                  >
+                    <div className={aspectCardClass(aspectRatio)} />
+                  </div>
+                ))}
             </div>
 
-            {/* Invisible Bounded Auto-Prefetch Sentinel (~2 rows before bottom via 700px rootMargin) */}
+            {/* Invisible Lookahead Sentinel (800px rootMargin: queues next 12 local pending cards before network page+1) */}
             <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
 
-            {/* Calm Gallery Footer: Load More + Whisper-Quiet Skipped Review */}
-            {(hasMore || loadingMore || rejectedCards.length > 0) && (
+            {/* Calm Gallery Footer: Load More + Whisper-Quiet Filtered Review */}
+            {(hasMore ||
+              loadingMore ||
+              (strictVerify && unqueuedPendingCount > 0) ||
+              rejectedCards.length > 0) && (
               <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-8 pb-4 text-[12.5px] text-[#847D74]">
                 {loadingMore ? (
                   <span className="inline-flex items-center gap-2 text-[#A69F95]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     <span>Loading more…</span>
                   </span>
-                ) : hasMore ? (
+                ) : !isAuditing &&
+                  (hasMore || (strictVerify && unqueuedPendingCount > 0)) ? (
                   <button
                     type="button"
-                    onClick={handleLoadMore}
+                    onClick={handleFooterLoadMore}
                     className="rounded-[5px] border border-[rgba(243,239,234,0.14)] bg-[#181614] px-5 py-2 text-[12.5px] font-medium text-[#F3EFEA] transition-colors hover:border-[rgba(243,239,234,0.26)] hover:bg-[#211F1C]"
                   >
                     Load more wallpapers
                   </button>
                 ) : null}
 
-                {(hasMore || loadingMore) && rejectedCards.length > 0 && (
-                  <span aria-hidden="true" className="text-[#5C5750]">
-                    ·
-                  </span>
-                )}
+                {(loadingMore ||
+                  (!isAuditing &&
+                    (hasMore || (strictVerify && unqueuedPendingCount > 0)))) &&
+                  rejectedCards.length > 0 && (
+                    <span aria-hidden="true" className="text-[#5C5750]">
+                      ·
+                    </span>
+                  )}
 
                 {rejectedCards.length > 0 && (
                   <button
@@ -2944,7 +3617,7 @@ export function CuratorView({
                     className="text-[12px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
                   >
                     <span className="font-mono-tabular">{rejectedCards.length}</span>{" "}
-                    skipped · Review
+                    filtered out · Review
                   </button>
                 )}
               </footer>

@@ -79,6 +79,10 @@ export interface DiscoveryNavProps {
   onSelectCollection: (collection: CuratedCollection) => void;
   onShuffle: () => void;
   shuffling?: boolean;
+
+  // Quiet bottom hairline curation progress
+  isCurating?: boolean;
+  curatingProgress?: number;
 }
 
 const ASPECT_OPTIONS: Array<{ id: AspectRatioId; short: string; label: string }> = [
@@ -143,6 +147,8 @@ export function DiscoveryNav({
   onSelectCollection,
   onShuffle,
   shuffling = false,
+  isCurating = false,
+  curatingProgress,
 }: DiscoveryNavProps) {
   const [openMenu, setOpenMenu] = useState<"display" | "filters" | null>(null);
   const [moodOverflowRight, setMoodOverflowRight] = useState(false);
@@ -543,8 +549,14 @@ export function DiscoveryNav({
     );
   };
 
+  const isDeterminateProgress =
+    typeof curatingProgress === "number" && Number.isFinite(curatingProgress);
+  const progressPct = isDeterminateProgress
+    ? Math.max(4, Math.min(100, Math.round(curatingProgress * 100)))
+    : 100;
+
   return (
-    <div className="w-full shrink-0 bg-[#11100F]">
+    <div className="relative w-full shrink-0 bg-[#11100F]">
       <div className="mx-auto w-full max-w-[1600px] px-4 sm:px-6 lg:px-10">
         {/* Row 1 (44px desktop / 40px mobile): 6 Unboxed Interest Tabs + 3 Quiet Right Controls */}
         <div className="flex h-10 items-center justify-between gap-2 sm:h-[44px] sm:gap-4">
@@ -804,6 +816,30 @@ export function DiscoveryNav({
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* 1.5px Warm-Brass Curation Progress Hairline flush along bottom */}
+      <div
+        aria-hidden={!isCurating}
+        role={isCurating ? "progressbar" : undefined}
+        aria-label={isCurating ? "Curating wallpapers" : undefined}
+        aria-valuemin={isCurating ? 0 : undefined}
+        aria-valuemax={isCurating ? 100 : undefined}
+        aria-valuenow={
+          isCurating && isDeterminateProgress ? progressPct : undefined
+        }
+        className={`pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden bg-white/[0.04] transition-opacity duration-500 ease-out ${
+          isCurating ? "opacity-100" : "opacity-0"
+        }`}
+      >
+        {isCurating && !isDeterminateProgress ? (
+          <div className="wr-brass-indeterminate h-full bg-gradient-to-r from-transparent via-[#C8A878]/75 to-transparent" />
+        ) : (
+          <div
+            className="h-full bg-[#C8A878]/70 transition-[width] duration-500 ease-out"
+            style={{ width: isCurating ? `${progressPct}%` : "100%" }}
+          />
         )}
       </div>
 

@@ -182,3 +182,45 @@ input[type="range"].wr-slider::-moz-range-thumb {
     linear-gradient(to bottom, rgba(243, 239, 234, 0.025) 1px, transparent 1px);
   background-size: 32px 32px;
 }
+
+/* Weighty darkroom print entrance for newly verified gallery wallpapers */
+@keyframes galleryFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes brassBarIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.wr-gallery-fade-in {
+  animation: galleryFadeIn 360ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.wr-brass-indeterminate {
+  width: 34%;
+  animation: brassBarIndeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wr-gallery-fade-in {
+    animation: none;
+  }
+
+  .wr-brass-indeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
+  }
+}

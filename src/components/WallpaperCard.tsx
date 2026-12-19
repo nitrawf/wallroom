@@ -187,6 +187,17 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   onHide,
 }: WallpaperCardProps) {
   const { candidate, report } = item;
+  const imgSrc = candidate.thumbUrl || item.objectUrl || candidate.url;
+  const [imgLoaded, setImgLoaded] = React.useState(false);
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
+
+  React.useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setImgLoaded(true);
+    }
+  }, [imgSrc]);
+
   const dimsText = formatDimensions(
     report?.width ?? candidate.width,
     report?.height ?? candidate.height,
@@ -209,18 +220,23 @@ export const WallpaperCard = React.memo(function WallpaperCard({
           onOpen(item);
         }
       }}
-      className="group relative min-w-0 w-full cursor-pointer overflow-hidden rounded-[4px] bg-[#141312] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878]/75"
+      className="wr-gallery-fade-in motion-reduce:animate-none group relative min-w-0 w-full cursor-pointer overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878]/75"
     >
       <div
-        className={`relative w-full overflow-hidden bg-[#141312] ${aspectCardClass(aspectRatio)}`}
+        className={`relative w-full overflow-hidden bg-[#181614] ${aspectCardClass(aspectRatio)}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={candidate.thumbUrl || item.objectUrl || candidate.url}
+          ref={imgRef}
+          src={imgSrc}
           alt={candidate.title}
           loading={eager ? "eager" : "lazy"}
           decoding="async"
-          className="h-full w-full select-none object-cover"
+          onLoad={() => setImgLoaded(true)}
+          onError={() => setImgLoaded(true)}
+          className={`h-full w-full select-none object-cover transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            imgLoaded ? "opacity-100" : "opacity-0"
+          }`}
         />
 
         {/* Hairline inner print edge — keeps pure-black OLED frames subtly separated from #11100F */}
