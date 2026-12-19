@@ -225,7 +225,10 @@ export interface DiscoveryCandidate {
   provenance?: ProvenanceInfo;
 }
 
+export type DiscoverIntent = "curated" | "search";
+
 export interface DiscoverQueryPayload {
+  intent?: DiscoverIntent;
   palette?: string[];
   polarity?: Polarity;
   tone?: ToneFilter;
@@ -306,6 +309,18 @@ export interface PinnedRecord {
   totalScore?: number;
   mediaProfile?: MediaProfile;
   savedAt: number;
+}
+
+export interface CachedAuditRecord {
+  uid: string;
+  report: QualityReport;
+  cachedAt: number;
+}
+
+export interface DisplayPrefs {
+  aspectRatio: AspectRatioId;
+  minResolution: ResolutionTier;
+  autoDetected?: boolean;
 }
 
 export type ExplicitFeedbackReason =

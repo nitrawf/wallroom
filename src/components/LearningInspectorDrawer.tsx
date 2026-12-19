@@ -2,8 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Brain,
   CheckCircle2,
+  ChevronRight,
   Download,
   Pause,
   Play,
@@ -26,7 +26,7 @@ import {
 import { exportCalibrationJsonl } from "@/lib/learning/exportDataset";
 import type { CalibratableGateId, MediaProfile } from "@/lib/types";
 
-interface LearningInspectorDrawerProps {
+export interface LearningInspectorDrawerProps {
   open: boolean;
   onClose: () => void;
   onModelChanged: () => void;
@@ -34,20 +34,20 @@ interface LearningInspectorDrawerProps {
 }
 
 const PROFILE_TABS: Array<{ id: MediaProfile; label: string }> = [
-  { id: "photo", label: "Photos" },
+  { id: "photo", label: "Photography" },
   { id: "anime", label: "Anime" },
   { id: "art", label: "Fine Art" },
-  { id: "digital", label: "Digital / 3D" },
+  { id: "digital", label: "Digital & 3D" },
 ];
 
 const GATE_LABELS: Record<
   CalibratableGateId,
   { label: string; format: (v: number) => string }
 > = {
-  sharpnessMin: { label: "Sharpness Floor", format: (v) => `${v.toFixed(2)}×` },
-  blockinessMax: { label: "JPEG Blockiness Cap", format: (v) => `${v.toFixed(2)}` },
-  aiSlopMax: { label: "Synthetic Slop Cap", format: (v) => `${Math.round(v)}` },
-  kbPerMpMin: { label: "JPEG Density Floor", format: (v) => `${Math.round(v)} KB/MP` },
+  sharpnessMin: { label: "Sharpness floor", format: (v) => `${v.toFixed(2)}×` },
+  blockinessMax: { label: "Compression limit", format: (v) => `${v.toFixed(2)}` },
+  aiSlopMax: { label: "Synthetic filter", format: (v) => `${Math.round(v)}` },
+  kbPerMpMin: { label: "Detail density", format: (v) => `${Math.round(v)} KB/MP` },
 };
 
 export function LearningInspectorDrawer({
@@ -58,6 +58,7 @@ export function LearningInspectorDrawer({
 }: LearningInspectorDrawerProps) {
   const [summary, setSummary] = useState<LearningSummary | null>(null);
   const [selectedProfile, setSelectedProfile] = useState<MediaProfile>("photo");
+  const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -84,7 +85,7 @@ export function LearningInspectorDrawer({
     try {
       const { filename, content, rowCount } = await exportCalibrationJsonl();
       if (rowCount === 0) {
-        onNotify("No feedback events recorded yet to export.");
+        onNotify("No saved preferences to export yet.");
         return;
       }
       const blob = new Blob([content], { type: "application/x-ndjson" });
@@ -108,51 +109,49 @@ export function LearningInspectorDrawer({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="What Wallroom Learned"
-      className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm"
+      aria-label="Your Taste"
+      className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-[460px] flex-col border-l border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-2xl"
+        className="flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-recessed)] shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3.5">
-          <div className="flex items-center gap-2">
-            <Brain className="h-4 w-4 text-[var(--accent)]" />
-            <div>
-              <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                What Wallroom Learned
-              </h2>
-              <p className="text-[11px] text-[var(--ink-muted)]">
-                100% local in your browser · technical gates isolated from taste
-              </p>
-            </div>
+        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-6 py-5">
+          <div className="space-y-1">
+            <h2 className="font-serif text-[22px] leading-tight font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
+              Your Taste
+            </h2>
+            <p className="text-[12px] text-[var(--ink-muted)]">
+              Stored locally on this device · adapts quietly as you save and hide.
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close learning inspector"
-            className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            aria-label="Close Your Taste drawer"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto p-4">
+        <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
           {summary && (
             <>
               {/* Overview & Pause Control */}
-              <div className="flex items-center justify-between gap-3 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-3">
+              <div className="flex items-center justify-between gap-3 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5">
                 <div className="space-y-0.5">
-                  <div className="font-mono-tabular text-xs font-medium text-[var(--ink-primary)]">
-                    {summary.totalFeedback} feedback signals · {summary.totalPairwise} pairwise prefs
+                  <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                    <span className="font-mono-tabular">{summary.totalFeedback}</span>{" "}
+                    {summary.totalFeedback === 1 ? "preference" : "preferences"} noted
                   </div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">
+                  <div className="text-[11.5px] text-[var(--ink-muted)]">
                     {summary.paused
-                      ? "Learning paused — baseline thresholds active"
-                      : "Adapting thresholds, taste ranking & uploader reputation"}
+                      ? "Paused — showing default gallery order"
+                      : "Shaping your For You mix and rankings"}
                   </div>
                 </div>
                 <button
@@ -162,38 +161,38 @@ export function LearningInspectorDrawer({
                     void refresh();
                     onModelChanged();
                   }}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  className={`flex shrink-0 items-center gap-1.5 rounded-[5px] border px-3 py-1.5 text-[12px] font-medium transition-colors ${
                     summary.paused
-                      ? "border-[var(--warn)]/60 bg-[var(--warn)]/15 text-[var(--warn)]"
-                      : "border-[var(--border-strong)] bg-[var(--bg-raised)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      ? "border-[var(--warn)]/45 bg-[var(--warn)]/10 text-[var(--warn)]"
+                      : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {summary.paused ? (
                     <>
-                      <Play className="h-3 w-3" />
+                      <Play className="h-3 w-3" strokeWidth={1.75} />
                       <span>Resume</span>
                     </>
                   ) : (
                     <>
-                      <Pause className="h-3 w-3" />
+                      <Pause className="h-3 w-3" strokeWidth={1.75} />
                       <span>Pause</span>
                     </>
                   )}
                 </button>
               </div>
 
-              {/* Profile Tabs */}
-              <div className="space-y-3">
-                <div className="grid grid-cols-4 gap-1 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-xs">
+              {/* Unboxed Typographic Profile Tabs */}
+              <div className="space-y-4">
+                <div className="flex items-center gap-5 border-b border-[var(--border-subtle)]">
                   {PROFILE_TABS.map((t) => (
                     <button
                       key={t.id}
                       type="button"
                       onClick={() => setSelectedProfile(t.id)}
-                      className={`rounded-[4px] py-1 text-[11px] font-medium transition-colors ${
+                      className={`-mb-px border-b-[1.5px] pb-2.5 text-[12.5px] font-medium transition-colors ${
                         selectedProfile === t.id
-                          ? "bg-[var(--bg-raised)] text-[var(--ink-primary)]"
-                          : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
+                          ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
+                          : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {t.label}
@@ -202,80 +201,14 @@ export function LearningInspectorDrawer({
                 </div>
 
                 {activeProf && (
-                  <>
-                    {/* Calibrated Technical Gates */}
-                    <div className="space-y-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-3">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-medium tracking-wide text-[var(--ink-secondary)] uppercase">
-                          Technical Quality Gates
+                  <div className="space-y-4">
+                    {/* What You Gravitate Toward */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-baseline justify-between">
+                        <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                          Affinities
                         </span>
-                        <span className="font-mono-tabular text-[var(--ink-muted)]">
-                          {Math.round(activeProf.techN)} tech signals
-                        </span>
-                      </div>
-                      <div className="space-y-2">
-                        {(Object.keys(GATE_LABELS) as CalibratableGateId[]).map((gateId) => {
-                          const meta = GATE_LABELS[gateId];
-                          const defVal = activeProf.defaultThresholds[gateId];
-                          const curVal = activeProf.learnedThresholds[gateId];
-                          const changed = Math.abs(curVal - defVal) > 0.005;
-                          return (
-                            <div
-                              key={gateId}
-                              className="flex items-center justify-between gap-2 rounded-[4px] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs"
-                            >
-                              <span className="text-[var(--ink-secondary)]">
-                                {meta.label}
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono-tabular text-[11px] text-[var(--ink-primary)]">
-                                  {changed ? (
-                                    <>
-                                      <span className="text-[var(--ink-muted)] line-through">
-                                        {meta.format(defVal)}
-                                      </span>{" "}
-                                      →{" "}
-                                      <span className="text-[var(--accent)]">
-                                        {meta.format(curVal)}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    meta.format(curVal)
-                                  )}
-                                </span>
-                                {changed && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      void resetProfileGate(selectedProfile, gateId).then(() => {
-                                        void refresh();
-                                        onModelChanged();
-                                        onNotify(`Reset ${meta.label}`);
-                                      });
-                                    }}
-                                    className="text-[var(--ink-muted)] hover:text-[var(--accent)]"
-                                    title="Reset gate to default"
-                                  >
-                                    <RotateCcw className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Taste Tendencies */}
-                    <div className="space-y-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-3">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-medium tracking-wide text-[var(--ink-secondary)] uppercase">
-                          Learned Taste Tendencies
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono-tabular text-[var(--ink-muted)]">
-                            {Math.round(activeProf.tasteN)} signals
-                          </span>
+                        <div className="flex items-center gap-3">
                           {activeProf.tasteN > 0 && (
                             <button
                               type="button"
@@ -283,33 +216,33 @@ export function LearningInspectorDrawer({
                                 void resetTasteModels().then(() => {
                                   void refresh();
                                   onModelChanged();
-                                  onNotify("Reset taste ranking weights");
+                                  onNotify("Reset taste preferences");
                                 });
                               }}
-                              className="text-[10px] text-[var(--accent)] hover:underline"
+                              className="text-[11px] text-[var(--ink-muted)] underline-offset-4 transition-colors hover:text-[var(--accent-brass)] hover:underline"
                             >
-                              Reset Taste
+                              Reset
                             </button>
                           )}
                         </div>
                       </div>
 
                       {activeProf.topTasteTendencies.length === 0 ? (
-                        <p className="text-[11px] text-[var(--ink-muted)]">
-                          Download, save, or rate a few wallpapers in this category to teach Wallroom your aesthetic preferences (±12 pt soft rerank).
+                        <p className="rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--ink-muted)]">
+                          Save, download, or hide a few wallpapers here so Wallroom can learn the light, color, and mood you return to.
                         </p>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {activeProf.topTasteTendencies.map((t) => (
                             <span
                               key={t.featureKey}
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                              className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1 text-[11.5px] ${
                                 t.delta >= 0
-                                  ? "border-[var(--ok)]/40 bg-[var(--ok-dim)] text-[var(--ok)]"
-                                  : "border-[var(--warn)]/40 bg-[var(--warn)]/10 text-[var(--warn)]"
+                                  ? "border-[var(--ok)]/30 bg-[var(--ok-dim)] text-[var(--ok)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)]"
                               }`}
                             >
-                              <span className="font-mono-tabular">
+                              <span className="font-mono-tabular text-[11px] opacity-80">
                                 {t.delta >= 0 ? "+" : ""}
                                 {t.delta.toFixed(1)}
                               </span>
@@ -319,40 +252,118 @@ export function LearningInspectorDrawer({
                         </div>
                       )}
                     </div>
-                  </>
+
+                    {/* Collapsible Fine-Grained Quality Thresholds */}
+                    <div className="border-t border-[var(--border-subtle)] pt-3">
+                      <button
+                        type="button"
+                        aria-expanded={thresholdsOpen}
+                        onClick={() => setThresholdsOpen((v) => !v)}
+                        className="flex w-full items-center justify-between py-1 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                      >
+                        <span>Quality thresholds</span>
+                        <ChevronRight
+                          className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-200 ${
+                            thresholdsOpen ? "rotate-90 text-[var(--ink-primary)]" : ""
+                          }`}
+                          strokeWidth={1.7}
+                        />
+                      </button>
+
+                      {thresholdsOpen && (
+                        <div className="mt-2.5 space-y-1.5">
+                          {(Object.keys(GATE_LABELS) as CalibratableGateId[]).map((gateId) => {
+                            const meta = GATE_LABELS[gateId];
+                            const defVal = activeProf.defaultThresholds[gateId];
+                            const curVal = activeProf.learnedThresholds[gateId];
+                            const changed = Math.abs(curVal - defVal) > 0.005;
+                            return (
+                              <div
+                                key={gateId}
+                                className="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px]"
+                              >
+                                <span className="text-[var(--ink-secondary)]">
+                                  {meta.label}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono-tabular text-[11.5px] text-[var(--ink-primary)]">
+                                    {changed ? (
+                                      <>
+                                        <span className="text-[var(--ink-muted)] line-through">
+                                          {meta.format(defVal)}
+                                        </span>{" "}
+                                        →{" "}
+                                        <span className="text-[var(--accent-brass)]">
+                                          {meta.format(curVal)}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      meta.format(curVal)
+                                    )}
+                                  </span>
+                                  {changed && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void resetProfileGate(selectedProfile, gateId).then(() => {
+                                          void refresh();
+                                          onModelChanged();
+                                          onNotify(`Reset ${meta.label.toLowerCase()}`);
+                                        });
+                                      }}
+                                      aria-label={`Reset ${meta.label}`}
+                                      className="text-[var(--ink-muted)] transition-colors hover:text-[var(--accent-brass)]"
+                                      title="Reset to default"
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
               </div>
 
-              {/* Uploader / Tag / Domain Reputation Memory */}
-              <div className="space-y-2 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-3">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium tracking-wide text-[var(--ink-secondary)] uppercase">
-                    Uploader & Tag Reputation ({summary.entities.length})
+              {/* Trusted & Muted Creators / Tags */}
+              <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                    Sources &amp; Tags
                   </span>
+                  {summary.entities.length > 0 && (
+                    <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+                      {summary.entities.length}
+                    </span>
+                  )}
                 </div>
 
                 {summary.entities.length === 0 ? (
-                  <p className="text-[11px] text-[var(--ink-muted)]">
-                    Repeat AI uploaders and source domains appear here as you flag AI slop or download clean originals.
+                  <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
+                    Creators, sources, and tags you favor or mute appear here automatically.
                   </p>
                 ) : (
-                  <div className="max-h-52 space-y-1.5 overflow-y-auto">
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
                     {summary.entities.slice(0, 20).map((ent) => (
                       <div
                         key={ent.entityKey}
-                        className="flex items-center justify-between gap-2 rounded-[4px] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="rounded bg-[var(--bg-recessed)] px-1 font-mono-tabular text-[9px] text-[var(--ink-muted)] uppercase">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono-tabular text-[10px] text-[var(--ink-muted)] uppercase">
                               {ent.kind}
                             </span>
                             <span className="truncate font-medium text-[var(--ink-primary)]">
                               {ent.displayName}
                             </span>
                           </div>
-                          <div className="font-mono-tabular text-[10px] text-[var(--ink-muted)]">
-                            {ent.aiSlopWeight.toFixed(1)} AI · {ent.cleanWeight.toFixed(1)} clean
+                          <div className="font-mono-tabular text-[10.5px] text-[var(--ink-muted)]">
+                            {ent.cleanWeight.toFixed(1)} kept · {ent.aiSlopWeight.toFixed(1)} flagged
                             {ent.userPinnedTrust ? ` · ${ent.userPinnedTrust}` : ""}
                           </div>
                         </div>
@@ -368,14 +379,15 @@ export function LearningInspectorDrawer({
                                 onModelChanged();
                               });
                             }}
-                            className={`rounded p-1 ${
+                            aria-label={`Trust ${ent.displayName}`}
+                            className={`rounded p-1 transition-colors ${
                               ent.userPinnedTrust === "trusted"
                                 ? "bg-[var(--ok-dim)] text-[var(--ok)]"
                                 : "text-[var(--ink-muted)] hover:text-[var(--ok)]"
                             }`}
-                            title="Trust uploader/tag"
+                            title="Trust source or tag"
                           >
-                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.7} />
                           </button>
                           <button
                             type="button"
@@ -387,14 +399,15 @@ export function LearningInspectorDrawer({
                                 onModelChanged();
                               });
                             }}
-                            className={`rounded p-1 ${
+                            aria-label={`Mute ${ent.displayName}`}
+                            className={`rounded p-1 transition-colors ${
                               ent.userPinnedTrust === "muted"
                                 ? "bg-[var(--danger-dim)] text-[var(--danger)]"
                                 : "text-[var(--ink-muted)] hover:text-[var(--danger)]"
                             }`}
-                            title="Mute / auto-filter uploader"
+                            title="Mute source or tag"
                           >
-                            <ShieldAlert className="h-3.5 w-3.5" />
+                            <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.7} />
                           </button>
                           <button
                             type="button"
@@ -404,10 +417,11 @@ export function LearningInspectorDrawer({
                                 onModelChanged();
                               });
                             }}
-                            className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                            title="Forget entity history"
+                            aria-label={`Forget ${ent.displayName}`}
+                            className="rounded p-1 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                            title="Forget"
                           >
-                            <X className="h-3 w-3" />
+                            <X className="h-3.5 w-3.5" strokeWidth={1.7} />
                           </button>
                         </div>
                       </div>
@@ -419,20 +433,20 @@ export function LearningInspectorDrawer({
           )}
         </div>
 
-        {/* Footer Actions: Export JSONL & Wipe */}
-        <div className="space-y-2 border-t border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-4">
+        {/* Footer Actions: Export & Clear */}
+        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-4">
           <button
             type="button"
             disabled={exporting}
             onClick={() => void handleExport()}
-            className="flex w-full items-center justify-center gap-2 rounded-[6px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-3 py-2 text-xs font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent)]/20 disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-2 rounded-[5px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
           >
             {exporting ? (
-              <CheckCircle2 className="h-3.5 w-3.5 animate-pulse" />
+              <CheckCircle2 className="h-3.5 w-3.5 animate-pulse text-[var(--ok)]" />
             ) : (
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" strokeWidth={1.7} />
             )}
-            <span>Export Anonymized Calibration Dataset (JSONL)</span>
+            <span>Export taste history (JSONL)</span>
           </button>
 
           <button
@@ -441,13 +455,13 @@ export function LearningInspectorDrawer({
               void wipeAllLearning().then(() => {
                 void refresh();
                 onModelChanged();
-                onNotify("Wiped all learned weights, thresholds & reputation data");
+                onNotify("Cleared all local taste preferences");
               });
             }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-muted)] hover:border-[var(--danger)]/50 hover:text-[var(--danger)]"
+            className="flex w-full items-center justify-center gap-1.5 rounded-[5px] px-3 py-1.5 text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--danger)]"
           >
-            <Trash2 className="h-3 w-3" />
-            <span>Wipe All Learned Data</span>
+            <Trash2 className="h-3 w-3" strokeWidth={1.7} />
+            <span>Clear taste memory</span>
           </button>
         </div>
       </div>

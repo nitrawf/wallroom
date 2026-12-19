@@ -31,10 +31,15 @@ import {
   collectClevelandCandidates,
   collectKonachanCandidates,
   collectUnsplashCandidates,
+  computeWallhavenAuditBudget,
   discoverWallpapers,
   fetchWallhavenMeta,
+  getUnsplashRecentRequestCount,
+  getWallhavenRecentRequestCount,
   interleaveRoundRobin,
+  isUnsplashInCooldown,
   oklabPreScoreSwatches,
+  resetProviderGovernors,
   snapToWallhavenColor,
 } from "@/lib/discovery/providers";
 import {
@@ -2834,5 +2839,634 @@ describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, an
     const whUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search"))!;
     expect(new URL(whUrl).searchParams.get("q")).toContain("3d abstract");
     expect(res.candidates[0].uid).toBe("wh-dig3d1");
+  });
+});
+
+describe("Phase 2 backend upgrades: limits 42..60, split Edge Cache-Control, singleflight, Wallhaven & Unsplash governors", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    resetProviderGovernors();
+  });
+
+  const makeWallhavenItems = (prefix: string, count: number, offset = 0) =>
+    Array.from({ length: count }, (_, idx) => {
+      const id = `${prefix}${String(idx + offset).padStart(3, "0")}`;
+      return {
+        id,
+        path: `https://w.wallhaven.cc/full/${prefix.slice(0, 2)}/wallhaven-${id}.jpg`,
+        url: `https://wallhaven.cc/w/${id}`,
+        category: "general",
+        file_size: 2_800_000,
+        favorites: 400 - idx * 4,
+        colors: ["#000000", "#1b2430", "#3a4c60"],
+        resolution: "3840x2160",
+        dimension_x: 3840,
+        dimension_y: 2160,
+        thumbs: { large: `https://th.wallhaven.cc/lg/${prefix.slice(0, 2)}/${id}.jpg` },
+      };
+    });
+
+  const makeWikimediaPages = (prefix: string, count: number) => {
+    const pages: Record<string, unknown> = {};
+    for (let i = 0; i < count; i++) {
+      pages[String(i + 1)] = {
+        title: `File:${prefix}_Landscape_${i + 1}.jpg`,
+        imageinfo: [
+          {
+            url: `https://upload.wikimedia.org/wikipedia/commons/a/a${i % 10}/${prefix}_Landscape_${i + 1}.jpg`,
+            thumburl: `https://upload.wikimedia.org/wikipedia/commons/thumb/a/a${i % 10}/${prefix}_Landscape_${i + 1}.jpg/640px.jpg`,
+            descriptionurl: `https://commons.wikimedia.org/wiki/File:${prefix}_Landscape_${i + 1}.jpg`,
+            width: 4096,
+            height: 2304,
+            size: 4_500_000,
+            mime: "image/jpeg",
+            extmetadata: {
+              Artist: { value: "Nordic Photographer" },
+              LicenseShortName: { value: "CC BY-SA 4.0" },
+              Categories: { value: "Quality images|Mountains of Norway" },
+            },
+          },
+        ],
+      };
+    }
+    return { query: { pages } };
+  };
+
+  it("supports limit=42..60, raised zero-key page sizes (Konachan/Cleveland=40, Wikimedia=36), and 2-pass single-provider Wallhaven", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        const sorting = new URL(url).searchParams.get("sorting");
+        const items =
+          sorting === "favorites"
+            ? makeWallhavenItems("fav", 24, 1)
+            : makeWallhavenItems("rel", 24, 1);
+        return new Response(JSON.stringify({ data: items }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(JSON.stringify(makeWikimediaPages("Fjord", 36)), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("konachan.net/post.json")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("openaccess-api.clevelandart.org")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // 1. Single-provider Wallhaven tab (limit=42) runs 2 passes (relevance + favorites) -> returns 42 upfront
+    const singleRes = await discoverWallpapers({
+      query: "3d abstract",
+      mediaProfile: "digital",
+      sources: ["wallhaven"],
+      intent: "curated",
+      strictAiFilter: false,
+      limit: 42,
+    });
+    const singleWhCalls = requestedUrls.filter((u) => u.includes("wallhaven.cc/api/v1/search"));
+    expect(singleWhCalls).toHaveLength(2);
+    expect(new URL(singleWhCalls[0]).searchParams.get("sorting")).toBe("relevance");
+    expect(new URL(singleWhCalls[1]).searchParams.get("sorting")).toBe("favorites");
+    expect(singleRes.candidates).toHaveLength(42);
+
+    // 2. Multi-provider tab (limit=60) keeps Wallhaven at 1 pass & Wikimedia uses gsrlimit=36 -> returns 60!
+    clearDiscoveryCache();
+    requestedUrls.length = 0;
+    const multiRes = await discoverWallpapers({
+      query: "misty mountains",
+      sources: ["wallhaven", "wikimedia"],
+      intent: "curated",
+      strictAiFilter: false,
+      limit: 60,
+    });
+    const multiWhCalls = requestedUrls.filter((u) => u.includes("wallhaven.cc/api/v1/search"));
+    const multiWmCalls = requestedUrls.filter((u) => u.includes("commons.wikimedia.org"));
+    expect(multiWhCalls).toHaveLength(1);
+    expect(multiWmCalls).toHaveLength(1);
+    expect(new URL(multiWmCalls[0]).searchParams.get("gsrlimit")).toBe("36");
+    expect(multiRes.candidates).toHaveLength(60);
+
+    // 3. Curated Wikimedia uses gcmlimit=36, Konachan uses limit=40, Cleveland uses limit=40 & skip=40 on page 2
+    clearDiscoveryCache();
+    requestedUrls.length = 0;
+    await discoverWallpapers({
+      sources: ["wikimedia"],
+      intent: "curated",
+      limit: 36,
+    });
+    const wmCatCall = requestedUrls.find((u) => u.includes("commons.wikimedia.org"))!;
+    expect(new URL(wmCatCall).searchParams.get("gcmlimit")).toBe("36");
+
+    requestedUrls.length = 0;
+    await collectKonachanCandidates({ query: "anime night sky" });
+    expect(new URL(requestedUrls[0]).searchParams.get("limit")).toBe("40");
+
+    requestedUrls.length = 0;
+    await collectClevelandCandidates({ query: "impressionist landscape", page: 2 });
+    const cmaParams = new URL(requestedUrls[0]).searchParams;
+    expect(cmaParams.get("limit")).toBe("40");
+    expect(cmaParams.get("skip")).toBe("40");
+
+    // 4. GET /api/discover accepts limit=42 and clamps limit=99 to 60
+    clearDiscoveryCache();
+    const apiRes42 = await discoverGet(
+      new NextRequest(
+        "http://localhost/api/discover?intent=curated&q=3d+abstract&mediaProfile=digital&sources=wallhaven&strictAiFilter=false&limit=42",
+      ),
+    );
+    expect(apiRes42.status).toBe(200);
+    expect((await apiRes42.json()).candidates).toHaveLength(42);
+
+    clearDiscoveryCache();
+    const apiResClamped = await discoverGet(
+      new NextRequest(
+        "http://localhost/api/discover?intent=curated&q=misty+mountains&sources=wallhaven,wikimedia&strictAiFilter=false&limit=99",
+      ),
+    );
+    expect(apiResClamped.status).toBe(200);
+    expect((await apiResClamped.json()).candidates).toHaveLength(60);
+  });
+
+  it("returns split Edge Cache-Control headers for intent=curated vs intent=search on GET and POST /api/discover", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(JSON.stringify({ data: makeWallhavenItems("cc", 3, 1) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Explicit intent=curated (even with q) -> 1800 / 86400
+    const curatedGet = await discoverGet(
+      new NextRequest(
+        "http://localhost/api/discover?intent=curated&q=misty+mountains&sources=wallhaven&strictAiFilter=false",
+      ),
+    );
+    expect(curatedGet.status).toBe(200);
+    expect(curatedGet.headers.get("cache-control")).toBe(
+      "public, s-maxage=1800, stale-while-revalidate=86400",
+    );
+
+    // Empty query without explicit intent -> defaults to curated (1800 / 86400)
+    const emptyQueryGet = await discoverGet(
+      new NextRequest("http://localhost/api/discover?sources=wallhaven&strictAiFilter=false"),
+    );
+    expect(emptyQueryGet.status).toBe(200);
+    expect(emptyQueryGet.headers.get("cache-control")).toBe(
+      "public, s-maxage=1800, stale-while-revalidate=86400",
+    );
+
+    // Query present without explicit intent -> defaults to search (300 / 3600)
+    const searchDefaultGet = await discoverGet(
+      new NextRequest(
+        "http://localhost/api/discover?q=nordic+fjord&sources=wallhaven&strictAiFilter=false",
+      ),
+    );
+    expect(searchDefaultGet.status).toBe(200);
+    expect(searchDefaultGet.headers.get("cache-control")).toBe(
+      "public, s-maxage=300, stale-while-revalidate=3600",
+    );
+
+    // Explicit POST intent=curated vs default search
+    const curatedPost = await discoverPost(
+      new NextRequest("http://localhost/api/discover", {
+        method: "POST",
+        body: JSON.stringify({
+          intent: "curated",
+          query: "misty mountains",
+          sources: ["wallhaven"],
+          strictAiFilter: false,
+        }),
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    expect(curatedPost.status).toBe(200);
+    expect(curatedPost.headers.get("cache-control")).toBe(
+      "public, s-maxage=1800, stale-while-revalidate=86400",
+    );
+
+    const searchPost = await discoverPost(
+      new NextRequest("http://localhost/api/discover", {
+        method: "POST",
+        body: JSON.stringify({
+          query: "alpine sunset",
+          sources: ["wallhaven"],
+          strictAiFilter: false,
+        }),
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    expect(searchPost.status).toBe(200);
+    expect(searchPost.headers.get("cache-control")).toBe(
+      "public, s-maxage=300, stale-while-revalidate=3600",
+    );
+  });
+
+  it("coalesces concurrent identical discoverWallpapers calls via singleflight Promise sharing", async () => {
+    let fetchCount = 0;
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        fetchCount++;
+        await gate;
+        return new Response(JSON.stringify({ data: makeWallhavenItems("sf", 24, 1) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        fetchCount++;
+        await gate;
+        return new Response(JSON.stringify(makeWikimediaPages("Sf", 12)), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const payload = {
+      query: "quiet fog",
+      sources: ["wallhaven", "wikimedia"] as Array<"wallhaven" | "wikimedia">,
+      intent: "curated" as const,
+      strictAiFilter: false,
+      limit: 30,
+    };
+
+    const p1 = discoverWallpapers(payload);
+    const p2 = discoverWallpapers(payload);
+    const p3 = discoverWallpapers({ ...payload, excludeUids: ["wh-sf001"] });
+
+    releaseFetch();
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+
+    // Exactly 1 Wallhaven fetch + 1 Wikimedia fetch shared across all 3 concurrent callers
+    expect(fetchCount).toBe(2);
+    expect(r1.candidates).toHaveLength(30);
+    expect(r2.candidates).toHaveLength(30);
+    expect(r3.candidates.some((c) => c.uid === "wh-sf001")).toBe(false);
+    // Cloned arrays ensure callers cannot mutate each other's responses
+    r1.candidates.pop();
+    expect(r2.candidates).toHaveLength(30);
+  });
+
+  it("enforces Wallhaven 36 req/60s sliding-window governor: adaptive /w/<id> audits (5 -> 2 -> 0) and skips secondary passes at >= 38", async () => {
+    expect(computeWallhavenAuditBudget(0)).toBe(5);
+    expect(computeWallhavenAuditBudget(14)).toBe(5);
+    expect(computeWallhavenAuditBudget(15)).toBe(2);
+    expect(computeWallhavenAuditBudget(26)).toBe(2);
+    expect(computeWallhavenAuditBudget(27)).toBe(0);
+    expect(computeWallhavenAuditBudget(39)).toBe(0);
+
+    let searchCalls = 0;
+    let metaCalls = 0;
+    let batchSeq = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        searchCalls++;
+        batchSeq++;
+        const prefix = `b${String(batchSeq).padStart(2, "0")}`;
+        return new Response(JSON.stringify({ data: makeWallhavenItems(prefix, 10, 1) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("wallhaven.cc/api/v1/w/")) {
+        metaCalls++;
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "mountains" }, { name: "mist" }],
+              source: "",
+              uploader: { username: "curator" },
+              created_at: "2020-05-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(JSON.stringify({ query: { pages: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Stage A: < 15 recent reqs -> 5 /w/<id> detail audits
+    resetProviderGovernors();
+    await discoverWallpapers({
+      query: "misty mountains a",
+      sources: ["wallhaven", "wikimedia"],
+      strictAiFilter: true,
+      limit: 12,
+    });
+    expect(searchCalls).toBe(1);
+    expect(metaCalls).toBe(5);
+    expect(getWallhavenRecentRequestCount()).toBe(6);
+
+    // Push recent Wallhaven requests into [15..26] window (total 15 before next discover -> 16 after search)
+    for (let i = 0; i < 9; i++) {
+      await fetchWallhavenMeta(`fill${String(i).padStart(3, "0")}`);
+    }
+    expect(getWallhavenRecentRequestCount()).toBe(15);
+
+    // Stage B: 15..26 recent reqs -> scaled down to 2 /w/<id> detail audits
+    searchCalls = 0;
+    metaCalls = 0;
+    await discoverWallpapers({
+      query: "misty mountains b",
+      sources: ["wallhaven", "wikimedia"],
+      strictAiFilter: true,
+      limit: 12,
+    });
+    expect(searchCalls).toBe(1);
+    expect(metaCalls).toBe(2);
+
+    // Push recent Wallhaven requests to >= 27
+    while (getWallhavenRecentRequestCount() < 27) {
+      await fetchWallhavenMeta(`hi${String(getWallhavenRecentRequestCount()).padStart(4, "0")}`);
+    }
+
+    // Stage C: >= 27 recent reqs -> 0 /w/<id> detail audits (falls back cleanly to ai_art_filter=1)
+    searchCalls = 0;
+    metaCalls = 0;
+    const degradedRes = await discoverWallpapers({
+      query: "misty mountains c",
+      sources: ["wallhaven", "wikimedia"],
+      strictAiFilter: true,
+      limit: 12,
+    });
+    expect(searchCalls).toBe(1);
+    expect(metaCalls).toBe(0);
+    expect(degradedRes.candidates).toHaveLength(10);
+    expect(degradedRes.candidates.every((c) => c.provenance?.tagsVerified === false)).toBe(true);
+
+    // Push recent Wallhaven requests to >= 38
+    while (getWallhavenRecentRequestCount() < 38) {
+      await fetchWallhavenMeta(`mx${String(getWallhavenRecentRequestCount()).padStart(4, "0")}`);
+    }
+
+    // Stage D: >= 38 recent reqs -> single-provider Wallhaven skips secondary fallback search pass cleanly
+    searchCalls = 0;
+    metaCalls = 0;
+    const highLoadSingle = await discoverWallpapers({
+      query: "obsidian geometry",
+      mediaProfile: "digital",
+      sources: ["wallhaven"],
+      strictAiFilter: true,
+      limit: 42,
+    });
+    expect(searchCalls).toBe(1);
+    expect(metaCalls).toBe(0);
+    expect(highLoadSingle.candidates).toHaveLength(10);
+    expect(highLoadSingle.warnings).toHaveLength(0);
+
+    resetProviderGovernors();
+    expect(getWallhavenRecentRequestCount()).toBe(0);
+  });
+
+  it("enforces Unsplash hard policy: 0 burn on intent=curated & page > 1, 40/hr cap, and X-Ratelimit-Remaining <= 5 fail-open", async () => {
+    const prevKey = process.env.UNSPLASH_ACCESS_KEY;
+    process.env.UNSPLASH_ACCESS_KEY = "test-unsplash-key";
+
+    let unsplashCalls = 0;
+    let remainingHeaderValue = "45";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("api.unsplash.com/search/photos")) {
+        unsplashCalls++;
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: `un${unsplashCalls}`,
+                width: 4000,
+                height: 2250,
+                alt_description: "Alpine dawn peaks",
+                urls: { raw: `https://images.unsplash.com/photo-un${unsplashCalls}` },
+                links: { html: `https://unsplash.com/photos/un${unsplashCalls}` },
+                user: { name: "Alpine Photog" },
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "X-Ratelimit-Remaining": remainingHeaderValue,
+            },
+          },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(JSON.stringify({ data: makeWallhavenItems("wh", 2, 1) }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      // 1. intent="curated" -> 0 Unsplash calls (both orchestrator and direct collector)
+      const curatedRes = await discoverWallpapers({
+        query: "misty mountains",
+        intent: "curated",
+        page: 1,
+        sources: ["wallhaven", "unsplash"],
+        strictAiFilter: false,
+      });
+      expect(unsplashCalls).toBe(0);
+      expect(curatedRes.enabledProviders).not.toContain("unsplash");
+
+      const directCurated = await collectUnsplashCandidates(
+        { query: "misty mountains", intent: "curated", page: 1 },
+        "test-unsplash-key",
+      );
+      expect(directCurated).toEqual([]);
+      expect(unsplashCalls).toBe(0);
+
+      // 2. page > 1 (even on intent="search") -> 0 Unsplash calls
+      const page2Res = await discoverWallpapers({
+        query: "misty mountains",
+        intent: "search",
+        page: 2,
+        sources: ["wallhaven", "unsplash"],
+        strictAiFilter: false,
+      });
+      expect(unsplashCalls).toBe(0);
+      expect(page2Res.enabledProviders).not.toContain("unsplash");
+
+      const directPage2 = await collectUnsplashCandidates(
+        { query: "misty mountains", intent: "search", page: 2 },
+        "test-unsplash-key",
+      );
+      expect(directPage2).toEqual([]);
+      expect(unsplashCalls).toBe(0);
+
+      // 3. intent="search", page=1 with X-Ratelimit-Remaining <= 5 -> returns results cleanly, then fails open
+      remainingHeaderValue = "5";
+      const lowRemRes = await discoverWallpapers({
+        query: "dolomites sunrise",
+        intent: "search",
+        page: 1,
+        sources: ["wallhaven", "unsplash"],
+        strictAiFilter: false,
+      });
+      expect(unsplashCalls).toBe(1);
+      expect(lowRemRes.warnings).toHaveLength(0);
+      expect(lowRemRes.candidates.some((c) => c.provider === "unsplash")).toBe(true);
+      expect(isUnsplashInCooldown()).toBe(true);
+
+      // Subsequent search during cooldown makes 0 Unsplash calls and throws no error
+      const cooldownRes = await discoverWallpapers({
+        query: "iceland basalt",
+        intent: "search",
+        page: 1,
+        sources: ["wallhaven", "unsplash"],
+        strictAiFilter: false,
+      });
+      expect(unsplashCalls).toBe(1);
+      expect(cooldownRes.warnings).toHaveLength(0);
+      expect(cooldownRes.enabledProviders).not.toContain("unsplash");
+
+      // 4. Hourly sliding counter hard cap (40/hr)
+      resetProviderGovernors();
+      unsplashCalls = 0;
+      remainingHeaderValue = "45";
+      for (let i = 0; i < 40; i++) {
+        const items = await collectUnsplashCandidates(
+          { query: `alpine ridge ${i}`, intent: "search", page: 1 },
+          "test-unsplash-key",
+        );
+        expect(items).toHaveLength(1);
+      }
+      expect(unsplashCalls).toBe(40);
+      expect(getUnsplashRecentRequestCount()).toBe(40);
+
+      // 41st call within the hour is blocked cleanly with 0 upstream calls
+      const blocked41 = await collectUnsplashCandidates(
+        { query: "alpine ridge 41", intent: "search", page: 1 },
+        "test-unsplash-key",
+      );
+      expect(blocked41).toEqual([]);
+      expect(unsplashCalls).toBe(40);
+    } finally {
+      if (prevKey === undefined) delete process.env.UNSPLASH_ACCESS_KEY;
+      else process.env.UNSPLASH_ACCESS_KEY = prevKey;
+    }
+  });
+
+  it("prevents L3 cache & singleflight under-fill when a higher limit (42) follows a lower-limit fetch (24) on the same recipe", async () => {
+    let searchCalls = 0;
+    let releaseFirstCall!: () => void;
+    let gateFirstCall = false;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirstCall = resolve;
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        searchCalls++;
+        const callIndex = searchCalls;
+        if (gateFirstCall && callIndex === 1) {
+          await firstGate;
+        }
+        const sorting = new URL(url).searchParams.get("sorting");
+        const items =
+          sorting === "favorites"
+            ? makeWallhavenItems("obf", 24, 1)
+            : makeWallhavenItems("obr", 24, 1);
+        return new Response(JSON.stringify({ data: items }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const baseRecipe = {
+      query: "minimalism dark",
+      mediaProfile: "digital" as const,
+      tone: "oled" as const,
+      colorHex: "#000000",
+      sources: ["wallhaven"] as Array<"wallhaven">,
+      intent: "curated" as const,
+      strictAiFilter: false,
+    };
+
+    // 1. Sequential: For You fetches recipe at limit=24 (1 Wallhaven pass -> 24 cached)
+    const smallRes = await discoverWallpapers({ ...baseRecipe, limit: 24 });
+    expect(smallRes.candidates).toHaveLength(24);
+    expect(searchCalls).toBe(1);
+
+    // 2. Clicking OLED Black -> Pure Minimal requests same recipe at limit=42:
+    // MUST bypass the 24-limit L3 entry, run both Wallhaven passes, return 42, and upgrade the cache!
+    const largeRes = await discoverWallpapers({ ...baseRecipe, limit: 42 });
+    expect(largeRes.candidates).toHaveLength(42);
+    expect(searchCalls).toBe(3); // +2 passes for limit=42
+
+    // 3. Subsequent limit=42 and limit=24 calls both hit upgraded L3 cache (0 extra upstream calls)
+    const cached42 = await discoverWallpapers({ ...baseRecipe, limit: 42 });
+    const cached24 = await discoverWallpapers({ ...baseRecipe, limit: 24 });
+    expect(cached42.candidates).toHaveLength(42);
+    expect(cached24.candidates).toHaveLength(24);
+    expect(searchCalls).toBe(3);
+
+    // 4. Concurrent singleflight: in-flight limit=24 does NOT under-fill concurrent limit=42,
+    //    AND in-flight limit=42 DOES coalesce concurrent limit=24 without downgrading cache!
+    clearDiscoveryCache();
+    searchCalls = 0;
+    gateFirstCall = true;
+
+    const pSmall = discoverWallpapers({ ...baseRecipe, limit: 24 });
+    const pLarge = discoverWallpapers({ ...baseRecipe, limit: 42 });
+    const pCoalescedSmall = discoverWallpapers({ ...baseRecipe, limit: 24 });
+
+    // Wait for limit=42 (and its coalesced limit=24 follower) to finish BEFORE releasing slower limit=24
+    const [resLarge, resCoalescedSmall] = await Promise.all([pLarge, pCoalescedSmall]);
+    expect(resLarge.candidates).toHaveLength(42);
+    expect(resCoalescedSmall.candidates).toHaveLength(24);
+    // pSmall ran 1 search call (gated) + pLarge ran 2 search calls (shared with pCoalescedSmall)
+    expect(searchCalls).toBe(3);
+
+    // Release slower limit=24 -> must NOT downgrade the cached fetchedLimit=42 entry!
+    releaseFirstCall();
+    const resSmall = await pSmall;
+    expect(resSmall.candidates).toHaveLength(24);
+
+    const afterRace42 = await discoverWallpapers({ ...baseRecipe, limit: 42 });
+    expect(afterRace42.candidates).toHaveLength(42);
+    expect(searchCalls).toBe(3);
   });
 });

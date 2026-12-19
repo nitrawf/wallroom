@@ -2,33 +2,60 @@
 
 :root {
   color-scheme: dark;
-  --bg-void: #0b0c0e;
-  --bg-stage: #000000;
-  --bg-panel: #111317;
-  --bg-raised: #171a20;
-  --bg-recessed: #090a0c;
-  --border-hairline: #232730;
-  --border-strong: #343a47;
 
-  --ink-primary: #eceef2;
-  --ink-secondary: #a2aab8;
-  --ink-muted: #828b9c;
+  /* Warm Matte Gallery Neutrals */
+  --bg-canvas: #11100F;
+  --bg-stage: #090908;
+  --bg-surface: #181614;
+  --bg-surface-hover: #211F1C;
+  --bg-recessed: #141312;
 
-  --accent: #e5a044;
-  --accent-dim: rgba(229, 160, 68, 0.14);
-  --ok: #3ecf8e;
-  --ok-dim: rgba(62, 207, 142, 0.14);
-  --warn: #f0b44c;
-  --danger: #ef5b4c;
-  --danger-dim: rgba(239, 91, 76, 0.14);
-  --oled-mint: #22f59e;
+  /* Barely-There Archival Hairlines */
+  --border-subtle: rgba(243, 239, 234, 0.07);
+  --border-visible: rgba(243, 239, 234, 0.14);
+
+  /* Warm Alabaster & Stone Typography */
+  --ink-primary: #F3EFEA;
+  --ink-secondary: #A69F95;
+  --ink-muted: #847D74;
+  --ink-faint: #5C5750;
+
+  /* Monochrome Primary Action */
+  --cta-bg: #F3EFEA;
+  --cta-ink: #11100F;
+
+  /* Signature Leica-Dot Micro-Accent */
+  --accent-brass: #C8A878;
+  --accent-brass-dim: rgba(200, 168, 120, 0.14);
+
+  /* Desaturated Archival Semantics */
+  --ok: #7FB08E;
+  --ok-dim: rgba(127, 176, 142, 0.12);
+  --warn: #C9A461;
+  --danger: #C76B62;
+  --danger-dim: rgba(199, 107, 98, 0.12);
+
+  /* Legacy variable aliases for Darkroom & SavedView seamless inheritance */
+  --bg-void: var(--bg-canvas);
+  --bg-deep: var(--bg-canvas);
+  --bg-panel: var(--bg-surface);
+  --bg-elevated: var(--bg-surface);
+  --bg-raised: var(--bg-surface-hover);
+  --border-hairline: var(--border-subtle);
+  --border-strong: var(--border-visible);
+  --accent: var(--accent-brass);
+  --accent-dim: var(--accent-brass-dim);
+  --accent-soft: var(--accent-brass-dim);
+  --oled-mint: var(--ok);
+  --font-display: var(--font-serif);
+  --font-inter: var(--font-sans);
 }
 
 @layer base {
   html,
   body {
-    font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
-    background-color: var(--bg-void);
+    font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
     color: var(--ink-primary);
   }
 
@@ -37,13 +64,39 @@
   }
 }
 
+.font-serif,
 .font-display {
-  font-family: var(--font-display), var(--font-inter), sans-serif;
+  font-family: var(--font-serif), Georgia, "Times New Roman", serif;
+  font-optical-sizing: auto;
+}
+
+.font-sans {
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
 }
 
 .font-mono-tabular {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums slashed-zero;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Precision instrument range slider */
@@ -63,7 +116,7 @@ input[type="range"].wr-slider:focus {
 input[type="range"].wr-slider::-webkit-slider-runnable-track {
   height: 3px;
   border-radius: 2px;
-  background: var(--border-strong);
+  background: var(--border-visible);
 }
 
 input[type="range"].wr-slider::-webkit-slider-thumb {
@@ -74,13 +127,13 @@ input[type="range"].wr-slider::-webkit-slider-thumb {
   margin-top: -5px;
   border-radius: 2px;
   background: var(--ink-primary);
-  border: 1px solid #000000;
+  border: 1px solid var(--bg-stage);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
   transition: transform 0.08s ease, background-color 0.12s ease;
 }
 
 input[type="range"].wr-slider:hover::-webkit-slider-thumb {
-  background: var(--accent);
+  background: var(--accent-brass);
 }
 
 input[type="range"].wr-slider:active::-webkit-slider-thumb {
@@ -90,7 +143,7 @@ input[type="range"].wr-slider:active::-webkit-slider-thumb {
 input[type="range"].wr-slider::-moz-range-track {
   height: 3px;
   border-radius: 2px;
-  background: var(--border-strong);
+  background: var(--border-visible);
 }
 
 input[type="range"].wr-slider::-moz-range-thumb {
@@ -98,34 +151,34 @@ input[type="range"].wr-slider::-moz-range-thumb {
   height: 13px;
   border-radius: 2px;
   background: var(--ink-primary);
-  border: 1px solid #000000;
+  border: 1px solid var(--bg-stage);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
 }
 
-/* Subtle darkroom scrollbar */
+/* Subtle warm darkroom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-void);
+  background: var(--bg-canvas);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #272b34;
+  background: #2B2824;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a404e;
+  background: #3E3A34;
 }
 
 /* Precision light-table subtle calibration grid for empty stage */
 .wr-darkroom-grid {
-  background-color: #000000;
+  background-color: var(--bg-stage);
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+    linear-gradient(to right, rgba(243, 239, 234, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(243, 239, 234, 0.025) 1px, transparent 1px);
   background-size: 32px 32px;
 }

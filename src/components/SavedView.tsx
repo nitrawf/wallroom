@@ -1,9 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  Ban,
-  Bookmark,
   Download,
   ExternalLink,
   Loader2,
@@ -14,7 +12,7 @@ import {
 } from "lucide-react";
 import type { BlocklistState, PinnedRecord } from "@/lib/types";
 
-interface SavedViewProps {
+export interface SavedViewProps {
   pins: PinnedRecord[];
   blocklist: BlocklistState;
   onDownloadPinned: (pin: PinnedRecord) => Promise<void>;
@@ -22,6 +20,26 @@ interface SavedViewProps {
   onRemovePin: (uid: string) => void;
   onUnblockUid: (uid: string) => void;
   onUnblockDhash: (dhash: string) => void;
+}
+
+function formatReasonLabel(reason?: string): string {
+  if (!reason) return "";
+  switch (reason) {
+    case "ai_slop":
+      return "AI-generated";
+    case "blurry_upscaled":
+      return "Soft or upscaled";
+    case "compression_artifacts":
+      return "Artifacts";
+    case "not_my_taste":
+      return "Not for me";
+    case "cluttered_wallpaper":
+      return "Too cluttered";
+    case "off_topic":
+      return "Wrong mood";
+    default:
+      return reason.replace(/_/g, " ");
+  }
 }
 
 export function SavedView({
@@ -42,128 +60,153 @@ export function SavedView({
   const coveredDhashes = new Set(entries.map((e) => e.dhash).filter(Boolean));
   const orphanDhashes = blocklist.dhashes.filter((d) => !coveredDhashes.has(d));
 
+  useEffect(() => {
+    if (!previewPin) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPreviewPin(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewPin]);
+
+  const hiddenCount = entries.length + legacyUids.length;
+
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-void)] p-5">
-      <div className="mx-auto max-w-[1200px] space-y-8">
+    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
+      <div className="mx-auto max-w-[1600px] space-y-12 px-4 py-8 sm:px-6 sm:py-10 lg:px-10">
         {/* Saved Wallpapers */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
-            <div className="flex items-center gap-2">
-              <Bookmark className="h-4 w-4 text-[var(--ok)]" />
-              <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                Saved Wallpapers
-              </h2>
-              <span className="font-mono-tabular rounded-[3px] bg-[var(--bg-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+            <div className="flex items-baseline gap-3">
+              <h1 className="font-serif text-[26px] leading-tight font-normal tracking-[-0.02em] text-[var(--ink-primary)]">
+                Saved
+              </h1>
+              <span className="font-mono-tabular text-xs text-[var(--ink-muted)]">
                 {pins.length}
               </span>
             </div>
-            <span className="text-[11px] text-[var(--ink-muted)]">
-              Stored locally in your browser · click any image to preview
-            </span>
+            <p className="text-[12px] text-[var(--ink-muted)]">
+              Stored locally in your browser
+            </p>
           </div>
 
           {pins.length === 0 ? (
-            <div className="rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel)] p-8 text-center text-xs text-[var(--ink-muted)]">
-              No saved wallpapers yet. Bookmark any wallpaper while curating to keep it here across sessions.
+            <div className="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-14 text-center">
+              <p className="font-serif text-[19px] font-normal text-[var(--ink-primary)]">
+                No saved wallpapers yet.
+              </p>
+              <p className="mt-1.5 text-[13px] text-[var(--ink-muted)]">
+                Bookmark any piece while browsing to keep it here across sessions.
+              </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 2xl:grid-cols-4">
               {pins.map((pin) => {
                 const isDownloading = downloadingUid === pin.uid;
                 return (
                   <article
                     key={pin.uid}
-                    className="overflow-hidden rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-panel)]"
+                    className="group relative aspect-video overflow-hidden rounded-[4px] bg-[var(--bg-stage)] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100"
                   >
                     {pin.thumbUrl ? (
                       <button
                         type="button"
                         onClick={() => setPreviewPin(pin)}
-                        className="relative block aspect-video w-full overflow-hidden bg-black text-left"
+                        aria-label={`Preview ${pin.name}`}
+                        className="block h-full w-full text-left focus:outline-none"
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={pin.thumbUrl}
                           alt={pin.name}
-                          className="h-full w-full object-cover transition-transform duration-300 hover:scale-[1.03]"
+                          loading="lazy"
+                          className="h-full w-full object-cover"
                         />
-                        {pin.totalScore !== undefined && (
-                          <span className="font-mono-tabular absolute top-2 right-2 rounded-full bg-black/80 px-2 py-0.5 text-[10px] font-semibold text-[var(--ok)]">
-                            {Math.round(pin.totalScore)}
-                          </span>
-                        )}
                       </button>
                     ) : (
-                      <div className="flex aspect-video items-center justify-center bg-[var(--bg-recessed)] font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-                        Local import
+                      <div className="font-mono-tabular flex h-full w-full items-center justify-center bg-[var(--bg-recessed)] text-[11px] text-[var(--ink-muted)]">
+                        Local print
                       </div>
                     )}
 
-                    <div className="space-y-2.5 p-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                            {pin.name}
-                          </div>
-                          <div className="font-mono-tabular truncate text-[10px] text-[var(--ink-muted)]">
-                            {pin.provider}
-                            {pin.width && pin.height
-                              ? ` · ${pin.width}×${pin.height}`
-                              : ""}
-                          </div>
+                    {/* Isolated top-right remove button (hover/focus on desktop; mobile stays unobstructed) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemovePin(pin.uid);
+                      }}
+                      aria-label={`Remove ${pin.name} from Saved`}
+                      title="Remove from Saved"
+                      className="absolute top-2.5 right-2.5 z-10 hidden h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] opacity-0 backdrop-blur-sm transition-opacity duration-200 hover:border-white/25 hover:text-[var(--ink-primary)] sm:flex sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+
+                    {/* Soft bottom vignette (hover/focus on desktop; mobile stays pure artwork) */}
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 hidden items-end justify-between gap-3 bg-gradient-to-t from-[#0D0C0B]/88 via-[#0D0C0B]/30 to-transparent px-3.5 pt-12 pb-3 opacity-0 transition-opacity duration-200 sm:flex sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                          {pin.name}
                         </div>
-                        {pin.sourceUrl && (
-                          <a
-                            href={pin.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-[var(--ink-muted)] hover:text-[var(--accent)]"
-                            title="Open original source"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        )}
+                        <div className="font-mono-tabular truncate text-[11px] text-[var(--ink-secondary)]">
+                          {pin.width && pin.height
+                            ? `${pin.width} × ${pin.height} · `
+                            : ""}
+                          <span className="capitalize">{pin.provider}</span>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
                         {pin.remoteUrl && (
                           <button
                             type="button"
                             disabled={isDownloading}
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setDownloadingUid(pin.uid);
                               void onDownloadPinned(pin).finally(() =>
                                 setDownloadingUid(null)
                               );
                             }}
-                            className="flex flex-1 items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-50"
+                            aria-label={`Download ${pin.name}`}
+                            title="Download original"
+                            className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-primary)] backdrop-blur-sm transition-colors hover:border-white/25 hover:bg-[#181614] disabled:opacity-50"
                           >
                             {isDownloading ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
                             ) : (
-                              <Download className="h-3 w-3" />
+                              <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
                             )}
-                            <span>Download</span>
                           </button>
                         )}
                         {pin.remoteUrl && (
                           <button
                             type="button"
-                            onClick={() => onOpenPinnedInDarkroom(pin)}
-                            className="flex items-center justify-center rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-1.5 text-[var(--ink-secondary)] hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenPinnedInDarkroom(pin);
+                            }}
+                            aria-label={`Open ${pin.name} in Darkroom`}
                             title="Open in Darkroom"
+                            className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] backdrop-blur-sm transition-colors hover:border-white/25 hover:text-[var(--ink-primary)]"
                           >
-                            <Sliders className="h-3.5 w-3.5" />
+                            <Sliders className="h-3.5 w-3.5" strokeWidth={1.7} />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onRemovePin(pin.uid)}
-                          className="flex items-center gap-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--danger)]/60 hover:text-[var(--danger)]"
-                          title="Remove from Saved"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                        {pin.sourceUrl && (
+                          <a
+                            href={pin.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`Open original source for ${pin.name}`}
+                            title="Open original source"
+                            className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] backdrop-blur-sm transition-colors hover:border-white/25 hover:text-[var(--ink-primary)]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </a>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -173,38 +216,37 @@ export function SavedView({
           )}
         </section>
 
-        {/* Human-Readable Hidden Wallpapers */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
-            <div className="flex items-center gap-2">
-              <Ban className="h-4 w-4 text-[var(--danger)]" />
-              <h2 className="font-display text-sm font-semibold text-[var(--ink-primary)]">
-                Hidden Wallpapers
+        {/* Hidden Wallpapers */}
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+            <div className="flex items-baseline gap-2.5">
+              <h2 className="font-serif text-[20px] font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
+                Hidden
               </h2>
-              <span className="font-mono-tabular rounded-[3px] bg-[var(--bg-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
-                {entries.length + legacyUids.length} hidden
+              <span className="font-mono-tabular text-xs text-[var(--ink-muted)]">
+                {hiddenCount}
               </span>
             </div>
-            <span className="text-[11px] text-[var(--ink-muted)]">
-              Restoring unblocks both the wallpaper and its duplicate fingerprint
-            </span>
+            <p className="text-[12px] text-[var(--ink-muted)]">
+              Restoring brings back both the image and its duplicate fingerprint
+            </p>
           </div>
 
           {entries.length === 0 && legacyUids.length === 0 && orphanDhashes.length === 0 ? (
-            <div className="rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel)] p-6 text-center text-xs text-[var(--ink-muted)]">
-              Nothing hidden yet. Wallpapers you hide are remembered by both ID and visual fingerprint so reposts never reappear.
+            <div className="rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-8 text-center text-[13px] text-[var(--ink-muted)]">
+              Nothing hidden yet. Pieces you hide stay out of your feed automatically.
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-4">
               {entries.length > 0 && (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {entries.map((ent) => (
                     <div
                       key={ent.uid}
-                      className="flex items-center gap-3 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-2"
+                      className="flex items-center gap-3 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
                     >
                       {ent.thumbUrl ? (
-                        <div className="h-12 w-20 shrink-0 overflow-hidden rounded-[3px] bg-black opacity-70">
+                        <div className="h-12 w-20 shrink-0 overflow-hidden rounded-[3px] bg-[var(--bg-stage)] opacity-75 ring-1 ring-inset ring-white/[0.05]">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
                             src={ent.thumbUrl}
@@ -213,27 +255,27 @@ export function SavedView({
                           />
                         </div>
                       ) : (
-                        <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded-[3px] bg-[var(--bg-recessed)] font-mono-tabular text-[9px] text-[var(--ink-muted)]">
+                        <div className="font-mono-tabular flex h-12 w-20 shrink-0 items-center justify-center rounded-[3px] bg-[var(--bg-recessed)] text-[10px] text-[var(--ink-muted)]">
                           Hidden
                         </div>
                       )}
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                        <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
                           {ent.title || ent.uid}
                         </div>
                         {ent.reason && (
-                          <div className="text-[10px] text-[var(--ink-muted)] capitalize">
-                            Reason: {ent.reason.replace(/_/g, " ")}
+                          <div className="text-[11px] text-[var(--ink-muted)]">
+                            {formatReasonLabel(ent.reason)}
                           </div>
                         )}
                       </div>
                       <button
                         type="button"
                         onClick={() => onUnblockUid(ent.uid)}
-                        className="flex shrink-0 items-center gap-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] text-[var(--accent)] hover:border-[var(--accent)]/60"
+                        className="flex shrink-0 items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                       >
-                        <Undo2 className="h-3 w-3" />
-                        Restore
+                        <Undo2 className="h-3 w-3" strokeWidth={1.7} />
+                        <span>Restore</span>
                       </button>
                     </div>
                   ))}
@@ -243,15 +285,15 @@ export function SavedView({
               {(legacyUids.length > 0 || orphanDhashes.length > 0) && (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   {legacyUids.length > 0 && (
-                    <div className="space-y-1.5 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-3">
-                      <div className="font-mono-tabular text-[10px] tracking-wider text-[var(--ink-muted)] uppercase">
-                        Other Hidden IDs ({legacyUids.length})
+                    <div className="space-y-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                      <div className="font-mono-tabular text-[10px] tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                        Other hidden items ({legacyUids.length})
                       </div>
                       <div className="max-h-44 space-y-1 overflow-y-auto">
                         {legacyUids.map((uid) => (
                           <div
                             key={uid}
-                            className="flex items-center justify-between gap-2 rounded-[3px] bg-[var(--bg-recessed)] px-2 py-1"
+                            className="flex items-center justify-between gap-2 rounded-[4px] bg-[var(--bg-recessed)] px-2.5 py-1.5"
                           >
                             <span className="font-mono-tabular truncate text-[11px] text-[var(--ink-secondary)]">
                               {uid}
@@ -259,7 +301,7 @@ export function SavedView({
                             <button
                               type="button"
                               onClick={() => onUnblockUid(uid)}
-                              className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+                              className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent-brass)] hover:underline"
                             >
                               <Undo2 className="h-3 w-3" />
                               Restore
@@ -271,15 +313,15 @@ export function SavedView({
                   )}
 
                   {orphanDhashes.length > 0 && (
-                    <div className="space-y-1.5 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-3">
-                      <div className="font-mono-tabular text-[10px] tracking-wider text-[var(--ink-muted)] uppercase">
-                        Visual Fingerprints ({orphanDhashes.length})
+                    <div className="space-y-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+                      <div className="font-mono-tabular text-[10px] tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                        Visual fingerprints ({orphanDhashes.length})
                       </div>
                       <div className="max-h-44 space-y-1 overflow-y-auto">
                         {orphanDhashes.map((dh) => (
                           <div
                             key={dh}
-                            className="flex items-center justify-between gap-2 rounded-[3px] bg-[var(--bg-recessed)] px-2 py-1"
+                            className="flex items-center justify-between gap-2 rounded-[4px] bg-[var(--bg-recessed)] px-2.5 py-1.5"
                           >
                             <span className="font-mono-tabular text-[11px] text-[var(--ink-secondary)]">
                               {dh}
@@ -287,7 +329,7 @@ export function SavedView({
                             <button
                               type="button"
                               onClick={() => onUnblockDhash(dh)}
-                              className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+                              className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent-brass)] hover:underline"
                             >
                               <Undo2 className="h-3 w-3" />
                               Restore
@@ -311,15 +353,15 @@ export function SavedView({
           aria-modal="true"
           aria-label={previewPin.name}
           onClick={() => setPreviewPin(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-black/92 p-6 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 bg-[var(--bg-stage)]/96 p-6 backdrop-blur-md"
         >
           <button
             type="button"
             aria-label="Close saved preview"
             onClick={() => setPreviewPin(null)}
-            className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-black/80 text-white hover:border-white/40"
+            className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/80 text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
 
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -327,31 +369,69 @@ export function SavedView({
             src={previewPin.remoteUrl || previewPin.thumbUrl}
             alt={previewPin.name}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[78vh] max-w-[92vw] rounded-[6px] border border-white/15 object-contain shadow-2xl"
+            className="max-h-[76vh] max-w-[92vw] object-contain shadow-[0_28px_90px_rgba(0,0,0,0.88)]"
           />
 
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex flex-wrap items-center gap-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-panel)] px-4 py-2 text-xs"
+            className="flex flex-wrap items-center justify-center gap-3 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-2.5 text-xs"
           >
-            <span className="font-medium text-[var(--ink-primary)]">
+            <span className="font-serif text-[16px] font-normal text-[var(--ink-primary)]">
               {previewPin.name}
             </span>
             {previewPin.width && previewPin.height && (
-              <span className="font-mono-tabular text-[var(--ink-muted)]">
-                {previewPin.width}×{previewPin.height}
+              <span className="font-mono-tabular text-[11.5px] text-[var(--ink-muted)]">
+                {previewPin.width} × {previewPin.height}
               </span>
             )}
-            {previewPin.remoteUrl && (
+            <div className="flex items-center gap-1.5 pl-1">
+              {previewPin.remoteUrl && (
+                <button
+                  type="button"
+                  disabled={downloadingUid === previewPin.uid}
+                  onClick={() => {
+                    const target = previewPin;
+                    setDownloadingUid(target.uid);
+                    void onDownloadPinned(target).finally(() =>
+                      setDownloadingUid(null)
+                    );
+                  }}
+                  className="flex items-center gap-1.5 rounded-[5px] bg-[var(--cta-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {downloadingUid === previewPin.uid ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  )}
+                  <span>Download</span>
+                </button>
+              )}
+              {previewPin.remoteUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = previewPin;
+                    setPreviewPin(null);
+                    onOpenPinnedInDarkroom(target);
+                  }}
+                  className="flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                >
+                  <Sliders className="h-3.5 w-3.5" strokeWidth={1.7} />
+                  <span>Darkroom</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void onDownloadPinned(previewPin)}
-                className="flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 py-1 font-semibold text-black"
+                onClick={() => {
+                  onRemovePin(previewPin.uid);
+                  setPreviewPin(null);
+                }}
+                aria-label="Remove from Saved"
+                className="flex items-center justify-center rounded-[5px] border border-[var(--border-subtle)] p-1.5 text-[var(--ink-muted)] transition-colors hover:border-[var(--danger)]/45 hover:text-[var(--danger)]"
               >
-                <Download className="h-3.5 w-3.5" />
-                Download
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
               </button>
-            )}
+            </div>
           </div>
         </div>
       )}

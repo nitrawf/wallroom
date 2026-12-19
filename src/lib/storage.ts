@@ -1,6 +1,9 @@
 import type {
+  AspectRatioId,
   BlockedRecord,
   BlocklistState,
+  CachedAuditRecord,
+  DisplayPrefs,
   EntityReputationRecord,
   ExplicitFeedbackReason,
   FeedbackEventRecord,
@@ -8,10 +11,11 @@ import type {
   MediaProfile,
   PairwisePrefRecord,
   PinnedRecord,
+  QualityReport,
 } from "./types";
 
 const DB_NAME = "wallroom-db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_PINS = "pins";
 const STORE_BLOCKLIST = "blocklist";
@@ -19,6 +23,7 @@ const STORE_FEEDBACK_EVENTS = "feedback_events";
 const STORE_PAIRWISE_PREFS = "pairwise_prefs";
 const STORE_ENTITY_REPUTATION = "entity_reputation";
 const STORE_LEARNED_MODELS = "learned_models";
+const STORE_AUDIT_CACHE = "audit_cache";
 
 const BLOCKLIST_RECORD_ID = "default";
 
@@ -28,9 +33,14 @@ const LS_FEEDBACK_EVENTS_KEY = "wallroom:feedback_events";
 const LS_PAIRWISE_PREFS_KEY = "wallroom:pairwise_prefs";
 const LS_ENTITY_REPUTATION_KEY = "wallroom:entity_reputation";
 const LS_LEARNED_MODELS_KEY = "wallroom:learned_models";
+const LS_DISPLAY_PREFS_KEY = "wallroom:display_prefs_v1";
 
 const MAX_FEEDBACK_EVENTS = 2000;
 const MAX_PAIRWISE_PREFS = 1500;
+const MAX_AUDIT_CACHE_ENTRIES = 1000;
+const AUDIT_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+const VALID_DISPLAY_ASPECTS = new Set<AspectRatioId>(["16:9", "16:10", "21:9", "9:19.5"]);
 
 // In-memory fallback used in SSR, Node tests, or restricted private-browsing contexts
 const memoryPins = new Map<string, PinnedRecord>();
@@ -39,6 +49,7 @@ const memoryFeedbackEvents = new Map<string, FeedbackEventRecord>();
 const memoryPairwisePrefs = new Map<string, PairwisePrefRecord>();
 const memoryEntityReputations = new Map<string, EntityReputationRecord>();
 const memoryLearnedModels = new Map<MediaProfile | "global_taste", LearnedProfileModel>();
+const memoryAuditCache = new Map<string, CachedAuditRecord>();
 
 let storageResetEpoch = 0;
 
@@ -195,6 +206,22 @@ function openDb(): Promise<IDBDatabase> {
       reject(new Error("IndexedDB unavailable"));
       return;
     }
+    let settled = false;
+    const timer =
+      typeof setTimeout !== "undefined"
+        ? setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              reject(new Error("IndexedDB open timed out"));
+            }
+          }, 3000)
+        : null;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      fn();
+    };
     try {
       const req = globalThis.indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
@@ -217,11 +244,24 @@ function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(STORE_LEARNED_MODELS)) {
           db.createObjectStore(STORE_LEARNED_MODELS, { keyPath: "profileKey" });
         }
+        if (!db.objectStoreNames.contains(STORE_AUDIT_CACHE)) {
+          const auditStore = db.createObjectStore(STORE_AUDIT_CACHE, { keyPath: "uid" });
+          auditStore.createIndex("cachedAt", "cachedAt", { unique: false });
+        }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error ?? new Error("Failed to open IndexedDB"));
+      req.onblocked = () => {
+        finish(() => reject(new Error("IndexedDB upgrade blocked by another tab")));
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+        };
+        finish(() => resolve(db));
+      };
+      req.onerror = () => finish(() => reject(req.error ?? new Error("Failed to open IndexedDB")));
     } catch (err) {
-      reject(err);
+      finish(() => reject(err));
     }
   });
 }
@@ -1101,6 +1141,196 @@ export async function saveLearnedModel(model: LearnedProfileModel): Promise<void
 }
 
 // ---------------------------------------------------------------------------
+// L1b Client Audit Report Cache (IndexedDB + memory fallback, 1000 LRU, 24h TTL)
+// Stores JSON QualityReport ONLY — NEVER Blobs or binary buffers.
+// ---------------------------------------------------------------------------
+
+function cloneJsonAuditReport(report: QualityReport): QualityReport {
+  const sanitized = JSON.stringify(report, (key, value: unknown) => {
+    if (key === "blob" || key === "objectUrl" || key === "imageBitmap" || key === "buffer") {
+      return undefined;
+    }
+    if (typeof Blob !== "undefined" && value instanceof Blob) {
+      return undefined;
+    }
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      return undefined;
+    }
+    return value;
+  });
+  return JSON.parse(sanitized) as QualityReport;
+}
+
+export async function loadCachedAuditReport(uid: string): Promise<QualityReport | null> {
+  const cleanUid = (uid ?? "").trim();
+  if (!cleanUid) return null;
+  const now = Date.now();
+
+  if (hasIndexedDB()) {
+    try {
+      const row = await withStore<CachedAuditRecord | undefined>(
+        STORE_AUDIT_CACHE,
+        "readonly",
+        (s) => s.get(cleanUid),
+      );
+      if (!row || !row.report || typeof row.cachedAt !== "number") {
+        return null;
+      }
+      if (now - row.cachedAt > AUDIT_CACHE_TTL_MS) {
+        // Best-effort expire cleanup
+        void enqueueWrite(async () => {
+          try {
+            await withStore(STORE_AUDIT_CACHE, "readwrite", (s) => s.delete(cleanUid));
+          } catch {
+            // ignore
+          }
+        });
+        return null;
+      }
+      return row.report;
+    } catch {
+      // fall through to memory fallback
+    }
+  }
+
+  const mem = memoryAuditCache.get(cleanUid);
+  if (!mem) return null;
+  if (now - mem.cachedAt > AUDIT_CACHE_TTL_MS) {
+    memoryAuditCache.delete(cleanUid);
+    return null;
+  }
+  return mem.report;
+}
+
+export async function saveCachedAuditReport(uid: string, report: QualityReport): Promise<void> {
+  const cleanUid = (uid ?? "").trim();
+  if (!cleanUid || !report) return;
+
+  return enqueueWrite(async () => {
+    const entry: CachedAuditRecord = {
+      uid: cleanUid,
+      report: cloneJsonAuditReport(report),
+      cachedAt: Date.now(),
+    };
+
+    if (hasIndexedDB()) {
+      try {
+        await withStoresTx([STORE_AUDIT_CACHE], "readwrite", (tx) => {
+          const store = tx.objectStore(STORE_AUDIT_CACHE);
+          store.put(entry);
+          const countReq = store.count();
+          countReq.onsuccess = () => {
+            const excess = (countReq.result ?? 0) - MAX_AUDIT_CACHE_ENTRIES;
+            if (excess <= 0) return;
+            let removed = 0;
+            const idx = store.index("cachedAt");
+            const cursorReq = idx.openKeyCursor(null, "next");
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (!cursor || removed >= excess) return;
+              store.delete(cursor.primaryKey);
+              removed++;
+              cursor.continue();
+            };
+          };
+        });
+        return;
+      } catch {
+        // fall through to memory fallback
+      }
+    }
+
+    memoryAuditCache.delete(cleanUid);
+    memoryAuditCache.set(cleanUid, entry);
+    if (memoryAuditCache.size > MAX_AUDIT_CACHE_ENTRIES) {
+      // Stable sort by cachedAt ascending preserves insertion order on ties
+      const ordered = Array.from(memoryAuditCache.values()).sort(
+        (a, b) => a.cachedAt - b.cachedAt,
+      );
+      const excess = ordered.length - MAX_AUDIT_CACHE_ENTRIES;
+      for (let i = 0; i < excess; i++) {
+        memoryAuditCache.delete(ordered[i].uid);
+      }
+    }
+  });
+}
+
+export async function clearAuditCache(): Promise<void> {
+  return enqueueWrite(async () => {
+    if (hasIndexedDB()) {
+      try {
+        await withStore(STORE_AUDIT_CACHE, "readwrite", (s) => s.clear());
+      } catch {
+        // fall through to clear memory fallback too
+      }
+    }
+    memoryAuditCache.clear();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Display Preferences (localStorage with safe SSR/Node guards)
+// ---------------------------------------------------------------------------
+
+export function loadDisplayPrefs(): DisplayPrefs | null {
+  const ls = getLocalStorage();
+  if (!ls) return null;
+  try {
+    const raw = ls.getItem(LS_DISPLAY_PREFS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const aspectRatio = parsed.aspectRatio;
+    const minResolution = parsed.minResolution;
+    if (
+      typeof aspectRatio !== "string" ||
+      !VALID_DISPLAY_ASPECTS.has(aspectRatio as AspectRatioId)
+    ) {
+      return null;
+    }
+    if (minResolution !== "4k" && minResolution !== "2k") {
+      return null;
+    }
+    const autoDetected =
+      typeof parsed.autoDetected === "boolean" ? parsed.autoDetected : undefined;
+    return {
+      aspectRatio: aspectRatio as AspectRatioId,
+      minResolution,
+      ...(autoDetected !== undefined ? { autoDetected } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveDisplayPrefs(prefs: DisplayPrefs): void {
+  if (!prefs || !VALID_DISPLAY_ASPECTS.has(prefs.aspectRatio)) return;
+  if (prefs.minResolution !== "4k" && prefs.minResolution !== "2k") return;
+  const ls = getLocalStorage();
+  if (!ls) return;
+  try {
+    const clean = {
+      aspectRatio: prefs.aspectRatio,
+      minResolution: prefs.minResolution,
+      ...(typeof prefs.autoDetected === "boolean" ? { autoDetected: prefs.autoDetected } : {}),
+    };
+    ls.setItem(LS_DISPLAY_PREFS_KEY, JSON.stringify(clean));
+  } catch {
+    // Private browsing or quota exceeded
+  }
+}
+
+export function clearDisplayPrefs(): void {
+  const ls = getLocalStorage();
+  if (!ls) return;
+  try {
+    ls.removeItem(LS_DISPLAY_PREFS_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Clear / Reset Helpers
 // ---------------------------------------------------------------------------
 
@@ -1155,5 +1385,6 @@ export function resetMemoryStorage(): void {
   memoryPairwisePrefs.clear();
   memoryEntityReputations.clear();
   memoryLearnedModels.clear();
+  memoryAuditCache.clear();
   storageResetEpoch++;
 }

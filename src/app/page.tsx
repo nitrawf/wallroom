@@ -2,12 +2,24 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Undo2, X } from "lucide-react";
-import { CuratorView } from "@/components/CuratorView";
+import {
+  CuratorView,
+  type DiscoveryExternalCommand,
+} from "@/components/CuratorView";
 import { InspectorRail } from "@/components/InspectorRail";
 import { LearningInspectorDrawer } from "@/components/LearningInspectorDrawer";
 import { LightTableCanvas } from "@/components/LightTableCanvas";
 import { SavedView } from "@/components/SavedView";
-import { TopBar, type AppTab } from "@/components/TopBar";
+import {
+  TopBar,
+  type AppTab,
+  type TopBarQuickMood,
+} from "@/components/TopBar";
+import {
+  clearRecentSearches,
+  loadRecentSearches,
+} from "@/lib/discovery/clientCache";
+import { getQuickMoodCollections } from "@/lib/discovery/collections";
 import { GRADE_PRESETS, getLayoutById } from "@/lib/layouts";
 import { getLearningSummary } from "@/lib/learning/engine";
 import { buildOklabLut } from "@/lib/oklab";
@@ -115,6 +127,37 @@ export default function WallroomPage() {
   const [learningDrawerOpen, setLearningDrawerOpen] = useState(false);
   const [feedbackCount, setFeedbackCount] = useState(0);
   const [learningRevision, setLearningRevision] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [discoveryCommand, setDiscoveryCommand] =
+    useState<DiscoveryExternalCommand | null>(null);
+  const cmdSeqRef = useRef(0);
+
+  const dispatchDiscoveryCommand = useCallback(
+    (
+      cmd:
+        | { kind: "search"; query: string }
+        | { kind: "color"; hex: string }
+        | { kind: "mood"; collectionId: string }
+        | { kind: "reset_home" }
+    ) => {
+      cmdSeqRef.current += 1;
+      setActiveTab("curate");
+      setDiscoveryCommand({ ...cmd, seq: cmdSeqRef.current });
+    },
+    []
+  );
+
+  const quickMoods = useMemo<TopBarQuickMood[]>(
+    () =>
+      getQuickMoodCollections().map((c) => ({
+        id: c.id,
+        label: c.label,
+        subtitle: c.subtitle,
+        query: c.recipe.query,
+      })),
+    []
+  );
 
   // Optional Darkroom state (moved cleanly to the back)
   const [theme, setTheme] = useState<ThemePaletteSpec>(() =>
@@ -209,8 +252,9 @@ export default function WallroomPage() {
     };
   }, []);
 
-  // Load persisted pins, blocklist & learning signal count
+  // Load persisted pins, blocklist, learning count & recent searches
   useEffect(() => {
+    setRecentSearches(loadRecentSearches());
     let alive = true;
     Promise.all([loadPins(), loadBlocklist(), getLearningSummary()])
       .then(([loadedPins, loadedBl, summary]) => {
@@ -820,11 +864,10 @@ export default function WallroomPage() {
         reason === "not_my_taste" && opts?.onUpgradeReason
           ? (
               [
-                { reason: "ai_slop", label: "AI Slop" },
-                { reason: "blurry_upscaled", label: "Blurry" },
+                { reason: "ai_slop", label: "AI-generated" },
+                { reason: "blurry_upscaled", label: "Soft or upscaled" },
                 { reason: "compression_artifacts", label: "Artifacts" },
-                { reason: "cluttered_wallpaper", label: "Cluttered" },
-                { reason: "off_topic", label: "Off-Topic" },
+                { reason: "off_topic", label: "Wrong mood" },
               ] as Array<{ reason: ExplicitFeedbackReason; label: string }>
             ).map((item) => ({
               reason: item.reason,
@@ -844,8 +887,8 @@ export default function WallroomPage() {
 
       const labelText =
         reason !== "not_my_taste"
-          ? `Flagged (${reason.replace(/_/g, " ")}) & hidden`
-          : `Hidden · Why?`;
+          ? "Hidden · Taste updated"
+          : "Hidden · Tell us why?";
 
       showToast(labelText, {
         undoLabel: "Undo",
@@ -934,7 +977,7 @@ export default function WallroomPage() {
   }, [activeItem, harmonize, showToast, theme.id, theme.palette]);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-void)]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -944,15 +987,34 @@ export default function WallroomPage() {
         feedbackCount={feedbackCount}
         onOpenLearningInspector={() => setLearningDrawerOpen(true)}
         onUploadFiles={(files) => void handleUploadFiles(files, "upload")}
+        searchQuery={searchQuery}
+        onSearchSubmit={(q) => dispatchDiscoveryCommand({ kind: "search", query: q })}
+        onSelectColorSearch={(hex) =>
+          dispatchDiscoveryCommand({ kind: "color", hex })
+        }
+        onSelectQuickMood={(collectionId) =>
+          dispatchDiscoveryCommand({ kind: "mood", collectionId })
+        }
+        quickMoods={quickMoods}
+        recentSearches={recentSearches}
+        onClearRecentSearches={() => {
+          clearRecentSearches();
+          setRecentSearches([]);
+        }}
+        onResetHome={() => dispatchDiscoveryCommand({ kind: "reset_home" })}
       />
 
-      {/* Primary View: Search-First 4K Wallpaper Curator (pauses worker queue when hidden!) */}
+      {/* Primary View: Discovery-First 4K Gallery (pauses worker queue when hidden!) */}
       <div className={activeTab === "curate" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <CuratorView
           isActive={activeTab === "curate"}
           learningRevision={learningRevision}
           pinnedUids={pinnedUidSet}
+          pins={pins}
           blocklist={blocklist}
+          externalCommand={discoveryCommand}
+          onActiveSearchChange={setSearchQuery}
+          onRecentSearchesChange={setRecentSearches}
           onTogglePin={(cand, score, dhash, profile) =>
             void handleTogglePinCandidate(cand, score, dhash, profile)
           }
@@ -1081,16 +1143,16 @@ export default function WallroomPage() {
         onNotify={(msg) => showToast(msg)}
       />
 
-      {/* Ephemeral Toast with 1-Click Reason Upgrades & Undo */}
+      {/* Calm Warm Darkroom Toast with Optional Reason Chips & Undo */}
       {toast && (
         <div
           key={toast.id}
           role="status"
-          className="fixed bottom-4 left-1/2 z-50 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3.5 py-2 text-xs text-[var(--ink-primary)] shadow-[0_12px_36px_rgba(0,0,0,0.85)]"
+          className="fixed bottom-5 left-1/2 z-50 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)] shadow-[0_18px_48px_rgba(0,0,0,0.75)]"
         >
-          <span>{toast.message}</span>
+          <span className="text-[var(--ink-primary)]">{toast.message}</span>
           {toast.reasonUpgrades && (
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               {toast.reasonUpgrades.map((u) => (
                 <button
                   key={u.reason}
@@ -1099,7 +1161,7 @@ export default function WallroomPage() {
                     u.onSelect();
                     setToast(null);
                   }}
-                  className="rounded-[4px] border border-[var(--danger)]/45 bg-[var(--danger-dim)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/25"
+                  className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {u.label}
                 </button>
@@ -1113,7 +1175,7 @@ export default function WallroomPage() {
                 toast.onUndo?.();
                 setToast(null);
               }}
-              className="flex items-center gap-1 rounded-[4px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--accent-brass)]/35 bg-[var(--accent-brass-dim)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--accent-brass)] transition-colors hover:border-[var(--accent-brass)]/60 hover:text-[var(--ink-primary)]"
             >
               <Undo2 className="h-3 w-3" />
               {toast.undoLabel || "Undo"}
@@ -1123,7 +1185,7 @@ export default function WallroomPage() {
             type="button"
             aria-label="Dismiss notification"
             onClick={() => setToast(null)}
-            className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            className="text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>

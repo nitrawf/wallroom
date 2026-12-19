@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type {
   AspectRatioId,
+  DiscoverIntent,
   DiscoverQueryPayload,
   MediaProfileFilter,
   Polarity,
@@ -35,9 +36,16 @@ const VALID_MEDIA_PROFILES = new Set<MediaProfileFilter>([
 const DEFAULT_DARK_PALETTE = ["#000000", "#0b0e18", "#5b6ee1", "#8c5cd6", "#00d4ff"];
 const DEFAULT_LIGHT_PALETTE = ["#f8f1ee", "#efe7df", "#8f3d38", "#775652", "#2a2523"];
 
-const CACHE_HEADERS = {
-  "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+const CURATED_CACHE_HEADERS = {
+  "Cache-Control": "public, s-maxage=1800, stale-while-revalidate=86400",
 };
+const SEARCH_CACHE_HEADERS = {
+  "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600",
+};
+
+function getCacheHeaders(intent?: DiscoverIntent): Record<string, string> {
+  return intent === "curated" ? CURATED_CACHE_HEADERS : SEARCH_CACHE_HEADERS;
+}
 
 function clampStr(val: unknown, maxLen = 120): string | undefined {
   if (typeof val !== "string") return undefined;
@@ -46,10 +54,19 @@ function clampStr(val: unknown, maxLen = 120): string | undefined {
   return trimmed.slice(0, maxLen);
 }
 
-function clampLimit(val: unknown, fallback = 18): number {
+function clampLimit(val: unknown, fallback = 24): number {
   const num = typeof val === "number" ? val : Number.parseInt(String(val ?? ""), 10);
   if (!Number.isFinite(num)) return fallback;
-  return Math.max(1, Math.min(36, Math.floor(num)));
+  return Math.max(1, Math.min(60, Math.floor(num)));
+}
+
+function sanitizeIntent(val: unknown, hasQuery: boolean): DiscoverIntent {
+  if (typeof val === "string") {
+    const clean = val.trim().toLowerCase();
+    if (clean === "curated") return "curated";
+    if (clean === "search") return "search";
+  }
+  return hasQuery ? "search" : "curated";
 }
 
 function clampPage(val: unknown, fallback = 1): number {
@@ -201,8 +218,10 @@ function parseDiscoverBody(raw: unknown): DiscoverQueryPayload | null {
   const obj = raw as Record<string, unknown>;
   const polarity = sanitizePolarity(obj.polarity);
   const tone = sanitizeTone(obj.tone);
+  const query = clampStr(obj.query, 120);
 
   return {
+    intent: sanitizeIntent(obj.intent, Boolean(query)),
     palette: sanitizePalette(obj.palette, polarity, tone),
     polarity,
     tone,
@@ -212,7 +231,7 @@ function parseDiscoverBody(raw: unknown): DiscoverQueryPayload | null {
     colorHex: sanitizeColorHex(obj.colorHex),
     lumaRange: sanitizeLumaRange(obj.lumaRange),
     sources: sanitizeSources(obj.sources),
-    query: clampStr(obj.query, 120),
+    query,
     wallhavenQueries: sanitizeWallhavenQueries(obj.wallhavenQueries),
     wikimediaCategories: sanitizeStringList(obj.wikimediaCategories, 5, 120),
     nasaQuery: clampStr(obj.nasaQuery, 120),
@@ -221,7 +240,7 @@ function parseDiscoverBody(raw: unknown): DiscoverQueryPayload | null {
     minResolution: sanitizeMinResolution(obj.minResolution),
     page: clampPage(obj.page, 1),
     strictAiFilter: sanitizeStrictAiFilter(obj.strictAiFilter),
-    limit: clampLimit(obj.limit, 18),
+    limit: clampLimit(obj.limit, 24),
     excludeUids: sanitizeStringList(obj.excludeUids, 500, 120),
   };
 }
@@ -241,7 +260,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   try {
     const result = await discoverWallpapers(payload);
-    return NextResponse.json(result, { status: 200, headers: CACHE_HEADERS });
+    return NextResponse.json(result, { status: 200, headers: getCacheHeaders(payload.intent) });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Discovery failed";
     return NextResponse.json({ error: message }, { status: 502 });
@@ -277,7 +296,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       )
     : undefined;
 
+  const query = clampStr(searchParams.get("q") ?? searchParams.get("query"), 120);
   const payload: DiscoverQueryPayload = {
+    intent: sanitizeIntent(searchParams.get("intent"), Boolean(query)),
     palette: sanitizePalette(undefined, polarity, tone),
     polarity,
     tone,
@@ -287,18 +308,18 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       searchParams.get("likeWallhavenId") ?? searchParams.get("like"),
     ),
     colorHex: sanitizeColorHex(searchParams.get("colorHex") ?? searchParams.get("color")),
-    query: clampStr(searchParams.get("q") ?? searchParams.get("query"), 120),
+    query,
     sources,
     aspectRatio: sanitizeAspectRatio(searchParams.get("aspectRatio")),
     minResolution: sanitizeMinResolution(searchParams.get("minResolution")),
     page: clampPage(searchParams.get("page"), 1),
     strictAiFilter: sanitizeStrictAiFilter(searchParams.get("strictAiFilter")),
-    limit: clampLimit(searchParams.get("limit"), 12),
+    limit: clampLimit(searchParams.get("limit"), 24),
   };
 
   try {
     const result = await discoverWallpapers(payload);
-    return NextResponse.json(result, { status: 200, headers: CACHE_HEADERS });
+    return NextResponse.json(result, { status: 200, headers: getCacheHeaders(payload.intent) });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Discovery failed";
     return NextResponse.json({ error: message }, { status: 502 });

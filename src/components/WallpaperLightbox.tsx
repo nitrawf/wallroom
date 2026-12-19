@@ -5,9 +5,7 @@ import {
   Ban,
   Bookmark,
   BookmarkCheck,
-  Camera,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -15,14 +13,12 @@ import {
   Download,
   ExternalLink,
   Flag,
-  Keyboard,
+  Heart,
   Loader2,
   Monitor,
   ShieldAlert,
-  ShieldCheck,
   Sliders,
   Sparkles,
-  ThumbsUp,
   X,
   ZoomIn,
   ZoomOut,
@@ -38,6 +34,7 @@ import type {
   ExplicitFeedbackReason,
   LearningRankingAdjustment,
   MediaProfile,
+  ProviderId,
   QualityReport,
 } from "@/lib/types";
 
@@ -52,7 +49,7 @@ export interface CuratedCardItem {
   isExploration?: boolean;
 }
 
-interface WallpaperLightboxProps {
+export interface WallpaperLightboxProps {
   item: CuratedCardItem;
   isPinned: boolean;
   downloading: boolean;
@@ -83,19 +80,27 @@ interface WallpaperLightboxProps {
 }
 
 const FLAG_REASONS: Array<{ id: ExplicitFeedbackReason; label: string }> = [
-  { id: "ai_slop", label: "AI Generated / Slop" },
-  { id: "blurry_upscaled", label: "Blurry / Upscaled" },
-  { id: "compression_artifacts", label: "Compression / Banding" },
-  { id: "cluttered_wallpaper", label: "Too Cluttered" },
-  { id: "off_topic", label: "Off-Topic" },
-  { id: "not_my_taste", label: "Not My Taste" },
+  { id: "ai_slop", label: "AI-generated" },
+  { id: "blurry_upscaled", label: "Soft or upscaled" },
+  { id: "compression_artifacts", label: "Artifacts" },
+  { id: "off_topic", label: "Wrong mood" },
 ];
 
 const PROFILE_LABELS: Record<MediaProfile, string> = {
-  photo: "Photo",
+  photo: "Photography",
   anime: "Anime",
   art: "Fine Art",
-  digital: "Digital / 3D",
+  digital: "Digital & 3D",
+};
+
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  wallhaven: "Wallhaven",
+  wikimedia: "Wikimedia",
+  nasa: "NASA",
+  unsplash: "Unsplash",
+  pexels: "Pexels",
+  konachan: "Konachan",
+  cleveland: "Cleveland Museum",
 };
 
 function formatBytes(bytes?: number): string {
@@ -104,30 +109,76 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function normalizeCameraLabel(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  let cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return undefined;
+
+  cleaned = cleaned
+    .replace(/\bOLYMPUS IMAGING CORP\.?\s*/i, "Olympus ")
+    .replace(/\bOM Digital Solutions\s*/i, "OM System ")
+    .replace(/\bNIKON CORPORATION\s*/i, "Nikon ")
+    .replace(/\bCanon Inc\.?\s*/i, "Canon ")
+    .replace(/\bFUJIFILM\s*/i, "Fujifilm ")
+    .replace(/\bSONY\s+/i, "Sony ")
+    .replace(/\bLEICA CAMERA AG\s*/i, "Leica ")
+    .replace(/\bRICOH IMAGING COMPANY,?\s*LTD\.?\s*/i, "Ricoh ")
+    .replace(/\bHASSELBLAD\s*/i, "Hasselblad ")
+    .replace(/\bPENTAX CORPORATION\s*/i, "Pentax ")
+    .replace(/\bPANASONIC\s*/i, "Panasonic ")
+    .replace(/\bILCE-7RM5\b/i, "A7R V")
+    .replace(/\bILCE-7RM4\b/i, "A7R IV")
+    .replace(/\bILCE-7RM3\b/i, "A7R III")
+    .replace(/\bILCE-7M4\b/i, "A7 IV")
+    .replace(/\bILCE-7M3\b/i, "A7 III")
+    .replace(/\bILCE-1\b/i, "A1")
+    .replace(/\bMark\s*/i, "Mk ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Deduplicate repeated brand names like "Nikon NIKON D850"
+  const parts = cleaned.split(" ");
+  if (parts.length >= 2 && parts[0].toLowerCase() === parts[1].toLowerCase()) {
+    cleaned = [parts[0], ...parts.slice(2)].join(" ");
+  }
+
+  if (cleaned.length > 26) {
+    const words = cleaned.split(" ");
+    let acc = "";
+    for (const w of words) {
+      if ((acc ? `${acc} ${w}` : w).length > 26) break;
+      acc = acc ? `${acc} ${w}` : w;
+    }
+    cleaned = acc || cleaned.slice(0, 26).trim();
+  }
+
+  return cleaned || undefined;
+}
+
 function describeSharpness(report: QualityReport): { label: string; good: boolean } {
   if (report.upscaledBlockPeriod && report.upscaledBlockPeriod > 8) {
     return {
-      label: `Upscaled JPEG grid (${report.upscaledBlockPeriod}×${report.upscaledBlockPeriod})`,
+      label: `Upscaled grid (${report.upscaledBlockPeriod}×${report.upscaledBlockPeriod})`,
       good: false,
     };
   }
   if (report.mediaProfile === "art") {
     return report.sharpness >= 0.3
-      ? { label: "Clean brushwork / archival texture", good: true }
-      : { label: "Soft / possibly upscaled scan", good: false };
+      ? { label: "Clean brushwork & canvas texture", good: true }
+      : { label: "Soft or possibly upscaled scan", good: false };
   }
   if (report.mediaProfile === "anime") {
     if ((report.edgeRingingScore ?? 0) >= 42) {
-      return { label: "Edge mosquito noise / ringing", good: false };
+      return { label: "Visible edge ringing", good: false };
     }
     return report.sharpness >= 0.45
       ? { label: "Crisp native linework", good: true }
-      : { label: "Soft / possibly upscaled", good: false };
+      : { label: "Soft or possibly upscaled", good: false };
   }
-  if (report.sharpness >= 0.82) return { label: "Razor sharp at native 1:1", good: true };
+  if (report.sharpness >= 0.82) return { label: "Razor sharp at 1:1", good: true };
   if (report.sharpness >= 0.62) return { label: "Crisp native detail", good: true };
-  if (report.sharpness >= 0.54) return { label: "Acceptable sharpness", good: true };
-  return { label: "Soft / possibly upscaled", good: false };
+  if (report.sharpness >= 0.54) return { label: "Acceptable native detail", good: true };
+  return { label: "Soft or possibly upscaled", good: false };
 }
 
 function describeArtifacts(report: QualityReport): { label: string; good: boolean } {
@@ -135,11 +186,11 @@ function describeArtifacts(report: QualityReport): { label: string; good: boolea
     return { label: `Gradient banding (${Math.round(report.bandingIndex ?? 0)}%)`, good: false };
   }
   if ((report.edgeRingingScore ?? 0) >= 42) {
-    return { label: "Visible ringing around edges", good: false };
+    return { label: "Visible edge ringing", good: false };
   }
   const b = report.blockinessRatio;
   if (b === undefined) return { label: "Not yet inspected", good: true };
-  if (b <= 1.12) return { label: "Clean — no visible compression artifacts", good: true };
+  if (b <= 1.12) return { label: "Clean — no visible compression", good: true };
   if (b <= 1.24) return { label: "Light compression", good: true };
   return { label: "Noticeable JPEG blockiness", good: false };
 }
@@ -167,11 +218,14 @@ export function WallpaperLightbox({
   const [zoom100, setZoom100] = useState(false);
   const [mockupOn, setMockupOn] = useState(false);
   const [mockupOs, setMockupOs] = useState<MockupOsId>("macos");
+  const [notForMeOpen, setNotForMeOpen] = useState(false);
   const [flagMenuOpen, setFlagMenuOpen] = useState(false);
   const [cropMenuOpen, setCropMenuOpen] = useState(false);
+  const [archivalOpen, setArchivalOpen] = useState(false);
   const [showHotkeys, setShowHotkeys] = useState(false);
   const [markedGreat, setMarkedGreat] = useState(false);
   const [activePromptAnswered, setActivePromptAnswered] = useState(false);
+  const [controlsIdle, setControlsIdle] = useState(false);
 
   // Full-resolution direct image loading state (so 1:1 zoom NEVER zooms a 300px thumb!)
   const [fullResSrc, setFullResSrc] = useState<string | null>(item.objectUrl || null);
@@ -180,6 +234,12 @@ export function WallpaperLightbox({
   // Track 1:1 zoom dwell time for outcome-conditioned learning
   const zoomStartRef = useRef<number | null>(null);
   const zoomTotalMsRef = useRef<number>(0);
+
+  // Idle timer for floating stage controls (fade after 2.5s of cursor stillness)
+  const idleTimerRef = useRef<number | null>(null);
+
+  // Touch swipe refs on mobile stage
+  const touchSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   // Drag-to-pan refs inside 1:1 zoom viewport
   const zoomBoxRef = useRef<HTMLDivElement>(null);
@@ -202,11 +262,33 @@ export function WallpaperLightbox({
     return total;
   }, []);
 
+  const bumpStageActivity = useCallback(() => {
+    setControlsIdle(false);
+    if (idleTimerRef.current !== null) {
+      window.clearTimeout(idleTimerRef.current);
+    }
+    idleTimerRef.current = window.setTimeout(() => {
+      setControlsIdle(true);
+    }, 2500);
+  }, []);
+
+  // Initialize and clean up cursor stillness timer
+  useEffect(() => {
+    bumpStageActivity();
+    return () => {
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+      }
+    };
+  }, [bumpStageActivity, item.candidate.uid]);
+
   // Reset per-card UI state when stepping to a new wallpaper
   useEffect(() => {
     setZoom100(false);
+    setNotForMeOpen(false);
     setFlagMenuOpen(false);
     setCropMenuOpen(false);
+    setArchivalOpen(false);
     setMarkedGreat(false);
     setActivePromptAnswered(false);
     zoomStartRef.current = null;
@@ -252,7 +334,6 @@ export function WallpaperLightbox({
     };
     probe.onerror = () => {
       if (!alive) return;
-      // Fallback to proxy for strict hotlink hosts
       const proxied = `/api/proxy?url=${encodeURIComponent(directUrl)}`;
       setFullResSrc(proxied);
       setLoadingFullRes(false);
@@ -276,7 +357,7 @@ export function WallpaperLightbox({
     return () => window.cancelAnimationFrame(id);
   }, [zoom100, fullResSrc]);
 
-  // Lightroom-style keyboard triage hotkeys
+  // Lightroom-style keyboard triage hotkeys (all preserved)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -285,6 +366,8 @@ export function WallpaperLightbox({
       }
       if (e.key === "Escape") {
         if (showHotkeys) setShowHotkeys(false);
+        else if (cropMenuOpen) setCropMenuOpen(false);
+        else if (notForMeOpen) setNotForMeOpen(false);
         else if (zoom100) setZoom100(false);
         else onClose();
       } else if ((e.key === "ArrowLeft" || e.key === "k" || e.key === "K") && hasPrev) {
@@ -295,6 +378,7 @@ export function WallpaperLightbox({
         onNext();
       } else if (e.key === "z" || e.key === "Z") {
         e.preventDefault();
+        setMockupOn(false);
         setZoom100((v) => !v);
       } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
@@ -325,10 +409,12 @@ export function WallpaperLightbox({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    cropMenuOpen,
     getZoomDwellMs,
     hasNext,
     hasPrev,
     item,
+    notForMeOpen,
     onBlockWithReason,
     onClose,
     onDownload,
@@ -346,15 +432,37 @@ export function WallpaperLightbox({
   const width = report?.width || candidate.width;
   const height = report?.height || candidate.height;
   const fileSize = report?.fileSize || candidate.fileSize || candidate.provenance?.fileSizeBytes;
-  const camera = report?.forensics?.camera || candidate.provenance?.camera;
+  const rawCamera = report?.forensics?.camera || candidate.provenance?.camera;
+  const camera = normalizeCameraLabel(rawCamera);
   const isPreAi = Boolean(
     report?.forensics?.isPreAiExif || candidate.provenance?.isPreAiEra
   );
   const createdYear = candidate.provenance?.createdYear;
-  const score =
-    learningAdj?.calibratedTechScore ?? report?.humanQualityScore ?? report?.totalScore;
   const swatches = (report?.dominantHex?.length ? report.dominantHex : candidate.colors) ?? [];
   const profile = report?.mediaProfile ?? candidate.provenance?.detectedProfile;
+  const providerLabel = PROVIDER_LABELS[candidate.provider] ?? candidate.provider;
+
+  const is4kNative =
+    (width ?? 0) >= 3400 ||
+    (height ?? 0) >= 1900 ||
+    ((width ?? 0) * (height ?? 0) >= 6_500_000);
+
+  const archivalShortMeta =
+    camera ||
+    (isPreAi
+      ? createdYear
+        ? `${createdYear} archive`
+        : "Pre-AI archive"
+      : candidate.provenance?.isHumanJuried
+        ? "Archival source"
+        : profile
+          ? PROFILE_LABELS[profile]
+          : undefined);
+
+  const controlsFadeClass =
+    controlsIdle && !mockupOn
+      ? "opacity-35 hover:opacity-100 focus-within:opacity-100"
+      : "opacity-100";
 
   return (
     <div
@@ -363,132 +471,113 @@ export function WallpaperLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={candidate.title}
-      className="fixed inset-0 z-50 flex flex-col bg-black/94 backdrop-blur-md focus:outline-none lg:flex-row"
+      className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-stage)] focus:outline-none lg:flex-row"
       onClick={onClose}
     >
-      {/* Left / Main Full-Bleed Image Stage */}
+      {/* Left / Main Projection Stage (#090908) */}
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3 sm:p-5 lg:p-7"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-stage)] p-4 sm:p-6 lg:p-10"
         onClick={(e) => e.stopPropagation()}
+        onMouseMove={bumpStageActivity}
+        onPointerDown={bumpStageActivity}
+        onTouchStart={(e) => {
+          bumpStageActivity();
+          if (zoom100 || e.touches.length !== 1) return;
+          touchSwipeRef.current = {
+            x: e.touches[0].clientX,
+            y: e.touches[0].clientY,
+          };
+        }}
+        onTouchEnd={(e) => {
+          const start = touchSwipeRef.current;
+          touchSwipeRef.current = null;
+          if (!start || zoom100 || e.changedTouches.length !== 1) return;
+          const dx = e.changedTouches[0].clientX - start.x;
+          const dy = e.changedTouches[0].clientY - start.y;
+          if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+            if (dx < 0 && hasNext) onNext();
+            else if (dx > 0 && hasPrev) onPrev();
+          }
+        }}
       >
-        {/* Top Floating Controls */}
-        <div className="absolute top-3 right-3 left-3 z-20 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {status === "verified" && (
-              <span className="flex items-center gap-1.5 rounded-full border border-[var(--ok)]/40 bg-black/80 px-2.5 py-1 text-[11px] font-medium text-[var(--ok)] backdrop-blur-sm">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Verified
-              </span>
-            )}
-            {status === "verifying" && (
-              <span className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/80 px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] backdrop-blur-sm">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                Auditing 1:1…
-              </span>
-            )}
-            {status === "caution" && (
-              <span className="flex items-center gap-1.5 rounded-full border border-[var(--warn)]/40 bg-black/80 px-2.5 py-1 text-[11px] font-medium text-[var(--warn)] backdrop-blur-sm">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                Caution
-              </span>
-            )}
-            {profile && (
-              <span className="rounded-full border border-white/15 bg-black/80 px-2.5 py-1 text-[11px] text-white/85 backdrop-blur-sm">
-                {PROFILE_LABELS[profile]}
-              </span>
-            )}
-            {camera && (
-              <span className="hidden items-center gap-1 rounded-full border border-white/15 bg-black/80 px-2.5 py-1 text-[11px] text-white/90 backdrop-blur-sm sm:flex">
-                <Camera className="h-3 w-3 text-[var(--accent)]" />
-                {camera}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {/* Desktop Mockup Toggle */}
-            <div className="flex items-center rounded-full border border-white/15 bg-black/80 p-0.5 backdrop-blur-sm">
-              <button
-                type="button"
-                aria-pressed={mockupOn}
-                onClick={() => {
-                  setMockupOn((v) => !v);
-                  setZoom100(false);
-                }}
-                className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                  mockupOn
-                    ? "bg-[var(--accent)] text-black"
-                    : "text-white/90 hover:text-white"
-                }`}
-                title="Preview behind real OS chrome & icons (M)"
-              >
-                <Monitor className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">OS Preview</span>
-              </button>
-              {mockupOn && (
-                <div className="flex items-center gap-0.5 pr-1 pl-1">
-                  {MOCKUP_OS_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setMockupOs(opt.id)}
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                        mockupOs === opt.id
-                          ? "bg-white/20 text-white"
-                          : "text-white/60 hover:text-white"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 1:1 Native Zoom Toggle */}
+        {/* Top Floating Controls: 3 quiet dark-glass triggers (OS Preview, 1:1, Close) */}
+        <div
+          className={`absolute top-4 right-4 z-20 flex items-center gap-2 transition-opacity duration-500 ${controlsFadeClass}`}
+        >
+          {/* OS Preview Trigger */}
+          <div className="flex items-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/75 p-0.5 backdrop-blur-md transition-colors hover:border-[var(--border-visible)]">
             <button
               type="button"
-              aria-pressed={zoom100}
+              aria-pressed={mockupOn}
               onClick={() => {
-                setMockupOn(false);
-                setZoom100((v) => !v);
+                setMockupOn((v) => !v);
+                setZoom100(false);
               }}
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium backdrop-blur-sm transition-colors ${
-                zoom100
-                  ? "border-[var(--accent)] bg-[var(--accent)] text-black"
-                  : "border-white/15 bg-black/80 text-white/90 hover:border-white/30"
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                mockupOn
+                  ? "bg-[var(--cta-bg)] text-[var(--cta-ink)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
-              title="Toggle 1:1 native pixel loupe (Z) — drag to pan"
+              title="Preview behind desktop chrome (M)"
             >
-              {loadingFullRes ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : zoom100 ? (
-                <ZoomOut className="h-3.5 w-3.5" />
-              ) : (
-                <ZoomIn className="h-3.5 w-3.5" />
-              )}
-              <span>{zoom100 ? "Fit" : "1:1"}</span>
+              <Monitor className="h-3.5 w-3.5" strokeWidth={1.65} />
+              <span className="hidden sm:inline">OS Preview</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => setShowHotkeys((v) => !v)}
-              aria-label="Keyboard shortcuts"
-              className="hidden h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/80 text-white/80 backdrop-blur-sm hover:border-white/35 hover:text-white sm:flex"
-              title="Keyboard shortcuts (?)"
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close preview"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/80 text-white/90 backdrop-blur-sm hover:border-white/35 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {mockupOn && (
+              <div className="flex items-center gap-0.5 pr-1 pl-1">
+                {MOCKUP_OS_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setMockupOs(opt.id)}
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      mockupOs === opt.id
+                        ? "bg-white/15 text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+
+          {/* 1:1 Loupe Trigger */}
+          <button
+            type="button"
+            aria-pressed={zoom100}
+            onClick={() => {
+              setMockupOn(false);
+              setZoom100((v) => !v);
+            }}
+            className={`font-mono-tabular flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium backdrop-blur-md transition-colors ${
+              zoom100
+                ? "border-[var(--cta-bg)] bg-[var(--cta-bg)] text-[var(--cta-ink)]"
+                : "border-[var(--border-subtle)] bg-[#11100F]/75 text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+            }`}
+            title="Inspect 1:1 native pixels (Z) — drag to pan"
+          >
+            {loadingFullRes ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : zoom100 ? (
+              <ZoomOut className="h-3.5 w-3.5" strokeWidth={1.65} />
+            ) : (
+              <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.65} />
+            )}
+            <span>{zoom100 ? "Fit" : "1:1"}</span>
+          </button>
+
+          {/* Close Trigger */}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close preview"
+            title="Close (Esc)"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/75 text-[var(--ink-secondary)] backdrop-blur-md transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+          >
+            <X className="h-4 w-4" strokeWidth={1.65} />
+          </button>
         </div>
 
         {/* Prev / Next Navigation */}
@@ -497,9 +586,10 @@ export function WallpaperLightbox({
             type="button"
             onClick={onPrev}
             aria-label="Previous wallpaper"
-            className="absolute top-1/2 left-3 z-20 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white/90 backdrop-blur-sm transition-colors hover:border-white/35 hover:bg-black"
+            title="Previous (K)"
+            className={`absolute top-1/2 left-4 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] ${controlsFadeClass}`}
           >
-            <ChevronLeft className="h-5 w-5" />
+            <ChevronLeft className="h-5 w-5" strokeWidth={1.6} />
           </button>
         )}
         {hasNext && !zoom100 && (
@@ -507,13 +597,14 @@ export function WallpaperLightbox({
             type="button"
             onClick={onNext}
             aria-label="Next wallpaper"
-            className="absolute top-1/2 right-3 z-20 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/75 text-white/90 backdrop-blur-sm transition-colors hover:border-white/35 hover:bg-black"
+            title="Next (J)"
+            className={`absolute top-1/2 right-4 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] ${controlsFadeClass}`}
           >
-            <ChevronRight className="h-5 w-5" />
+            <ChevronRight className="h-5 w-5" strokeWidth={1.6} />
           </button>
         )}
 
-        {/* Image Viewport */}
+        {/* Photograph Viewport — Zero Border */}
         {zoom100 ? (
           <div
             ref={zoomBoxRef}
@@ -545,7 +636,7 @@ export function WallpaperLightbox({
               dragPanRef.current.active = false;
               if (!wasMoved) setZoom100(false);
             }}
-            className="h-full w-full cursor-grab overflow-auto rounded-[6px] border border-white/10 bg-black active:cursor-grabbing"
+            className="h-full w-full cursor-grab overflow-auto bg-[var(--bg-stage)] active:cursor-grabbing"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -556,7 +647,7 @@ export function WallpaperLightbox({
             />
           </div>
         ) : (
-          <div className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[6px] border border-white/10 shadow-[0_24px_90px_rgba(0,0,0,0.95)]">
+          <div className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden shadow-[0_28px_90px_rgba(0,0,0,0.88)]">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={displaySrc}
@@ -570,78 +661,272 @@ export function WallpaperLightbox({
                 setMockupOn(false);
                 setZoom100(true);
               }}
-              className="max-h-[calc(52vh-24px)] max-w-full cursor-zoom-in object-contain lg:max-h-[calc(100vh-88px)]"
+              className="max-h-[calc(50vh-24px)] max-w-full cursor-zoom-in object-contain lg:max-h-[calc(100vh-80px)]"
             />
             {mockupOn && <DesktopMockupOverlay os={mockupOs} />}
           </div>
         )}
 
-        {/* Shortcuts Popover */}
+        {/* Shortcuts Popover (?) */}
         {showHotkeys && (
-          <div className="absolute right-4 bottom-4 z-30 w-64 rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-panel)]/95 p-3.5 text-xs shadow-2xl backdrop-blur-md">
-            <div className="mb-2 flex items-center justify-between font-medium text-[var(--ink-primary)]">
-              <span>Keyboard Triage</span>
+          <div className="absolute right-4 bottom-4 z-30 w-64 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)]/95 p-4 text-xs shadow-[0_20px_60px_rgba(0,0,0,0.8)] backdrop-blur-md">
+            <div className="mb-2.5 flex items-center justify-between font-medium text-[var(--ink-primary)]">
+              <span>Keyboard Shortcuts</span>
               <button
                 type="button"
+                aria-label="Close shortcuts"
                 onClick={() => setShowHotkeys(false)}
-                className="text-[var(--ink-muted)] hover:text-white"
+                className="text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-y-1.5 text-[11px] text-[var(--ink-secondary)]">
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">J / K</kbd> Next / Prev</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">Z</kbd> 1:1 Loupe</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">M</kbd> OS Mockup</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">D</kbd> Download</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">S</kbd> Save</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">G</kbd> Great</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">X</kbd> Hide + Next</span>
-              <span><kbd className="font-mono-tabular text-[var(--accent)]">F</kbd> Similar</span>
+            <div className="grid grid-cols-2 gap-y-2 text-[11px] text-[var(--ink-secondary)]">
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">J / K</kbd> Next / Prev
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">Z</kbd> 1:1 Loupe
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">M</kbd> OS Preview
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">D</kbd> Download
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">S</kbd> Save
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">G</kbd> Love this
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">X</kbd> Hide + Next
+              </span>
+              <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">F</kbd> Similar
+              </span>
             </div>
           </div>
         )}
       </div>
 
-      {/* Right Info, Feedback & Actions Sidebar (constrained height on mobile!) */}
+      {/* Flush Right Rail (340px, #141312, hairline border-l) */}
       <aside
-        className="flex max-h-[46vh] w-full shrink-0 flex-col justify-between gap-4 overflow-y-auto border-t border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4 lg:max-h-none lg:w-[356px] lg:border-t-0 lg:border-l lg:p-5"
+        className="flex max-h-[50vh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-5 lg:max-h-none lg:w-[340px] lg:border-t-0 lg:border-l lg:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="space-y-4">
-          {/* Title & Provenance */}
-          <div className="space-y-1">
-            <h2 className="font-display text-base leading-snug font-semibold text-[var(--ink-primary)]">
+        <div className="space-y-5">
+          {/* Title, Mono Specs & Quiet Artist/License Credit */}
+          <div className="space-y-1.5">
+            <h2 className="font-serif text-[22px] leading-[1.2] font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
               {candidate.title}
             </h2>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ink-secondary)]">
-              <span className="font-mono-tabular font-medium text-[var(--ink-primary)]">
-                {width && height ? `${width} × ${height}` : candidate.resolutionHint}
-              </span>
+
+            <p className="font-mono-tabular text-[12px] text-[var(--ink-secondary)]">
+              <span>{width && height ? `${width} × ${height}` : candidate.resolutionHint}</span>
               {fileSize ? (
-                <span className="font-mono-tabular text-[var(--ink-muted)]">
-                  · {formatBytes(fileSize)}
-                </span>
+                <span className="text-[var(--ink-muted)]"> · {formatBytes(fileSize)}</span>
               ) : null}
-              <span className="text-[var(--ink-muted)] capitalize">
-                · {candidate.provider}
-              </span>
-            </div>
+              <span className="text-[var(--ink-muted)]"> · {providerLabel}</span>
+            </p>
+
             {(candidate.attribution || candidate.license) && (
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[12px] leading-relaxed text-[var(--ink-muted)]">
                 {[candidate.attribution, candidate.license].filter(Boolean).join(" · ")}
               </p>
             )}
           </div>
 
-          {/* Active Learning Borderline Calibration Prompt (rare, max 2/session) */}
+          {/* Primary Monochrome Split CTA + Quiet 3-Button Secondary Row */}
+          <div className="space-y-2.5">
+            {/* Inverted-Alabaster Download + Crop Split Button */}
+            <div className="relative flex items-stretch">
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => onDownload(item, getZoomDwellMs())}
+                className="flex flex-1 items-center justify-center gap-2 rounded-l-[5px] bg-[var(--cta-bg)] px-4 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {downloading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4" strokeWidth={1.75} />
+                )}
+                <span>{downloading ? "Downloading…" : "Download Original"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={downloading}
+                aria-expanded={cropMenuOpen}
+                aria-label="Crop to screen ratio"
+                onClick={() => {
+                  setNotForMeOpen(false);
+                  setCropMenuOpen((v) => !v);
+                }}
+                className="flex items-center justify-center rounded-r-[5px] border-l border-[#11100F]/15 bg-[var(--cta-bg)] px-3 text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                title="Download cropped to screen ratio"
+              >
+                <Crop className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+
+              {cropMenuOpen && (
+                <div className="absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.75)]">
+                  <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                    Crop to Screen
+                  </div>
+                  {(
+                    [
+                      { id: "16:9", label: "16:9 Desktop (4K)" },
+                      { id: "16:10", label: "16:10 Laptop" },
+                      { id: "21:9", label: "21:9 Ultrawide" },
+                      { id: "9:19.5", label: "Phone Lockscreen" },
+                    ] as Array<{ id: AspectRatioId; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setCropMenuOpen(false);
+                        onDownloadCropped(item, opt.id, getZoomDwellMs());
+                      }}
+                      className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Quiet Hairline 3-Button Row: Save, Similar, Not for me */}
+            <div className="relative grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onTogglePin(item, getZoomDwellMs())}
+                className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium transition-colors ${
+                  isPinned
+                    ? "border-[var(--accent-brass)]/45 bg-[var(--accent-brass-dim)] text-[var(--accent-brass)]"
+                    : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                }`}
+                title="Save (S)"
+              >
+                {isPinned ? (
+                  <BookmarkCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                )}
+                <span>{isPinned ? "Saved" : "Save"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onMoreLikeThis(item);
+                  onClose();
+                }}
+                className="flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-transparent px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                title="Find visually similar wallpapers (F)"
+              >
+                <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Similar</span>
+              </button>
+
+              <button
+                type="button"
+                aria-expanded={notForMeOpen}
+                onClick={() => {
+                  setCropMenuOpen(false);
+                  setNotForMeOpen((v) => !v);
+                }}
+                className={`flex items-center justify-center gap-1 rounded-[5px] border px-2 py-2 text-[12px] font-medium transition-colors ${
+                  notForMeOpen
+                    ? "border-[var(--border-visible)] bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                    : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                }`}
+                title="Not for me (X to hide immediately)"
+              >
+                <Ban className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                <span className="truncate">Not for me</span>
+              </button>
+
+              {notForMeOpen && (
+                <div className="absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.75)]">
+                  <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                    Hide &amp; Tell Us Why
+                  </div>
+                  {FLAG_REASONS.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        setNotForMeOpen(false);
+                        onBlockWithReason(item, r.id, getZoomDwellMs(), true);
+                      }}
+                      className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
+                    >
+                      <span>{r.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Clickable Lateral Pivots: Color Swatch Dots & Unboxed Tag Links */}
+          {(swatches.length > 0 || (candidate.provenance?.tags?.length ?? 0) > 0) && (
+            <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              {swatches.length > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[var(--ink-muted)]">Palette</span>
+                  <div className="flex items-center gap-2">
+                    {swatches.slice(0, 6).map((hex, i) => (
+                      <button
+                        key={`${hex}-${i}`}
+                        type="button"
+                        onClick={() => {
+                          onClickColor(hex);
+                          onClose();
+                        }}
+                        aria-label={`Browse wallpapers matching ${hex}`}
+                        title={`Browse ${hex}`}
+                        className="h-4 w-4 rounded-full ring-1 ring-inset ring-white/15 transition-transform duration-150 hover:scale-125"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {candidate.provenance?.tags && candidate.provenance.tags.length > 0 && (
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+                  {candidate.provenance.tags.slice(0, 8).map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        onClickTag(tag);
+                        onClose();
+                      }}
+                      className="text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
+                      title={`Browse "${tag}"`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Active Learning Borderline Calibration Prompt (rare, calm styling) */}
           {learningAdj?.activePromptQuestion && !activePromptAnswered && (
-            <div className="space-y-2 rounded-[6px] border border-[var(--accent)]/45 bg-[var(--accent-dim)] p-3 text-xs">
-              <div className="flex items-center gap-1.5 font-medium text-[var(--accent)]">
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Quick Calibration</span>
+            <div className="space-y-2.5 rounded-[6px] border border-[var(--accent-brass)]/30 bg-[var(--accent-brass-dim)] p-3 text-xs">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--accent-brass)]">
+                <Sparkles className="h-3.5 w-3.5" strokeWidth={1.65} />
+                <span>Quick Taste Check</span>
               </div>
-              <p className="text-[11px] text-[var(--ink-primary)]">
+              <p className="text-[12px] leading-relaxed text-[var(--ink-primary)]">
                 {learningAdj.activePromptQuestion.prompt}
               </p>
               <div className="flex items-center gap-2">
@@ -652,7 +937,7 @@ export function WallpaperLightbox({
                     setMarkedGreat(true);
                     onGreatWallpaper(item, getZoomDwellMs());
                   }}
-                  className="flex-1 rounded-[4px] border border-[var(--ok)]/60 bg-[var(--ok-dim)] px-2.5 py-1 text-[11px] font-medium text-[var(--ok)]"
+                  className="flex-1 rounded-[4px] border border-[var(--ok)]/45 bg-[var(--ok-dim)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ok)] transition-colors hover:bg-[var(--ok)]/20"
                 >
                   {learningAdj.activePromptQuestion.positiveLabel}
                 </button>
@@ -667,7 +952,7 @@ export function WallpaperLightbox({
                       true
                     );
                   }}
-                  className="flex-1 rounded-[4px] border border-[var(--danger)]/60 bg-[var(--danger-dim)] px-2.5 py-1 text-[11px] font-medium text-[var(--danger)]"
+                  className="flex-1 rounded-[4px] border border-[var(--danger)]/45 bg-[var(--danger-dim)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/20"
                 >
                   {learningAdj.activePromptQuestion.negativeLabel}
                 </button>
@@ -675,352 +960,226 @@ export function WallpaperLightbox({
             </div>
           )}
 
-          {/* Quality Audit Breakdown */}
-          <div className="space-y-2.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium tracking-wide text-[var(--ink-secondary)] uppercase">
-                Quality Audit
+          {/* Collapsed 1-Line Archival Disclosure (replaces boxed Quality Audit 92/100) */}
+          <div className="border-t border-[var(--border-subtle)] pt-3.5">
+            <button
+              type="button"
+              aria-expanded={archivalOpen}
+              onClick={() => setArchivalOpen((v) => !v)}
+              className="group flex w-full items-center justify-between gap-2 py-0.5 text-left text-[12px] transition-colors"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {status === "verifying" ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ink-muted)]" />
+                ) : status === "caution" ? (
+                  <ShieldAlert
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]"
+                    strokeWidth={1.7}
+                  />
+                ) : status === "verified" || report ? (
+                  <CheckCircle2
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]"
+                    strokeWidth={1.75}
+                  />
+                ) : (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ink-faint)]" />
+                )}
+
+                <span className="truncate text-[var(--ink-secondary)] transition-colors group-hover:text-[var(--ink-primary)]">
+                  {status === "verifying"
+                    ? "Verifying native detail…"
+                    : status === "caution"
+                      ? `Review details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
+                      : status === "verified" || report
+                        ? `Native ${is4kNative ? "4K" : "2K"} verified${
+                            archivalShortMeta ? ` · ${archivalShortMeta}` : ""
+                          }`
+                        : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}
+                </span>
               </span>
-              {score !== undefined ? (
-                <div className="flex items-center gap-1.5">
-                  {learningAdj && Math.abs(learningAdj.tasteDelta) >= 1 && (
-                    <span
-                      className={`font-mono-tabular text-[10px] ${
-                        learningAdj.tasteDelta > 0 ? "text-[var(--ok)]" : "text-[var(--warn)]"
-                      }`}
-                      title="Personal taste adjustment"
-                    >
-                      {learningAdj.tasteDelta > 0 ? "+" : ""}
-                      {learningAdj.tasteDelta.toFixed(0)} taste
+
+              <ChevronRight
+                className={`h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] transition-transform duration-200 ${
+                  archivalOpen ? "rotate-90 text-[var(--ink-primary)]" : ""
+                }`}
+                strokeWidth={1.75}
+              />
+            </button>
+
+            {archivalOpen && (
+              <div className="mt-3.5 space-y-3.5 text-[12px]">
+                {learningAdj?.entityCautionNote && (
+                  <p className="rounded-[4px] border border-[var(--warn)]/30 bg-[var(--warn)]/8 px-2.5 py-1.5 text-[11px] text-[var(--warn)]">
+                    {learningAdj.entityCautionNote}
+                  </p>
+                )}
+
+                {report ? (
+                  <dl className="space-y-2">
+                    {(() => {
+                      const s = describeSharpness(report);
+                      return (
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="text-[var(--ink-muted)]">Sharpness</dt>
+                          <dd
+                            className={`text-right ${
+                              s.good ? "text-[var(--ink-primary)]" : "text-[var(--danger)]"
+                            }`}
+                          >
+                            {s.label}
+                          </dd>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="flex items-start justify-between gap-3">
+                      <dt className="text-[var(--ink-muted)]">Provenance</dt>
+                      <dd className="text-right text-[var(--ink-primary)]">
+                        {report.forensics?.aiDetected
+                          ? `Synthetic metadata (${report.forensics.aiReasons[0] || "detected"})`
+                          : camera
+                            ? camera
+                            : isPreAi
+                              ? `Pre-AI era${createdYear ? ` (${createdYear})` : ""}`
+                              : candidate.provenance?.isHumanJuried
+                                ? "Human-juried archive"
+                                : "Clean headers & metadata"}
+                      </dd>
+                    </div>
+
+                    {(() => {
+                      const c = describeArtifacts(report);
+                      return (
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="text-[var(--ink-muted)]">Cleanliness</dt>
+                          <dd
+                            className={`text-right ${
+                              c.good ? "text-[var(--ink-primary)]" : "text-[var(--warn)]"
+                            }`}
+                          >
+                            {c.label}
+                          </dd>
+                        </div>
+                      );
+                    })()}
+                  </dl>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 text-[var(--ink-muted)]">
+                    <span>
+                      {status === "verifying"
+                        ? "Inspecting native pixels & headers…"
+                        : "Native pixel inspection not yet run."}
                     </span>
-                  )}
-                  <span
-                    className={`font-mono-tabular text-sm font-semibold ${
-                      score >= 80
-                        ? "text-[var(--ok)]"
-                        : score >= 65
-                          ? "text-[var(--warn)]"
-                          : "text-[var(--danger)]"
-                    }`}
-                  >
-                    {Math.round(score)} / 100
-                  </span>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={status === "verifying"}
-                  onClick={() => onVerifyNow(item)}
-                  className="text-[11px] font-medium text-[var(--accent)] hover:underline disabled:opacity-50"
-                >
-                  {status === "verifying" ? "Checking…" : "Run 1:1 Check"}
-                </button>
-              )}
-            </div>
-
-            {learningAdj?.entityCautionNote && (
-              <div className="rounded-[4px] border border-[var(--warn)]/40 bg-[var(--warn)]/10 px-2 py-1 text-[11px] text-[var(--warn)]">
-                {learningAdj.entityCautionNote}
-              </div>
-            )}
-
-            {report ? (
-              <div className="space-y-2 text-xs">
-                {(() => {
-                  const s = describeSharpness(report);
-                  return (
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[var(--ink-muted)]">Detail</span>
-                      <span
-                        className={`text-right font-medium ${
-                          s.good ? "text-[var(--ink-primary)]" : "text-[var(--danger)]"
-                        }`}
+                    {status !== "verifying" && (
+                      <button
+                        type="button"
+                        onClick={() => onVerifyNow(item)}
+                        className="shrink-0 text-[12px] text-[var(--accent-brass)] underline-offset-4 hover:underline"
                       >
-                        {s.label}
-                      </span>
-                    </div>
-                  );
-                })()}
-
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-[var(--ink-muted)]">Authenticity</span>
-                  <span className="text-right font-medium text-[var(--ink-primary)]">
-                    {report.forensics?.aiDetected
-                      ? `AI metadata (${report.forensics.aiReasons[0] || "detected"})`
-                      : camera
-                        ? `Camera (${camera})`
-                        : isPreAi
-                          ? `Pre-AI era${createdYear ? ` (${createdYear})` : ""}`
-                          : candidate.provenance?.isHumanJuried
-                            ? "Human-juried archive"
-                            : "Clean headers & tags"}
-                  </span>
-                </div>
-
-                {(() => {
-                  const c = describeArtifacts(report);
-                  return (
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[var(--ink-muted)]">Cleanliness</span>
-                      <span
-                        className={`text-right font-medium ${
-                          c.good ? "text-[var(--ink-primary)]" : "text-[var(--warn)]"
-                        }`}
-                      >
-                        {c.label}
-                      </span>
-                    </div>
-                  );
-                })()}
-
-                {report.verdictReasons && report.verdictReasons.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    {report.verdictReasons.map((reason) => (
-                      <span
-                        key={reason}
-                        className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--ink-secondary)]"
-                      >
-                        <CheckCircle2 className="h-2.5 w-2.5 text-[var(--ok)]" />
-                        {reason}
-                      </span>
-                    ))}
+                        Verify 1:1
+                      </button>
+                    )}
                   </div>
                 )}
-              </div>
-            ) : (
-              <p className="text-xs text-[var(--ink-muted)]">
-                {status === "verifying"
-                  ? "Inspecting 1:1 native crops, compression grid & AI/stealth headers…"
-                  : "Click Run 1:1 Check to audit native sharpness, banding, and metadata."}
-              </p>
-            )}
 
-            {/* Inline Human Feedback Micro-Bar */}
-            <div className="relative flex items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMarkedGreat(true);
-                  onGreatWallpaper(item, getZoomDwellMs());
-                }}
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors ${
-                  markedGreat
-                    ? "border-[var(--ok)]/60 bg-[var(--ok-dim)] text-[var(--ok)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-panel)] text-[var(--ink-secondary)] hover:border-[var(--ok)]/50 hover:text-[var(--ok)]"
-                }`}
-                title="Teach Wallroom you love wallpapers like this (G)"
-              >
-                <ThumbsUp className="h-3 w-3" />
-                <span>{markedGreat ? "Liked!" : "Great"}</span>
-              </button>
-
-              <button
-                type="button"
-                aria-expanded={flagMenuOpen}
-                onClick={() => setFlagMenuOpen((v) => !v)}
-                className="flex flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:border-[var(--danger)]/50 hover:text-[var(--danger)]"
-                title="Flag AI slop, upscaling, or artifacts to teach the filter"
-              >
-                <Flag className="h-3 w-3" />
-                <span>Flag Issue</span>
-                <ChevronDown className="h-3 w-3" />
-              </button>
-
-              {flagMenuOpen && (
-                <div className="absolute right-0 bottom-full z-30 mb-1.5 w-48 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1 shadow-2xl">
-                  {FLAG_REASONS.map((r) => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => {
-                        setFlagMenuOpen(false);
-                        onBlockWithReason(item, r.id, getZoomDwellMs(), true);
-                      }}
-                      className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
-                    >
-                      <span>{r.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Clickable Color Swatches & Tags ("More Like This" exploration!) */}
-          {(swatches.length > 0 || (candidate.provenance?.tags?.length ?? 0) > 0) && (
-            <div className="space-y-2">
-              {swatches.length > 0 && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-[var(--ink-muted)]">Colors</span>
+                {/* Love this + Flag Issue + Open in Darkroom */}
+                <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                   <div className="flex items-center gap-1.5">
-                    {swatches.slice(0, 6).map((hex, i) => (
-                      <button
-                        key={`${hex}-${i}`}
-                        type="button"
-                        onClick={() => {
-                          onClickColor(hex);
-                          onClose();
-                        }}
-                        className="h-4 w-4 rounded-full border border-white/25 transition-transform hover:scale-125"
-                        style={{ backgroundColor: hex }}
-                        title={`Search wallpapers matching ${hex}`}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {candidate.provenance?.tags && candidate.provenance.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {candidate.provenance.tags.slice(0, 6).map((tag) => (
                     <button
-                      key={tag}
                       type="button"
                       onClick={() => {
-                        onClickTag(tag);
-                        onClose();
+                        setMarkedGreat(true);
+                        onGreatWallpaper(item, getZoomDwellMs());
                       }}
-                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-                      title={`Search "${tag}"`}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                        markedGreat
+                          ? "border-[var(--ok)]/45 bg-[var(--ok-dim)] text-[var(--ok)]"
+                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                      }`}
+                      title="Show more like this in For You (G)"
                     >
-                      {tag}
+                      <Heart
+                        className={`h-3 w-3 ${markedGreat ? "fill-current" : ""}`}
+                        strokeWidth={1.7}
+                      />
+                      <span>{markedGreat ? "Loved" : "Love this"}</span>
                     </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* Bottom Primary Actions */}
-        <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3.5">
-          {/* Split Download Button: Original + Smart Aspect Crop */}
-          <div className="relative flex items-stretch gap-1">
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={() => onDownload(item, getZoomDwellMs())}
-              className="flex flex-1 items-center justify-center gap-2 rounded-l-[6px] bg-[var(--accent)] px-3.5 py-2.5 text-sm font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {downloading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              <span>{downloading ? "Downloading…" : "Download Original"}</span>
-            </button>
-            <button
-              type="button"
-              disabled={downloading}
-              aria-expanded={cropMenuOpen}
-              onClick={() => setCropMenuOpen((v) => !v)}
-              className="flex items-center justify-center rounded-r-[6px] bg-[var(--accent)]/85 px-2.5 text-black transition-opacity hover:opacity-90 disabled:opacity-50"
-              title="Download cropped to screen ratio"
-            >
-              <Crop className="h-4 w-4" />
-            </button>
+                    <button
+                      type="button"
+                      aria-expanded={flagMenuOpen}
+                      onClick={() => setFlagMenuOpen((v) => !v)}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                        flagMenuOpen
+                          ? "border-[var(--danger)]/45 bg-[var(--danger-dim)] text-[var(--danger)]"
+                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--danger)]/40 hover:text-[var(--danger)]"
+                      }`}
+                    >
+                      <Flag className="h-3 w-3" strokeWidth={1.7} />
+                      <span>Flag issue</span>
+                    </button>
+                  </div>
 
-            {cropMenuOpen && (
-              <div className="absolute right-0 bottom-full z-30 mb-1.5 w-48 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-panel)] p-1 shadow-2xl">
-                <div className="px-2.5 py-1 text-[10px] font-medium text-[var(--ink-muted)] uppercase">
-                  Smart Center Crop
-                </div>
-                {(
-                  [
-                    { id: "16:9", label: "16:9 Desktop (4K)" },
-                    { id: "16:10", label: "16:10 Laptop" },
-                    { id: "21:9", label: "21:9 Ultrawide" },
-                    { id: "9:19.5", label: "Phone Lockscreen" },
-                  ] as Array<{ id: AspectRatioId; label: string }>
-                ).map((opt) => (
+                  {flagMenuOpen && (
+                    <div className="grid grid-cols-2 gap-1 pt-0.5">
+                      {FLAG_REASONS.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            setFlagMenuOpen(false);
+                            onBlockWithReason(item, r.id, getZoomDwellMs(), true);
+                          }}
+                          className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--danger)]/40 hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
+                        >
+                          {r.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <button
-                    key={opt.id}
                     type="button"
                     onClick={() => {
-                      setCropMenuOpen(false);
-                      onDownloadCropped(item, opt.id, getZoomDwellMs());
+                      onOpenInDarkroom(item);
+                      onClose();
                     }}
-                    className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-raised)] hover:text-[var(--ink-primary)]"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                   >
-                    <span>{opt.label}</span>
+                    <Sliders className="h-3 w-3" strokeWidth={1.7} />
+                    <span>Open in Darkroom</span>
                   </button>
-                ))}
+                </div>
               </div>
             )}
           </div>
+        </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => onTogglePin(item, getZoomDwellMs())}
-              className={`flex items-center justify-center gap-1 rounded-[5px] border px-2 py-2 text-xs font-medium transition-colors ${
-                isPinned
-                  ? "border-[var(--ok)]/60 bg-[var(--ok-dim)] text-[var(--ok)]"
-                  : "border-[var(--border-strong)] bg-[var(--bg-raised)] text-[var(--ink-primary)] hover:border-[var(--ink-muted)]"
-              }`}
-              title="Save (S)"
+        {/* Quiet Bottom Rail Footer */}
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-[11.5px] text-[var(--ink-muted)]">
+          {candidate.sourceUrl ? (
+            <a
+              href={candidate.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 transition-colors hover:text-[var(--ink-primary)]"
             >
-              {isPinned ? (
-                <BookmarkCheck className="h-3.5 w-3.5" />
-              ) : (
-                <Bookmark className="h-3.5 w-3.5" />
-              )}
-              <span>{isPinned ? "Saved" : "Save"}</span>
-            </button>
+              <ExternalLink className="h-3 w-3" strokeWidth={1.65} />
+              <span>Original source</span>
+            </a>
+          ) : (
+            <span />
+          )}
 
-            <button
-              type="button"
-              onClick={() => {
-                onMoreLikeThis(item);
-                onClose();
-              }}
-              className="flex items-center justify-center gap-1 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--accent)]"
-              title="Find visually similar wallpapers (F)"
-            >
-              <Compass className="h-3.5 w-3.5" />
-              <span>Similar</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                onBlockWithReason(item, "not_my_taste", getZoomDwellMs(), true)
-              }
-              className="flex items-center justify-center gap-1 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--danger)]/60 hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
-              title="Hide & advance to next (X)"
-            >
-              <Ban className="h-3.5 w-3.5" />
-              <span>Hide</span>
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between pt-1 text-xs">
-            {candidate.sourceUrl ? (
-              <a
-                href={candidate.sourceUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Source</span>
-              </a>
-            ) : (
-              <span />
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenInDarkroom(item);
-                onClose();
-              }}
-              className="flex items-center gap-1 text-[var(--ink-muted)] hover:text-[var(--accent)]"
-            >
-              <Sliders className="h-3.5 w-3.5" />
-              <span>Open in Darkroom</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowHotkeys((v) => !v)}
+            className="font-mono-tabular inline-flex items-center gap-1 transition-colors hover:text-[var(--ink-primary)]"
+            title="Keyboard shortcuts (?)"
+          >
+            <span>?</span>
+            <span className="font-sans">Shortcuts</span>
+          </button>
         </div>
       </aside>
     </div>

@@ -1,6 +1,7 @@
 import type {
   AspectRatioId,
   DiscoverFilteredStats,
+  DiscoverIntent,
   DiscoverQueryPayload,
   DiscoverResponse,
   DiscoveryCandidate,
@@ -40,11 +41,18 @@ const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 10_000;
 const SUBREQUEST_TIMEOUT_MS = 6_000;
 const META_TIMEOUT_MS = 4_500;
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const CURATED_CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 120;
 const WALLHAVEN_META_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_WALLHAVEN_META_ENTRIES = 500;
+const MAX_WALLHAVEN_META_ENTRIES = 2000;
 const WALLHAVEN_COOLDOWN_MS = 60_000;
+const WALLHAVEN_WINDOW_MS = 60_000;
+const WALLHAVEN_SOFT_CAP = 36;
+const WALLHAVEN_SECONDARY_PASS_LIMIT = 38;
+const UNSPLASH_WINDOW_MS = 60 * 60 * 1000;
+const UNSPLASH_HOURLY_CAP = 40;
+const UNSPLASH_MIN_REMAINING = 5;
 
 interface AspectSpec {
   id: AspectRatioId;
@@ -197,6 +205,13 @@ function resolveMediaProfile(payload: DiscoverQueryPayload): MediaProfile {
     if (payload.sources[0] === "cleveland") return "art";
   }
   return "photo";
+}
+
+function resolveDiscoverIntent(payload: DiscoverQueryPayload): DiscoverIntent {
+  if (payload.intent === "curated" || payload.intent === "search") {
+    return payload.intent;
+  }
+  return (payload.query ?? "").trim().length > 0 ? "search" : "curated";
 }
 
 function normalizeLikeWallhavenId(raw?: string): string | undefined {
@@ -554,14 +569,21 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function fetchJsonWithTimeout<T>(
+interface FetchJsonMetaResult<T> {
+  data: T;
+  headers: Headers;
+  status: number;
+}
+
+async function fetchJsonWithMeta<T>(
   url: string,
   opts: {
     headers?: Record<string, string>;
     timeoutMs?: number;
     signal?: AbortSignal;
+    allowErrorStatus?: (status: number) => boolean;
   } = {},
-): Promise<T> {
+): Promise<FetchJsonMetaResult<T>> {
   const timeoutMs = opts.timeoutMs ?? PROVIDER_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
@@ -587,6 +609,9 @@ async function fetchJsonWithTimeout<T>(
     });
 
     if (!res.ok) {
+      if (opts.allowErrorStatus?.(res.status)) {
+        return { data: {} as T, headers: res.headers, status: res.status };
+      }
       throw new Error(`HTTP ${res.status} ${res.statusText}`);
     }
 
@@ -602,11 +627,27 @@ async function fetchJsonWithTimeout<T>(
     if (text.length > MAX_JSON_BYTES) {
       throw new Error(`JSON payload exceeded ${MAX_JSON_BYTES} bytes`);
     }
-    return JSON.parse(text) as T;
+    return {
+      data: JSON.parse(text) as T,
+      headers: res.headers,
+      status: res.status,
+    };
   } finally {
     clearTimeout(timer);
     opts.signal?.removeEventListener("abort", onParentAbort);
   }
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  opts: {
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<T> {
+  const { data } = await fetchJsonWithMeta<T>(url, opts);
+  return data;
 }
 
 async function mapWithConcurrency<T, R>(
@@ -649,6 +690,81 @@ interface WallhavenMetaCacheEntry {
 
 const wallhavenMetaCache = new Map<string, WallhavenMetaCacheEntry>();
 let wallhavenCooldownUntil = 0;
+
+// Sliding-window upstream quota governors (Wallhaven 36/60s soft cap; Unsplash 40/hr + fail-open)
+const wallhavenRequestTimestamps: number[] = [];
+const unsplashRequestTimestamps: number[] = [];
+let unsplashCooldownUntil = 0;
+
+function pruneWallhavenWindow(now = Date.now()): number {
+  const cutoff = now - WALLHAVEN_WINDOW_MS;
+  let drop = 0;
+  while (drop < wallhavenRequestTimestamps.length && wallhavenRequestTimestamps[drop] <= cutoff) {
+    drop++;
+  }
+  if (drop > 0) {
+    wallhavenRequestTimestamps.splice(0, drop);
+  }
+  return wallhavenRequestTimestamps.length;
+}
+
+function recordWallhavenRequest(now = Date.now()): number {
+  pruneWallhavenWindow(now);
+  wallhavenRequestTimestamps.push(now);
+  return wallhavenRequestTimestamps.length;
+}
+
+export function getWallhavenRecentRequestCount(now = Date.now()): number {
+  return pruneWallhavenWindow(now);
+}
+
+export function computeWallhavenAuditBudget(recentReqs: number): number {
+  if (recentReqs >= 27) return 0;
+  if (recentReqs >= 15) return 2;
+  return 5;
+}
+
+function pruneUnsplashWindow(now = Date.now()): number {
+  const cutoff = now - UNSPLASH_WINDOW_MS;
+  let drop = 0;
+  while (drop < unsplashRequestTimestamps.length && unsplashRequestTimestamps[drop] <= cutoff) {
+    drop++;
+  }
+  if (drop > 0) {
+    unsplashRequestTimestamps.splice(0, drop);
+  }
+  return unsplashRequestTimestamps.length;
+}
+
+function recordUnsplashRequest(now = Date.now()): number {
+  pruneUnsplashWindow(now);
+  unsplashRequestTimestamps.push(now);
+  return unsplashRequestTimestamps.length;
+}
+
+function triggerUnsplashCooldown(now = Date.now()): void {
+  unsplashCooldownUntil = now + UNSPLASH_WINDOW_MS;
+}
+
+export function isUnsplashInCooldown(now = Date.now()): boolean {
+  return now < unsplashCooldownUntil;
+}
+
+export function getUnsplashRecentRequestCount(now = Date.now()): number {
+  return pruneUnsplashWindow(now);
+}
+
+function canInvokeUnsplash(now = Date.now()): boolean {
+  if (isUnsplashInCooldown(now)) return false;
+  return pruneUnsplashWindow(now) < UNSPLASH_HOURLY_CAP;
+}
+
+export function resetProviderGovernors(): void {
+  wallhavenRequestTimestamps.length = 0;
+  wallhavenCooldownUntil = 0;
+  unsplashRequestTimestamps.length = 0;
+  unsplashCooldownUntil = 0;
+}
 
 function isWallhavenInCooldown(): boolean {
   return Date.now() < wallhavenCooldownUntil;
@@ -741,6 +857,7 @@ export async function fetchWallhavenMeta(
   }
 
   try {
+    recordWallhavenRequest();
     const res = await fetch(`https://wallhaven.cc/api/v1/w/${wid}`, {
       method: "GET",
       headers,
@@ -1074,9 +1191,10 @@ function mapWallhavenCategory(
 export async function collectWallhavenCandidates(
   payload: DiscoverQueryPayload,
   wallhavenKey?: string,
-  maxItems = 24,
+  maxItems = 36,
   signal?: AbortSignal,
   stats?: DiscoverFilteredStats,
+  opts?: { isSingleProvider?: boolean },
 ): Promise<DiscoveryCandidate[]> {
   if (isWallhavenInCooldown()) {
     throw new Error("HTTP 429 Wallhaven cooldown active");
@@ -1092,6 +1210,11 @@ export async function collectWallhavenCandidates(
   }
 
   const likeId = normalizeLikeWallhavenId(payload.likeWallhavenId);
+  const isSingleProvider =
+    opts?.isSingleProvider ??
+    ((payload.sources?.length === 1 && payload.sources[0] === "wallhaven") ||
+      (!payload.sources?.length &&
+        (Boolean(likeId) || resolvedProfile === "digital")));
   const customQ = (payload.query ?? "").trim();
   const hasUserQuery = customQ.length > 0 || Boolean(likeId);
   const effectiveMinResolution: ResolutionTier = payload.minResolution === "2k" ? "2k" : "4k";
@@ -1427,6 +1550,7 @@ export async function collectWallhavenCandidates(
 
     const url = `https://wallhaven.cc/api/v1/search?${params.toString()}`;
     try {
+      recordWallhavenRequest();
       const res = await fetchJsonWithTimeout<{ data?: WallhavenSearchItem[] }>(url, {
         headers,
         timeoutMs: Math.min(8_000, PROVIDER_TIMEOUT_MS),
@@ -1447,10 +1571,27 @@ export async function collectWallhavenCandidates(
     }
   };
 
+  const singleProviderTarget = Math.min(28, maxItems);
+  const queryStopThreshold = isSingleProvider
+    ? singleProviderTarget
+    : hasUserQuery
+      ? Math.min(8, maxItems)
+      : maxItems;
+  const passStopThreshold = isSingleProvider
+    ? singleProviderTarget
+    : hasUserQuery
+      ? Math.min(8, maxItems)
+      : Math.max(8, Math.floor(maxItems / 2));
+
   for (let qIdx = 0; qIdx < queries.length; qIdx++) {
     const [rawQ, rawColor] = queries[qIdx];
-    const queryStopThreshold = hasUserQuery ? Math.min(8, maxItems) : maxItems;
     if (out.length >= queryStopThreshold || signal?.aborted || hitRateLimit) break;
+    if (requestCount > 0 && getWallhavenRecentRequestCount() >= WALLHAVEN_SECONDARY_PASS_LIMIT) {
+      break;
+    }
+    if (isSingleProvider && requestCount >= 2 && out.length >= 8) {
+      break;
+    }
 
     const passes: Array<{
       sorting: "relevance" | "favorites" | "toplist";
@@ -1478,6 +1619,9 @@ export async function collectWallhavenCandidates(
     for (let passIdx = 0; passIdx < passes.length; passIdx++) {
       const pass = passes[passIdx];
       if (out.length >= maxItems || signal?.aborted || hitRateLimit) break;
+      if (requestCount > 0 && getWallhavenRecentRequestCount() >= WALLHAVEN_SECONDARY_PASS_LIMIT) {
+        break;
+      }
 
       await runSearchPass({
         q: formattedQ,
@@ -1491,8 +1635,7 @@ export async function collectWallhavenCandidates(
       if (hitRateLimit) break;
 
       // Skip fallback pass if pass 1 already returned a strong batch
-      const threshold = hasUserQuery ? 8 : Math.max(8, Math.floor(maxItems / 2));
-      if (out.length >= threshold) {
+      if (out.length >= passStopThreshold) {
         break;
       }
     }
@@ -1509,7 +1652,8 @@ export async function collectWallhavenCandidates(
     out.length < 4 &&
     !signal?.aborted &&
     !hitRateLimit &&
-    !isWallhavenInCooldown()
+    !isWallhavenInCooldown() &&
+    getWallhavenRecentRequestCount() < WALLHAVEN_SECONDARY_PASS_LIMIT
   ) {
     await runSearchPass({
       q: queries[0][0],
@@ -1528,138 +1672,148 @@ export async function collectWallhavenCandidates(
   out.sort((a, b) => b.preScore - a.preScore);
 
   // Real Anti-AI tag & source metadata audit on top candidates when strictAiFilter !== false.
-  // Keep detail lookups bounded (5 unkeyed / 6 keyed) because Wallhaven enforces 45 req/min
-  // total across both /search and /w/<id> calls, and the client Worker also audits raw bytes.
+  // Scale detail lookups adaptively via the 60s sliding-window governor (<15 -> 5, 15..26 -> 2,
+  // >=27 -> 0) so Wallhaven's 45 req/min cap is never tripped during rapid browsing.
   const strictAi = payload.strictAiFilter !== false;
   if (strictAi && out.length > 0 && !signal?.aborted && !isWallhavenInCooldown()) {
-    const auditCount = Math.min(key ? 6 : 5, out.length);
-    const toAudit = out.slice(0, auditCount);
-    const remainder = out.slice(auditCount).map((cand) => ({
-      ...cand,
-      provenance: {
-        ...cand.provenance,
-        tagsVerified: false,
-      },
-    }));
-    let rateLimited = false;
-    let lastMetaReqAt = 0;
-
-    const audited = await mapWithConcurrency(toAudit, 2, async (cand) => {
-      if (rateLimited || isWallhavenInCooldown() || signal?.aborted) {
-        return cand;
-      }
-      const wid = cand.uid.replace(/^wh-/, "");
-      if (!getCachedWallhavenMeta(wid.toLowerCase())) {
-        const now = Date.now();
-        const waitMs = Math.max(0, lastMetaReqAt + 140 - now);
-        lastMetaReqAt = now + waitMs;
-        if (waitMs > 0) {
-          await sleep(waitMs, signal);
-        }
-      }
-      if (rateLimited || isWallhavenInCooldown() || signal?.aborted) {
-        return cand;
-      }
-      const meta = await fetchWallhavenMeta(wid, key || undefined, signal);
-      if (meta.rateLimited) {
-        rateLimited = true;
-        return cand;
-      }
-      if (meta.isAi) {
-        if (stats) stats.aiBlocked++;
-        return null;
-      }
-
-      const tagsVerified = meta.tags.length > 0;
-
-      // Reject 4K TV/anime screenshot upscales; strongly demote on 2K fallback
-      let screenshotPenalty = 0.0;
-      if (tagsVerified && !userAskedForScreenshot && hasScreenshotTag(meta.tags)) {
-        if (effectiveMinResolution === "4k") {
-          if (stats) stats.lowResOrDensity++;
-          return null;
-        }
-        screenshotPenalty = -18.0;
-      }
-
-      // Exclude digital/fantasy/concept/3D/cyberpunk uploads from traditional Fine Art searches
-      // unless they also carry explicit traditional fine-art tags
-      const hasTraditionalFineArtTag =
-        tagsVerified && meta.tags.some((t) => WALLHAVEN_TRADITIONAL_FINE_ART_TAG_RE.test(t));
-      const hasNonTraditionalArtTag =
-        tagsVerified && meta.tags.some((t) => WALLHAVEN_NON_TRADITIONAL_ART_TAG_RE.test(t));
-      if (isTraditionalArtSearch && hasNonTraditionalArtTag && !hasTraditionalFineArtTag) {
-        if (stats) stats.nonWallpaper++;
-        return null;
-      }
-
-      // Deterministically classify true media profile from verified Wallhaven tags
-      const fallbackProfile = cand.provenance?.detectedProfile ?? resolvedProfile;
-      const inferredProfile = tagsVerified
-        ? inferWallhavenProfileFromTags(
-            meta.tags,
-            cand.provenance?.providerCategory,
-            fallbackProfile,
-          )
-        : fallbackProfile;
-
-      // In explicit Photos mode, exclude candidates whose verified tags reveal digital/vector/3D or anime art
-      if (
-        isExplicitPhotoProfile &&
-        tagsVerified &&
-        (inferredProfile === "digital" || inferredProfile === "anime")
-      ) {
-        if (stats) stats.nonWallpaper++;
-        return null;
-      }
-
-      const era = parseCreatedEra(meta.createdAt);
-      const cleanTitle = tagsVerified
-        ? buildWallhavenTagTitle(meta.tags, cand.title)
-        : cand.title;
-      const eraBoost = era.isPreAiEra ? 2.0 : tagsVerified ? 0.5 : 0.0;
-
-      let adjustedPre = cand.preScore + eraBoost + screenshotPenalty;
-      if (isTraditionalArtSearch) {
-        adjustedPre = hasTraditionalFineArtTag
-          ? Math.min(85.0, adjustedPre + 2.0)
-          : Math.min(81.0, adjustedPre);
-      } else if (isCuratedHome && tagsVerified && inferredProfile === "digital") {
-        // Keep digital/vector art cleanly labeled on Curated Home, behind flagship DSLR/Featured photography
-        adjustedPre = Math.min(82.0, adjustedPre - 10.0);
-      } else {
-        adjustedPre = Math.min(96.0, adjustedPre);
-      }
-      adjustedPre = Math.max(0.0, adjustedPre);
-
-      return {
+    const auditBudget = computeWallhavenAuditBudget(getWallhavenRecentRequestCount());
+    const auditCount = Math.min(auditBudget, out.length);
+    if (auditCount > 0) {
+      const toAudit = out.slice(0, auditCount);
+      const remainder = out.slice(auditCount).map((cand) => ({
         ...cand,
-        title: cleanTitle,
-        preScore: Math.round(adjustedPre * 10) / 10,
-        attribution: cand.attribution || meta.uploader || undefined,
         provenance: {
           ...cand.provenance,
-          createdYear: era.createdYear,
-          isPreAiEra: era.isPreAiEra,
-          tagsVerified,
-          tags: meta.tags.slice(0, 6),
-          fileSizeBytes: cand.fileSize,
-          uploader: meta.uploader || undefined,
-          sourceDomain: extractDomainFromUrl(meta.source),
-          detectedProfile: inferredProfile,
+          tagsVerified: false,
         },
-      };
-    });
+      }));
+      let rateLimited = false;
+      let lastMetaReqAt = 0;
 
-    const verified = audited.filter((c): c is DiscoveryCandidate => c !== null);
-    verified.sort((a, b) => {
-      const av = a.provenance?.tagsVerified ? 1 : 0;
-      const bv = b.provenance?.tagsVerified ? 1 : 0;
-      if (av !== bv) return bv - av;
-      return b.preScore - a.preScore;
-    });
-    remainder.sort((a, b) => b.preScore - a.preScore);
-    return [...verified, ...remainder].slice(0, maxItems);
+      const audited = await mapWithConcurrency(toAudit, 2, async (cand) => {
+        if (rateLimited || isWallhavenInCooldown() || signal?.aborted) {
+          return cand;
+        }
+        const wid = cand.uid.replace(/^wh-/, "");
+        const hasCachedMeta = Boolean(getCachedWallhavenMeta(wid.toLowerCase()));
+        if (!hasCachedMeta) {
+          if (getWallhavenRecentRequestCount() >= WALLHAVEN_SOFT_CAP) {
+            return cand;
+          }
+          const now = Date.now();
+          const waitMs = Math.max(0, lastMetaReqAt + 140 - now);
+          lastMetaReqAt = now + waitMs;
+          if (waitMs > 0) {
+            await sleep(waitMs, signal);
+          }
+        }
+        if (rateLimited || isWallhavenInCooldown() || signal?.aborted) {
+          return cand;
+        }
+        if (!hasCachedMeta && getWallhavenRecentRequestCount() >= WALLHAVEN_SOFT_CAP) {
+          return cand;
+        }
+        const meta = await fetchWallhavenMeta(wid, key || undefined, signal);
+        if (meta.rateLimited) {
+          rateLimited = true;
+          return cand;
+        }
+        if (meta.isAi) {
+          if (stats) stats.aiBlocked++;
+          return null;
+        }
+
+        const tagsVerified = meta.tags.length > 0;
+
+        // Reject 4K TV/anime screenshot upscales; strongly demote on 2K fallback
+        let screenshotPenalty = 0.0;
+        if (tagsVerified && !userAskedForScreenshot && hasScreenshotTag(meta.tags)) {
+          if (effectiveMinResolution === "4k") {
+            if (stats) stats.lowResOrDensity++;
+            return null;
+          }
+          screenshotPenalty = -18.0;
+        }
+
+        // Exclude digital/fantasy/concept/3D/cyberpunk uploads from traditional Fine Art searches
+        // unless they also carry explicit traditional fine-art tags
+        const hasTraditionalFineArtTag =
+          tagsVerified && meta.tags.some((t) => WALLHAVEN_TRADITIONAL_FINE_ART_TAG_RE.test(t));
+        const hasNonTraditionalArtTag =
+          tagsVerified && meta.tags.some((t) => WALLHAVEN_NON_TRADITIONAL_ART_TAG_RE.test(t));
+        if (isTraditionalArtSearch && hasNonTraditionalArtTag && !hasTraditionalFineArtTag) {
+          if (stats) stats.nonWallpaper++;
+          return null;
+        }
+
+        // Deterministically classify true media profile from verified Wallhaven tags
+        const fallbackProfile = cand.provenance?.detectedProfile ?? resolvedProfile;
+        const inferredProfile = tagsVerified
+          ? inferWallhavenProfileFromTags(
+              meta.tags,
+              cand.provenance?.providerCategory,
+              fallbackProfile,
+            )
+          : fallbackProfile;
+
+        // In explicit Photos mode, exclude candidates whose verified tags reveal digital/vector/3D or anime art
+        if (
+          isExplicitPhotoProfile &&
+          tagsVerified &&
+          (inferredProfile === "digital" || inferredProfile === "anime")
+        ) {
+          if (stats) stats.nonWallpaper++;
+          return null;
+        }
+
+        const era = parseCreatedEra(meta.createdAt);
+        const cleanTitle = tagsVerified
+          ? buildWallhavenTagTitle(meta.tags, cand.title)
+          : cand.title;
+        const eraBoost = era.isPreAiEra ? 2.0 : tagsVerified ? 0.5 : 0.0;
+
+        let adjustedPre = cand.preScore + eraBoost + screenshotPenalty;
+        if (isTraditionalArtSearch) {
+          adjustedPre = hasTraditionalFineArtTag
+            ? Math.min(85.0, adjustedPre + 2.0)
+            : Math.min(81.0, adjustedPre);
+        } else if (isCuratedHome && tagsVerified && inferredProfile === "digital") {
+          // Keep digital/vector art cleanly labeled on Curated Home, behind flagship DSLR/Featured photography
+          adjustedPre = Math.min(82.0, adjustedPre - 10.0);
+        } else {
+          adjustedPre = Math.min(96.0, adjustedPre);
+        }
+        adjustedPre = Math.max(0.0, adjustedPre);
+
+        return {
+          ...cand,
+          title: cleanTitle,
+          preScore: Math.round(adjustedPre * 10) / 10,
+          attribution: cand.attribution || meta.uploader || undefined,
+          provenance: {
+            ...cand.provenance,
+            createdYear: era.createdYear,
+            isPreAiEra: era.isPreAiEra,
+            tagsVerified,
+            tags: meta.tags.slice(0, 6),
+            fileSizeBytes: cand.fileSize,
+            uploader: meta.uploader || undefined,
+            sourceDomain: extractDomainFromUrl(meta.source),
+            detectedProfile: inferredProfile,
+          },
+        };
+      });
+
+      const verified = audited.filter((c): c is DiscoveryCandidate => c !== null);
+      verified.sort((a, b) => {
+        const av = a.provenance?.tagsVerified ? 1 : 0;
+        const bv = b.provenance?.tagsVerified ? 1 : 0;
+        if (av !== bv) return bv - av;
+        return b.preScore - a.preScore;
+      });
+      remainder.sort((a, b) => b.preScore - a.preScore);
+      return [...verified, ...remainder].slice(0, maxItems);
+    }
   }
 
   return out.slice(0, maxItems);
@@ -2035,7 +2189,7 @@ function selectCuratedWikimediaCategories(
 
 export async function collectWikimediaCandidates(
   payload: DiscoverQueryPayload,
-  maxItems = 16,
+  maxItems = 36,
   signal?: AbortSignal,
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
@@ -2062,7 +2216,7 @@ export async function collectWikimediaCandidates(
         generator: "search",
         gsrnamespace: "6",
         gsrsearch,
-        gsrlimit: "20",
+        gsrlimit: "36",
         prop: "imageinfo",
         iiprop: "url|size|mime|extmetadata|metadata",
         iiurlwidth: "640",
@@ -2139,7 +2293,7 @@ export async function collectWikimediaCandidates(
         generator: "categorymembers",
         gcmtitle: `Category:${cat}`,
         gcmtype: "file",
-        gcmlimit: "24",
+        gcmlimit: "36",
         prop: "imageinfo",
         iiprop: "url|size|mime|extmetadata|metadata",
         iiurlwidth: "640",
@@ -2462,7 +2616,7 @@ function extractKonachanSearchTokens(rawQuery: string): string[] {
 
 export async function collectKonachanCandidates(
   payload: DiscoverQueryPayload,
-  maxItems = 20,
+  maxItems = 36,
   signal?: AbortSignal,
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
@@ -2495,7 +2649,7 @@ export async function collectKonachanCandidates(
     if (signal?.aborted) break;
     const params = new URLSearchParams({
       tags: tagQueries[qi],
-      limit: "24",
+      limit: "40",
       page: String(page),
     });
     const url = `https://konachan.net/post.json?${params.toString()}`;
@@ -2688,7 +2842,7 @@ function parseClevelandYear(artwork: ClevelandArtwork): number | undefined {
 
 export async function collectClevelandCandidates(
   payload: DiscoverQueryPayload,
-  maxItems = 20,
+  maxItems = 36,
   signal?: AbortSignal,
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
@@ -2696,12 +2850,12 @@ export async function collectClevelandCandidates(
   const page = normalizePage(payload.page);
   const isPortrait = aspect.orientation === "portrait";
   const customQ = (payload.query ?? "").trim();
-  const skip = (page - 1) * 24;
+  const skip = (page - 1) * 40;
 
   const params = new URLSearchParams({
     cc0: "1",
     has_image: "1",
-    limit: "24",
+    limit: "40",
     skip: String(skip),
   });
 
@@ -2959,8 +3113,19 @@ export async function collectUnsplashCandidates(
     return [];
   }
 
-  const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const page = normalizePage(payload.page);
+  const effectiveIntent = resolveDiscoverIntent(payload);
+  // Hard policy: NEVER invoke Unsplash on curated feeds or page > 1 (0 calls)
+  if (effectiveIntent === "curated" || page > 1) {
+    return [];
+  }
+
+  // Hourly sliding counter (cap 40/hr) + fail-open cooldown when X-Ratelimit-Remaining <= 5
+  if (!canInvokeUnsplash()) {
+    return [];
+  }
+
+  const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const resolvedProfile = resolveMediaProfile(payload);
   const strictAi = payload.strictAiFilter !== false;
   const isPortrait = aspect.orientation === "portrait";
@@ -2985,11 +3150,28 @@ export async function collectUnsplashCandidates(
     params.set("color", "black");
   }
   const url = `https://api.unsplash.com/search/photos?${params.toString()}`;
-  const res = await fetchJsonWithTimeout<UnsplashSearchResponse>(url, {
+  recordUnsplashRequest();
+  const metaRes = await fetchJsonWithMeta<UnsplashSearchResponse>(url, {
     headers: { Authorization: `Client-ID ${key}` },
     timeoutMs: PROVIDER_TIMEOUT_MS,
     signal,
+    allowErrorStatus: (status) => status === 403 || status === 429,
   });
+
+  const remainingHeader = metaRes.headers.get("x-ratelimit-remaining");
+  if (remainingHeader !== null && remainingHeader.trim() !== "") {
+    const remaining = Number.parseInt(remainingHeader, 10);
+    if (Number.isFinite(remaining) && remaining <= UNSPLASH_MIN_REMAINING) {
+      triggerUnsplashCooldown();
+    }
+  }
+
+  if (metaRes.status === 403 || metaRes.status === 429) {
+    triggerUnsplashCooldown();
+    return [];
+  }
+
+  const res = metaRes.data;
 
   const out: DiscoveryCandidate[] = [];
   const results = res?.results ?? [];
@@ -3140,6 +3322,7 @@ export function interleaveRoundRobin(
 
 interface CacheEntry {
   expiresAt: number;
+  fetchedLimit: number;
   buckets: DiscoveryCandidate[][];
   enabledProviders: ProviderId[];
   resolvedMediaProfile: MediaProfile;
@@ -3147,14 +3330,31 @@ interface CacheEntry {
   filteredStats: DiscoverFilteredStats;
 }
 
+interface InFlightDiscoveryResult {
+  buckets: DiscoveryCandidate[][];
+  enabledProviders: ProviderId[];
+  resolvedMediaProfile: MediaProfile;
+  warnings: string[];
+  filteredStats: DiscoverFilteredStats;
+}
+
+interface InFlightDiscoveryEntry {
+  fetchedLimit: number;
+  promise: Promise<InFlightDiscoveryResult>;
+}
+
 const discoveryCache = new Map<string, CacheEntry>();
+const inFlightDiscovery = new Map<string, InFlightDiscoveryEntry>();
+let cacheGeneration = 0;
 
 function buildCacheKey(
   payload: DiscoverQueryPayload,
   resolvedMediaProfile: MediaProfile,
+  effectiveIntent: DiscoverIntent,
   keyFlags: { wallhavenKey: boolean; pexels: boolean; unsplash: boolean },
 ): string {
   const normalized = {
+    intent: effectiveIntent,
     palette: (payload.palette ?? []).map((c) => c.trim().toLowerCase()),
     polarity: payload.polarity ?? null,
     tone: payload.tone ?? null,
@@ -3190,7 +3390,9 @@ function getCachedEntry(key: string): CacheEntry | null {
 }
 
 function setCachedEntry(key: string, entry: CacheEntry): void {
-  if (discoveryCache.size >= MAX_CACHE_ENTRIES) {
+  if (discoveryCache.has(key)) {
+    discoveryCache.delete(key);
+  } else if (discoveryCache.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = discoveryCache.keys().next().value;
     if (oldestKey !== undefined) {
       discoveryCache.delete(oldestKey);
@@ -3200,8 +3402,11 @@ function setCachedEntry(key: string, entry: CacheEntry): void {
 }
 
 export function clearDiscoveryCache(): void {
+  cacheGeneration++;
   discoveryCache.clear();
+  inFlightDiscovery.clear();
   clearWallhavenMetaCache();
+  resetProviderGovernors();
 }
 
 function computeHasMore(
@@ -3228,279 +3433,348 @@ export async function discoverWallpapers(
     unsplash: Boolean(unsplashKey),
   };
 
-  const limit = Math.max(1, Math.min(36, Math.floor(payload.limit ?? 18)));
+  const limit = Math.max(1, Math.min(60, Math.floor(payload.limit ?? 18)));
   const page = normalizePage(payload.page);
   const excludeUids = new Set(payload.excludeUids ?? []);
   const resolvedMediaProfile = resolveMediaProfile(payload);
+  const effectiveIntent = resolveDiscoverIntent(payload);
   const likeId = normalizeLikeWallhavenId(payload.likeWallhavenId);
-  const cacheKey = buildCacheKey(payload, resolvedMediaProfile, keyedProvidersAvailable);
-
-  const cached = getCachedEntry(cacheKey);
-  if (cached) {
-    const candidates = interleaveRoundRobin(cached.buckets, { limit, excludeUids });
-    return {
-      candidates,
-      enabledProviders: [...cached.enabledProviders],
-      resolvedMediaProfile: cached.resolvedMediaProfile,
-      keyedProvidersAvailable,
-      warnings: [...cached.warnings],
-      page,
-      hasMore: computeHasMore(cached.buckets, candidates.length, limit, page),
-      filteredStats: { ...cached.filteredStats },
-    };
-  }
-
-  const explicitSources = Boolean(payload.sources && payload.sources.length > 0);
-  const defaultProviders: ProviderId[] = likeId
-    ? ["wallhaven"]
-    : resolvedMediaProfile === "anime"
-      ? ["wallhaven", "konachan"]
-      : resolvedMediaProfile === "art"
-        ? ["cleveland", "wikimedia", "wallhaven"]
-        : resolvedMediaProfile === "digital"
-          ? ["wallhaven"]
-          : ["wallhaven", "wikimedia", "nasa", "pexels", "unsplash"];
-
-  const requested = new Set<ProviderId>(explicitSources ? payload.sources! : defaultProviders);
-
-  const warnings: string[] = [];
-  const tasks: Array<{
-    provider: ProviderId;
-    stats: DiscoverFilteredStats;
-    run: (signal: AbortSignal, stats: DiscoverFilteredStats) => Promise<DiscoveryCandidate[]>;
-  }> = [];
-
-  const perProviderCap = Math.min(24, Math.max(12, limit));
-  const userQuery = (payload.query ?? "").trim();
-
-  if (requested.has("wallhaven")) {
-    tasks.push({
-      provider: "wallhaven",
-      stats: createEmptyStats(),
-      run: (sig, st) => collectWallhavenCandidates(payload, whKey || undefined, perProviderCap, sig, st),
-    });
-  }
-
-  if (requested.has("konachan")) {
-    tasks.push({
-      provider: "konachan",
-      stats: createEmptyStats(),
-      run: (sig, st) => collectKonachanCandidates(payload, perProviderCap, sig, st),
-    });
-  }
-
-  if (requested.has("cleveland")) {
-    tasks.push({
-      provider: "cleveland",
-      stats: createEmptyStats(),
-      run: (sig, st) => collectClevelandCandidates(payload, perProviderCap, sig, st),
-    });
-  }
-
-  if (requested.has("wikimedia")) {
-    const isExplicitWikimediaOnly =
-      explicitSources && payload.sources!.length === 1 && payload.sources![0] === "wikimedia";
-    const shouldRunWikimedia =
-      (resolvedMediaProfile !== "anime" && resolvedMediaProfile !== "digital") ||
-      isExplicitWikimediaOnly;
-    if (shouldRunWikimedia) {
-      tasks.push({
-        provider: "wikimedia",
-        stats: createEmptyStats(),
-        run: (sig, st) => collectWikimediaCandidates(payload, perProviderCap, sig, st),
-      });
-    }
-  }
-
-  if (requested.has("nasa")) {
-    const isExplicitNasaOnly =
-      explicitSources && payload.sources!.length === 1 && payload.sources![0] === "nasa";
-    const hasNasaFallbackQuery = Boolean((payload.nasaQuery ?? "").trim());
-    const shouldRunNasa = isExplicitNasaOnly
-      ? Boolean(userQuery || hasNasaFallbackQuery)
-      : userQuery
-        ? isSpaceQuery(userQuery)
-        : hasNasaFallbackQuery;
-
-    if (shouldRunNasa) {
-      tasks.push({
-        provider: "nasa",
-        stats: createEmptyStats(),
-        run: (sig, st) => collectNasaCandidates(payload, Math.min(10, perProviderCap), sig, st),
-      });
-    }
-  }
-
-  if (requested.has("pexels")) {
-    if (pexelsKey) {
-      const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
-      if (hasOptQ) {
-        tasks.push({
-          provider: "pexels",
-          stats: createEmptyStats(),
-          run: (sig, st) => collectPexelsCandidates(payload, pexelsKey, perProviderCap, sig, st),
-        });
-      }
-    } else if (explicitSources) {
-      warnings.push("Pexels skipped: PEXELS_API_KEY is not configured.");
-    }
-  }
-
-  if (requested.has("unsplash")) {
-    if (unsplashKey) {
-      const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
-      if (hasOptQ) {
-        tasks.push({
-          provider: "unsplash",
-          stats: createEmptyStats(),
-          run: (sig, st) => collectUnsplashCandidates(payload, unsplashKey, perProviderCap, sig, st),
-        });
-      }
-    } else if (explicitSources) {
-      warnings.push("Unsplash skipped: UNSPLASH_ACCESS_KEY is not configured.");
-    }
-  }
-
-  const enabledProviders = tasks.map((t) => t.provider);
-
-  const settled = await Promise.allSettled(
-    tasks.map(async (task) => {
-      const controller = new AbortController();
-      const timer = setTimeout(
-        () => controller.abort(new Error(`${task.provider} timed out after ${PROVIDER_TIMEOUT_MS}ms`)),
-        PROVIDER_TIMEOUT_MS,
-      );
-      try {
-        return await task.run(controller.signal, task.stats);
-      } finally {
-        clearTimeout(timer);
-      }
-    }),
+  const cacheKey = buildCacheKey(
+    payload,
+    resolvedMediaProfile,
+    effectiveIntent,
+    keyedProvidersAvailable,
   );
 
-  const buckets: DiscoveryCandidate[][] = [];
-  const filteredStats = createEmptyStats();
-  let hasTransientError = false;
-
-  for (let i = 0; i < settled.length; i++) {
-    const res = settled[i];
-    const task = tasks[i];
-    filteredStats.aiBlocked += task.stats.aiBlocked;
-    filteredStats.lowResOrDensity += task.stats.lowResOrDensity;
-    filteredStats.nonWallpaper += task.stats.nonWallpaper;
-    filteredStats.totalScanned += task.stats.totalScanned;
-
-    if (res.status === "fulfilled") {
-      if (res.value.length > 0) {
-        buckets.push(res.value);
-      }
-    } else {
-      hasTransientError = true;
-      const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
-      warnings.push(`${task.provider} unavailable: ${msg}`);
-    }
-  }
-
-  let effectiveResolvedProfile: MediaProfile = resolvedMediaProfile;
-  const isAutoProfileMode = !payload.mediaProfile || payload.mediaProfile === "auto";
-
-  // Dynamic Auto-Anime self-correction: if an unlisted/brand-new anime title fell back to
-  // "photo" in Auto mode, and Wallhaven's categories=110 fallback returned predominantly anime
-  // hits, flip the resolved profile to "anime", drop noisy stock-photo buckets (Wikimedia /
-  // Unsplash / Pexels), and pull Konachan so niche anime queries work automatically.
-  if (
-    isAutoProfileMode &&
-    !explicitSources &&
-    userQuery.length > 0 &&
-    effectiveResolvedProfile === "photo"
-  ) {
-    const whBucket = buckets.find((b) => b[0]?.provider === "wallhaven");
-    if (whBucket && whBucket.length >= 2) {
-      const animeHits = whBucket.filter(
-        (c) =>
-          c.provenance?.providerCategory === "anime" ||
-          c.provenance?.detectedProfile === "anime",
-      ).length;
-      if (animeHits / whBucket.length >= 0.6) {
-        effectiveResolvedProfile = "anime";
-        for (let bi = buckets.length - 1; bi >= 0; bi--) {
-          const prov = buckets[bi][0]?.provider;
-          if (prov === "wikimedia" || prov === "unsplash" || prov === "pexels") {
-            buckets.splice(bi, 1);
-          }
-        }
-        if (!buckets.some((b) => b[0]?.provider === "konachan")) {
-          const knController = new AbortController();
-          const knTimer = setTimeout(() => knController.abort(), 6_000);
-          try {
-            const knStats = createEmptyStats();
-            const knItems = await collectKonachanCandidates(
-              { ...payload, mediaProfile: "anime" },
-              perProviderCap,
-              knController.signal,
-              knStats,
-            );
-            filteredStats.aiBlocked += knStats.aiBlocked;
-            filteredStats.lowResOrDensity += knStats.lowResOrDensity;
-            filteredStats.nonWallpaper += knStats.nonWallpaper;
-            filteredStats.totalScanned += knStats.totalScanned;
-            if (knItems.length > 0) {
-              buckets.push(knItems);
-              if (!enabledProviders.includes("konachan")) {
-                enabledProviders.push("konachan");
-              }
-            }
-          } catch {
-            // Non-fatal fallback; Wallhaven anime hits already succeeded
-          } finally {
-            clearTimeout(knTimer);
-          }
-        }
-      }
-    }
-  }
-
-  const isTraditionalArtSearch =
-    effectiveResolvedProfile === "art" && !ART_DIGITAL_FANTASY_QUERY_RE.test(userQuery);
-  const artBucketPriority = (provider?: ProviderId): number => {
-    if (provider === "cleveland") return 0;
-    if (provider === "wikimedia") return 1;
-    if (provider === "wallhaven") return 2;
-    return 3;
+  const buildResponseFromResult = (res: InFlightDiscoveryResult): DiscoverResponse => {
+    const candidates = interleaveRoundRobin(res.buckets, { limit, excludeUids });
+    return {
+      candidates,
+      enabledProviders: [...res.enabledProviders],
+      resolvedMediaProfile: res.resolvedMediaProfile,
+      keyedProvidersAvailable,
+      warnings: [...res.warnings],
+      page,
+      hasMore: computeHasMore(res.buckets, candidates.length, limit, page),
+      filteredStats: { ...res.filteredStats },
+    };
   };
 
-  // Order non-empty buckets: preserve museum master priority (cleveland + wikimedia) on traditional
-  // fine-art searches, and otherwise sort by strongest top hit for score-gated mixing.
-  buckets.sort((a, b) => {
-    if (isTraditionalArtSearch) {
-      const pa = artBucketPriority(a[0]?.provider);
-      const pb = artBucketPriority(b[0]?.provider);
-      if (pa !== pb) return pa - pb;
-    }
-    return (b[0]?.preScore ?? 0) - (a[0]?.preScore ?? 0);
-  });
+  const cached = getCachedEntry(cacheKey);
+  if (cached && cached.fetchedLimit >= limit) {
+    return buildResponseFromResult(cached);
+  }
 
-  // Never freeze transient provider errors (e.g. HTTP 429) in the 5-minute discovery cache
-  if (buckets.length > 0 && !hasTransientError) {
-    setCachedEntry(cacheKey, {
-      expiresAt: Date.now() + CACHE_TTL_MS,
+  // Singleflight in-flight Promise coalescing keyed by cacheKey (only reuse when fetchedLimit >= limit)
+  const existingInFlight = inFlightDiscovery.get(cacheKey);
+  if (existingInFlight && existingInFlight.fetchedLimit >= limit) {
+    const shared = await existingInFlight.promise;
+    return buildResponseFromResult(shared);
+  }
+
+  const gen = cacheGeneration;
+  const pending = (async (): Promise<InFlightDiscoveryResult> => {
+    const explicitSources = Boolean(payload.sources && payload.sources.length > 0);
+    const defaultProviders: ProviderId[] = likeId
+      ? ["wallhaven"]
+      : resolvedMediaProfile === "anime"
+        ? ["wallhaven", "konachan"]
+        : resolvedMediaProfile === "art"
+          ? ["cleveland", "wikimedia", "wallhaven"]
+          : resolvedMediaProfile === "digital"
+            ? ["wallhaven"]
+            : ["wallhaven", "wikimedia", "nasa", "pexels", "unsplash"];
+
+    const requested = new Set<ProviderId>(explicitSources ? payload.sources! : defaultProviders);
+
+    const warnings: string[] = [];
+    const tasks: Array<{
+      provider: ProviderId;
+      stats: DiscoverFilteredStats;
+      run: (signal: AbortSignal, stats: DiscoverFilteredStats) => Promise<DiscoveryCandidate[]>;
+    }> = [];
+
+    const perProviderCap = Math.min(36, Math.max(12, limit));
+    const userQuery = (payload.query ?? "").trim();
+    let isSingleProvider = false;
+    let singleProviderCap = perProviderCap;
+
+    if (requested.has("wallhaven")) {
+      tasks.push({
+        provider: "wallhaven",
+        stats: createEmptyStats(),
+        run: (sig, st) =>
+          collectWallhavenCandidates(
+            payload,
+            whKey || undefined,
+            isSingleProvider ? singleProviderCap : perProviderCap,
+            sig,
+            st,
+            { isSingleProvider },
+          ),
+      });
+    }
+
+    if (requested.has("konachan")) {
+      tasks.push({
+        provider: "konachan",
+        stats: createEmptyStats(),
+        run: (sig, st) =>
+          collectKonachanCandidates(
+            payload,
+            isSingleProvider ? singleProviderCap : perProviderCap,
+            sig,
+            st,
+          ),
+      });
+    }
+
+    if (requested.has("cleveland")) {
+      tasks.push({
+        provider: "cleveland",
+        stats: createEmptyStats(),
+        run: (sig, st) =>
+          collectClevelandCandidates(
+            payload,
+            isSingleProvider ? singleProviderCap : perProviderCap,
+            sig,
+            st,
+          ),
+      });
+    }
+
+    if (requested.has("wikimedia")) {
+      const isExplicitWikimediaOnly =
+        explicitSources && payload.sources!.length === 1 && payload.sources![0] === "wikimedia";
+      const shouldRunWikimedia =
+        (resolvedMediaProfile !== "anime" && resolvedMediaProfile !== "digital") ||
+        isExplicitWikimediaOnly;
+      if (shouldRunWikimedia) {
+        tasks.push({
+          provider: "wikimedia",
+          stats: createEmptyStats(),
+          run: (sig, st) =>
+            collectWikimediaCandidates(
+              payload,
+              isSingleProvider ? singleProviderCap : perProviderCap,
+              sig,
+              st,
+            ),
+        });
+      }
+    }
+
+    if (requested.has("nasa")) {
+      const isExplicitNasaOnly =
+        explicitSources && payload.sources!.length === 1 && payload.sources![0] === "nasa";
+      const hasNasaFallbackQuery = Boolean((payload.nasaQuery ?? "").trim());
+      const shouldRunNasa = isExplicitNasaOnly
+        ? Boolean(userQuery || hasNasaFallbackQuery)
+        : userQuery
+          ? isSpaceQuery(userQuery)
+          : hasNasaFallbackQuery;
+
+      if (shouldRunNasa) {
+        tasks.push({
+          provider: "nasa",
+          stats: createEmptyStats(),
+          run: (sig, st) => collectNasaCandidates(payload, Math.min(10, perProviderCap), sig, st),
+        });
+      }
+    }
+
+    if (requested.has("pexels")) {
+      if (pexelsKey) {
+        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
+        if (hasOptQ) {
+          tasks.push({
+            provider: "pexels",
+            stats: createEmptyStats(),
+            run: (sig, st) => collectPexelsCandidates(payload, pexelsKey, perProviderCap, sig, st),
+          });
+        }
+      } else if (explicitSources) {
+        warnings.push("Pexels skipped: PEXELS_API_KEY is not configured.");
+      }
+    }
+
+    if (requested.has("unsplash")) {
+      // Hard policy: NEVER invoke Unsplash on curated feeds or page > 1 (0 calls)
+      if (effectiveIntent === "curated" || page > 1) {
+        // intentionally 0 calls
+      } else if (unsplashKey) {
+        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
+        if (hasOptQ && canInvokeUnsplash()) {
+          tasks.push({
+            provider: "unsplash",
+            stats: createEmptyStats(),
+            run: (sig, st) =>
+              collectUnsplashCandidates(payload, unsplashKey, perProviderCap, sig, st),
+          });
+        }
+      } else if (explicitSources) {
+        warnings.push("Unsplash skipped: UNSPLASH_ACCESS_KEY is not configured.");
+      }
+    }
+
+    const enabledProviders = tasks.map((t) => t.provider);
+    isSingleProvider = enabledProviders.length === 1;
+    singleProviderCap = isSingleProvider
+      ? Math.min(60, Math.max(perProviderCap, limit))
+      : perProviderCap;
+
+    const settled = await Promise.allSettled(
+      tasks.map(async (task) => {
+        const controller = new AbortController();
+        const timer = setTimeout(
+          () => controller.abort(new Error(`${task.provider} timed out after ${PROVIDER_TIMEOUT_MS}ms`)),
+          PROVIDER_TIMEOUT_MS,
+        );
+        try {
+          return await task.run(controller.signal, task.stats);
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
+
+    const buckets: DiscoveryCandidate[][] = [];
+    const filteredStats = createEmptyStats();
+    let hasTransientError = false;
+
+    for (let i = 0; i < settled.length; i++) {
+      const res = settled[i];
+      const task = tasks[i];
+      filteredStats.aiBlocked += task.stats.aiBlocked;
+      filteredStats.lowResOrDensity += task.stats.lowResOrDensity;
+      filteredStats.nonWallpaper += task.stats.nonWallpaper;
+      filteredStats.totalScanned += task.stats.totalScanned;
+
+      if (res.status === "fulfilled") {
+        if (res.value.length > 0) {
+          buckets.push(res.value);
+        }
+      } else {
+        hasTransientError = true;
+        const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
+        warnings.push(`${task.provider} unavailable: ${msg}`);
+      }
+    }
+
+    let effectiveResolvedProfile: MediaProfile = resolvedMediaProfile;
+    const isAutoProfileMode = !payload.mediaProfile || payload.mediaProfile === "auto";
+
+    // Dynamic Auto-Anime self-correction: if an unlisted/brand-new anime title fell back to
+    // "photo" in Auto mode, and Wallhaven's categories=110 fallback returned predominantly anime
+    // hits, flip the resolved profile to "anime", drop noisy stock-photo buckets (Wikimedia /
+    // Unsplash / Pexels), and pull Konachan so niche anime queries work automatically.
+    if (
+      isAutoProfileMode &&
+      !explicitSources &&
+      userQuery.length > 0 &&
+      effectiveResolvedProfile === "photo"
+    ) {
+      const whBucket = buckets.find((b) => b[0]?.provider === "wallhaven");
+      if (whBucket && whBucket.length >= 2) {
+        const animeHits = whBucket.filter(
+          (c) =>
+            c.provenance?.providerCategory === "anime" ||
+            c.provenance?.detectedProfile === "anime",
+        ).length;
+        if (animeHits / whBucket.length >= 0.6) {
+          effectiveResolvedProfile = "anime";
+          for (let bi = buckets.length - 1; bi >= 0; bi--) {
+            const prov = buckets[bi][0]?.provider;
+            if (prov === "wikimedia" || prov === "unsplash" || prov === "pexels") {
+              buckets.splice(bi, 1);
+            }
+          }
+          if (!buckets.some((b) => b[0]?.provider === "konachan")) {
+            const knController = new AbortController();
+            const knTimer = setTimeout(() => knController.abort(), 6_000);
+            try {
+              const knStats = createEmptyStats();
+              const knItems = await collectKonachanCandidates(
+                { ...payload, mediaProfile: "anime" },
+                perProviderCap,
+                knController.signal,
+                knStats,
+              );
+              filteredStats.aiBlocked += knStats.aiBlocked;
+              filteredStats.lowResOrDensity += knStats.lowResOrDensity;
+              filteredStats.nonWallpaper += knStats.nonWallpaper;
+              filteredStats.totalScanned += knStats.totalScanned;
+              if (knItems.length > 0) {
+                buckets.push(knItems);
+                if (!enabledProviders.includes("konachan")) {
+                  enabledProviders.push("konachan");
+                }
+              }
+            } catch {
+              // Non-fatal fallback; Wallhaven anime hits already succeeded
+            } finally {
+              clearTimeout(knTimer);
+            }
+          }
+        }
+      }
+    }
+
+    const isTraditionalArtSearch =
+      effectiveResolvedProfile === "art" && !ART_DIGITAL_FANTASY_QUERY_RE.test(userQuery);
+    const artBucketPriority = (provider?: ProviderId): number => {
+      if (provider === "cleveland") return 0;
+      if (provider === "wikimedia") return 1;
+      if (provider === "wallhaven") return 2;
+      return 3;
+    };
+
+    // Order non-empty buckets: preserve museum master priority (cleveland + wikimedia) on traditional
+    // fine-art searches, and otherwise sort by strongest top hit for score-gated mixing.
+    buckets.sort((a, b) => {
+      if (isTraditionalArtSearch) {
+        const pa = artBucketPriority(a[0]?.provider);
+        const pb = artBucketPriority(b[0]?.provider);
+        if (pa !== pb) return pa - pb;
+      }
+      return (b[0]?.preScore ?? 0) - (a[0]?.preScore ?? 0);
+    });
+
+    const result: InFlightDiscoveryResult = {
       buckets,
       enabledProviders,
       resolvedMediaProfile: effectiveResolvedProfile,
       warnings,
       filteredStats,
-    });
-  }
+    };
 
-  const candidates = interleaveRoundRobin(buckets, { limit, excludeUids });
-  return {
-    candidates,
-    enabledProviders,
-    resolvedMediaProfile: effectiveResolvedProfile,
-    keyedProvidersAvailable,
-    warnings,
-    page,
-    hasMore: computeHasMore(buckets, candidates.length, limit, page),
-    filteredStats,
-  };
+    // Never freeze transient provider errors (e.g. HTTP 429) in the discovery cache,
+    // and never let a smaller-limit fetch downgrade an already-cached higher fetchedLimit.
+    const ttlMs = effectiveIntent === "curated" ? CURATED_CACHE_TTL_MS : SEARCH_CACHE_TTL_MS;
+    if (buckets.length > 0 && !hasTransientError && gen === cacheGeneration) {
+      const existingCached = getCachedEntry(cacheKey);
+      if (!existingCached || existingCached.fetchedLimit <= limit) {
+        setCachedEntry(cacheKey, {
+          expiresAt: Date.now() + ttlMs,
+          fetchedLimit: limit,
+          ...result,
+        });
+      }
+    }
+
+    return result;
+  })();
+
+  const currentInFlight = inFlightDiscovery.get(cacheKey);
+  if (!currentInFlight || limit >= currentInFlight.fetchedLimit) {
+    inFlightDiscovery.set(cacheKey, { fetchedLimit: limit, promise: pending });
+  }
+  try {
+    const result = await pending;
+    return buildResponseFromResult(result);
+  } finally {
+    if (inFlightDiscovery.get(cacheKey)?.promise === pending) {
+      inFlightDiscovery.delete(cacheKey);
+    }
+  }
 }

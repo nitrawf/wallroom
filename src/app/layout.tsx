@@ -1,29 +1,33 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono, Space_Grotesk } from "next/font/google";
+import { IBM_Plex_Mono, Instrument_Sans, Newsreader } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({
+const newsreader = Newsreader({
   subsets: ["latin"],
-  variable: "--font-inter",
+  weight: ["400", "500"],
+  style: ["normal", "italic"],
+  variable: "--font-serif",
   display: "swap",
 });
 
-const spaceGrotesk = Space_Grotesk({
+const instrumentSans = Instrument_Sans({
   subsets: ["latin"],
-  variable: "--font-display",
+  weight: ["400", "500", "600"],
+  variable: "--font-sans",
   display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const ibmPlexMono = IBM_Plex_Mono({
   subsets: ["latin"],
+  weight: ["400", "500"],
   variable: "--font-mono",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "Wallroom — 4K Human-Grade Wallpaper Curator",
+  title: "Wallroom — Curated 4K Wallpapers",
   description:
-    "Search real 4K wallpapers and automatically filter out AI-generated slop, fake upscales, and compression artifacts.",
+    "A quiet gallery of curated 4K photography, anime, fine art, and minimal wallpapers verified at native resolution.",
 };
 
 export default function RootLayout({
@@ -34,9 +38,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} dark`}
+      className={`${newsreader.variable} ${instrumentSans.variable} ${ibmPlexMono.variable} dark`}
     >
-      <body className="min-h-screen bg-[var(--bg-void)] text-[var(--ink-primary)] antialiased selection:bg-[var(--accent)]/30 selection:text-white">
+      <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] antialiased selection:bg-[var(--accent-brass-dim)] selection:text-[var(--ink-primary)]">
         {children}
       </body>
     </html>

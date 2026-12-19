@@ -1,104 +1,484 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Aperture,
-  Bookmark,
-  Brain,
+  Clock,
+  MoreHorizontal,
   Search,
   Sliders,
+  Sparkles,
   Upload,
+  X,
 } from "lucide-react";
+import { CURATED_COLOR_SWATCHES } from "@/lib/discovery/collections";
 
 export type AppTab = "curate" | "saved" | "darkroom";
 
-interface TopBarProps {
+export interface TopBarQuickMood {
+  id: string;
+  label: string;
+  subtitle?: string;
+  query?: string;
+}
+
+export interface TopBarProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
   pinnedCount: number;
-  blockedCount: number;
-  studioCount: number;
+  blockedCount?: number;
+  studioCount?: number;
   feedbackCount: number;
   onOpenLearningInspector: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
+
+  // Discovery search & navigation hooks
+  searchQuery?: string;
+  onSearchSubmit?: (query: string) => void;
+  onSelectColorSearch?: (hex: string) => void;
+  onSelectQuickMood?: (collectionId: string) => void;
+  quickMoods?: TopBarQuickMood[];
+  recentSearches?: string[];
+  onClearRecentSearches?: () => void;
+  onResetHome?: () => void;
+  scrolled?: boolean;
 }
+
+const DEFAULT_QUICK_MOODS: TopBarQuickMood[] = [
+  {
+    id: "quiet-fog",
+    label: "Quiet Fog",
+    subtitle: "Nordic mist & open skies",
+    query: "misty mountains",
+  },
+  {
+    id: "after-rain",
+    label: "After Rain",
+    subtitle: "Wet reflections at night",
+    query: "tokyo night rain",
+  },
+  {
+    id: "twilight-skies",
+    label: "Twilight Skies",
+    subtitle: "Atmospheric anime clouds",
+    query: "anime night sky",
+  },
+  {
+    id: "museum-quiet",
+    label: "Museum Quiet",
+    subtitle: "Soft plein-air brushwork",
+    query: "impressionist landscape",
+  },
+  {
+    id: "obsidian-form",
+    label: "Obsidian Form",
+    subtitle: "Pure black OLED geometry",
+    query: "minimalism dark",
+  },
+  {
+    id: "deep-cosmos",
+    label: "Deep Cosmos",
+    subtitle: "Webb & Hubble void",
+    query: "webb nebula",
+  },
+];
 
 export function TopBar({
   activeTab,
   onTabChange,
   pinnedCount,
-  blockedCount,
-  studioCount,
+  studioCount = 0,
   feedbackCount,
   onOpenLearningInspector,
   onUploadFiles,
+  searchQuery,
+  onSearchSubmit,
+  onSelectColorSearch,
+  onSelectQuickMood,
+  quickMoods,
+  recentSearches = [],
+  onClearRecentSearches,
+  onResetHome,
+  scrolled: scrolledProp,
 }: TopBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const desktopSearchContainerRef = useRef<HTMLDivElement>(null);
+  const desktopInputRef = useRef<HTMLInputElement>(null);
+  const mobileInputRef = useRef<HTMLInputElement>(null);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
+
+  const [draft, setDraft] = useState(searchQuery ?? "");
+  const [desktopSheetOpen, setDesktopSheetOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [detectedScrolled, setDetectedScrolled] = useState(false);
+
+  const moods = quickMoods && quickMoods.length > 0 ? quickMoods : DEFAULT_QUICK_MOODS;
+  const isScrolled = scrolledProp ?? detectedScrolled;
+
+  // Keep draft synchronized when external search query changes (e.g., tag click or reset)
+  useEffect(() => {
+    if (searchQuery !== undefined) {
+      setDraft(searchQuery);
+    }
+  }, [searchQuery]);
+
+  // Detect scroll on both window and primary vertical scroll containers
+  useEffect(() => {
+    if (scrolledProp !== undefined) return;
+    setDetectedScrolled(typeof window !== "undefined" && window.scrollY > 4);
+
+    const handleScroll = (e: Event) => {
+      if (window.scrollY > 4) {
+        setDetectedScrolled(true);
+        return;
+      }
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        !target.closest("header") &&
+        !target.closest('[role="dialog"]') &&
+        target.clientHeight > 300 &&
+        target.scrollHeight > target.clientHeight + 20
+      ) {
+        setDetectedScrolled(target.scrollTop > 4);
+      } else if (target === document || target === window) {
+        setDetectedScrolled(window.scrollY > 4);
+      }
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    document.addEventListener("scroll", handleScroll, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      document.removeEventListener("scroll", handleScroll, { capture: true });
+    };
+  }, [activeTab, scrolledProp]);
+
+  // Global `/` and `Cmd/Ctrl+K` shortcut to focus search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (mobileSearchOpen) {
+          setMobileSearchOpen(false);
+          return;
+        }
+        if (desktopSheetOpen) {
+          setDesktopSheetOpen(false);
+          desktopInputRef.current?.blur();
+          return;
+        }
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          return;
+        }
+        return;
+      }
+
+      // Do not steal `/` or `Cmd+K` when a modal dialog (Lightbox / Taste drawer) is open
+      if (document.querySelector('[role="dialog"]')) return;
+
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      const isCmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k";
+      const isSlash = e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditing;
+
+      if (isCmdK || isSlash) {
+        e.preventDefault();
+        if (window.innerWidth < 640) {
+          setMobileSearchOpen(true);
+          window.requestAnimationFrame(() => mobileInputRef.current?.focus());
+        } else {
+          setDesktopSheetOpen(true);
+          window.requestAnimationFrame(() => {
+            desktopInputRef.current?.focus();
+            desktopInputRef.current?.select();
+          });
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [desktopSheetOpen, mobileMenuOpen, mobileSearchOpen]);
+
+  // Close desktop search sheet & mobile menu on outside pointerdown
+  useEffect(() => {
+    if (!desktopSheetOpen && !mobileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const node = e.target as Node;
+      if (
+        desktopSheetOpen &&
+        desktopSearchContainerRef.current &&
+        !desktopSearchContainerRef.current.contains(node)
+      ) {
+        setDesktopSheetOpen(false);
+      }
+      if (
+        mobileMenuOpen &&
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(node)
+      ) {
+        setMobileMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [desktopSheetOpen, mobileMenuOpen]);
+
+  // Focus mobile search input when mobile sheet opens
+  useEffect(() => {
+    if (!mobileSearchOpen) return;
+    const id = window.requestAnimationFrame(() => {
+      mobileInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [mobileSearchOpen]);
+
+  const submitQuery = useCallback(
+    (raw: string) => {
+      const cleaned = raw.trim();
+      setDraft(cleaned);
+      setDesktopSheetOpen(false);
+      setMobileSearchOpen(false);
+      desktopInputRef.current?.blur();
+      if (activeTab !== "curate") {
+        onTabChange("curate");
+      }
+      if (cleaned) {
+        onSearchSubmit?.(cleaned);
+      } else {
+        onResetHome?.();
+      }
+    },
+    [activeTab, onResetHome, onSearchSubmit, onTabChange]
+  );
+
+  const handleSelectColor = useCallback(
+    (hex: string) => {
+      setDesktopSheetOpen(false);
+      setMobileSearchOpen(false);
+      desktopInputRef.current?.blur();
+      if (activeTab !== "curate") {
+        onTabChange("curate");
+      }
+      onSelectColorSearch?.(hex);
+    },
+    [activeTab, onSelectColorSearch, onTabChange]
+  );
+
+  const handleSelectMood = useCallback(
+    (mood: TopBarQuickMood) => {
+      setDraft("");
+      setDesktopSheetOpen(false);
+      setMobileSearchOpen(false);
+      desktopInputRef.current?.blur();
+      if (activeTab !== "curate") {
+        onTabChange("curate");
+      }
+      if (onSelectQuickMood) {
+        onSelectQuickMood(mood.id);
+      } else if (mood.query && onSearchSubmit) {
+        onSearchSubmit(mood.query);
+      }
+    },
+    [activeTab, onSearchSubmit, onSelectQuickMood, onTabChange]
+  );
+
+  const handleWordmarkClick = useCallback(() => {
+    setDraft("");
+    setDesktopSheetOpen(false);
+    setMobileSearchOpen(false);
+    setMobileMenuOpen(false);
+    onTabChange("curate");
+    onResetHome?.();
+  }, [onResetHome, onTabChange]);
+
+  const renderSearchSheetBody = (compact = false) => (
+    <div className={compact ? "space-y-5" : "space-y-4"}>
+      {/* Recent Searches */}
+      {recentSearches.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+              Recent
+            </span>
+            {onClearRecentSearches && (
+              <button
+                type="button"
+                onClick={onClearRecentSearches}
+                className="text-[11px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {recentSearches.slice(0, 6).map((term) => (
+              <button
+                key={term}
+                type="button"
+                onClick={() => submitQuery(term)}
+                className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <Clock className="h-3 w-3 text-[var(--ink-faint)]" />
+                <span>{term}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 8 Color Swatch Dots */}
+      <div className="space-y-2">
+        <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          Color
+        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {CURATED_COLOR_SWATCHES.map((swatch) => (
+            <button
+              key={swatch.hex}
+              type="button"
+              onClick={() => handleSelectColor(swatch.hex)}
+              aria-label={`Browse ${swatch.label} wallpapers`}
+              title={swatch.label}
+              className="group relative flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 hover:scale-110 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+            >
+              <span
+                className="h-5 w-5 rounded-full ring-1 ring-inset ring-white/15 transition-shadow group-hover:ring-white/35"
+                style={{ backgroundColor: swatch.hex }}
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 6 Quick Mood Jumps */}
+      <div className="space-y-2">
+        <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          Quick Moods
+        </span>
+        <div className="grid grid-cols-2 gap-1">
+          {moods.slice(0, 6).map((mood) => (
+            <button
+              key={mood.id}
+              type="button"
+              onClick={() => handleSelectMood(mood)}
+              className="flex flex-col items-start rounded-[5px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
+            >
+              <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+                {mood.label}
+              </span>
+              {mood.subtitle && (
+                <span className="line-clamp-1 text-[11px] text-[var(--ink-muted)]">
+                  {mood.subtitle}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
-    <header className="sticky top-0 z-30 flex min-h-11 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 border-b border-[var(--border-hairline)] bg-[var(--bg-panel)]/95 px-2.5 py-1.5 backdrop-blur-md sm:h-12 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-0">
-      {/* Brand */}
-      <button
-        type="button"
-        onClick={() => onTabChange("curate")}
-        className="flex min-w-0 shrink-0 items-center gap-1.5 text-left transition-opacity hover:opacity-90 sm:gap-2.5"
+    <>
+      <header
+        className={`sticky top-0 z-30 h-[52px] w-full shrink-0 border-b transition-[background-color,border-color,backdrop-filter] duration-200 sm:h-14 ${
+          isScrolled
+            ? "border-[var(--border-subtle)] bg-[#11100F]/92 backdrop-blur-md"
+            : "border-transparent bg-[var(--bg-canvas)]"
+        }`}
       >
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] border border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--accent)]">
-          <Aperture className="h-4 w-4" strokeWidth={1.8} />
-        </div>
-        <div className="flex min-w-0 items-baseline gap-2">
-          <span className="font-display text-[13px] font-semibold tracking-tight text-[var(--ink-primary)] sm:text-sm">
+        <div
+          className={`mx-auto flex h-full w-full items-center justify-between gap-3 ${
+            activeTab === "darkroom"
+              ? "max-w-none px-4 sm:px-6"
+              : "max-w-[1600px] px-4 sm:px-6 lg:px-10"
+          }`}
+        >
+          {/* Left: Standalone Newsreader Wordmark */}
+          <button
+            type="button"
+            onClick={handleWordmarkClick}
+            className="shrink-0 text-left font-serif text-[19px] leading-none font-normal tracking-[-0.02em] text-[var(--ink-primary)] transition-opacity hover:opacity-85 focus:outline-none focus-visible:underline"
+          >
             Wallroom
-          </span>
-          <span className="hidden text-[11px] text-[var(--ink-muted)] md:inline">
-            4K Human-Grade Curator
-          </span>
-        </div>
-      </button>
+          </button>
 
-      {/* Primary Navigation */}
-      <nav
-        aria-label="Primary views"
-        className="flex shrink-0 items-center gap-0.5 rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 sm:gap-1"
-      >
-        <button
-          type="button"
-          onClick={() => onTabChange("curate")}
-          aria-pressed={activeTab === "curate"}
-          className={`flex items-center gap-1 rounded-[4px] px-2 py-1 text-xs font-medium transition-colors sm:gap-1.5 sm:px-3 ${
-            activeTab === "curate"
-              ? "bg-[var(--bg-raised)] text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          <Search className="h-3.5 w-3.5 shrink-0" />
-          <span>Curate</span>
-        </button>
+          {/* Center (Desktop): Quiet Inline Search Input + Anchored Search Sheet */}
+          <div
+            ref={desktopSearchContainerRef}
+            className="relative hidden w-64 sm:block lg:w-80"
+          >
+            <form
+              role="search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitQuery(draft);
+              }}
+              className="flex h-9 w-full items-center gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 transition-colors focus-within:border-[var(--border-visible)]"
+            >
+              <Search
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                strokeWidth={1.75}
+              />
+              <input
+                ref={desktopInputRef}
+                type="text"
+                value={draft}
+                onFocus={() => setDesktopSheetOpen(true)}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="Search moods, artists, colors…"
+                aria-label="Search wallpapers"
+                className="w-full min-w-0 bg-transparent text-[13.5px] text-[var(--ink-primary)] caret-[var(--accent-brass)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+              {draft ? (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setDraft("");
+                    if (searchQuery) {
+                      onSearchSubmit?.("");
+                    }
+                    desktopInputRef.current?.focus();
+                  }}
+                  className="shrink-0 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className="font-mono-tabular shrink-0 rounded-[3px] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--ink-muted)] select-none"
+                >
+                  /
+                </kbd>
+              )}
+            </form>
 
-        <button
-          type="button"
-          onClick={() => onTabChange("saved")}
-          aria-pressed={activeTab === "saved"}
-          className={`flex items-center gap-1 rounded-[4px] px-2 py-1 text-xs font-medium transition-colors sm:gap-1.5 sm:px-3 ${
-            activeTab === "saved"
-              ? "bg-[var(--bg-raised)] text-[var(--ink-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
-              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          <Bookmark className="h-3.5 w-3.5 shrink-0" />
-          <span>Saved</span>
-          {(pinnedCount > 0 || blockedCount > 0) && (
-            <span className="font-mono-tabular rounded-[3px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--ink-muted)] sm:px-1.5">
-              {pinnedCount}
-            </span>
-          )}
-        </button>
-      </nav>
+            {desktopSheetOpen && (
+              <div
+                aria-label="Search suggestions"
+                className="absolute top-full left-1/2 z-50 mt-2 w-[380px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-4 shadow-[0_24px_64px_rgba(0,0,0,0.68)] lg:w-[420px]"
+              >
+                {renderSearchSheetBody(false)}
+              </div>
+            )}
+          </div>
 
-      {/* Secondary Controls: Learning Inspector + Darkroom (in the back) */}
-      <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-        {activeTab === "darkroom" && (
-          <>
+          {/* Right: Plain Text Nav Links + Quiet Taste Trigger */}
+          <div className="flex shrink-0 items-center gap-3 sm:gap-5">
+            {/* Hidden local upload input (Darkroom only) */}
             <input
               ref={fileInputRef}
               type="file"
@@ -112,58 +492,235 @@ export function TopBar({
                 }
               }}
             />
+
+            {activeTab === "darkroom" && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Import local wallpaper files"
+                title="Import local wallpaper files (or Ctrl+V to paste)"
+                className="hidden items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] sm:inline-flex"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.65} />
+                <span>Import</span>
+              </button>
+            )}
+
+            {/* Mobile search trigger (< 640px) */}
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Import local wallpaper files"
-              className="flex items-center gap-1.5 rounded-[5px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2 py-1 text-xs font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent)]/20 sm:px-2.5"
-              title="Import local wallpaper files (or Ctrl+V to paste)"
+              onClick={() => setMobileSearchOpen(true)}
+              aria-label="Search wallpapers"
+              className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)] sm:hidden"
             >
-              <Upload className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Import</span>
+              <Search className="h-[18px] w-[18px]" strokeWidth={1.65} />
             </button>
-          </>
-        )}
 
-        <button
-          type="button"
-          onClick={onOpenLearningInspector}
-          aria-label="Learned"
-          className="flex items-center gap-1.5 rounded-[5px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:px-2.5"
-          title="Inspect & calibrate what Wallroom learned from your feedback"
-        >
-          <Brain className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-          <span className="hidden md:inline">Learned</span>
-          {feedbackCount > 0 && (
-            <span className="font-mono-tabular rounded-[3px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--accent)]">
-              {feedbackCount}
-            </span>
-          )}
-        </button>
+            <nav
+              aria-label="Primary views"
+              className="flex items-center gap-4 sm:gap-5"
+            >
+              <button
+                type="button"
+                onClick={() => onTabChange("curate")}
+                aria-current={activeTab === "curate" ? "page" : undefined}
+                className={`hidden border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors sm:inline-flex ${
+                  activeTab === "curate"
+                    ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                Discover
+              </button>
 
-        <button
-          type="button"
-          onClick={() =>
-            onTabChange(activeTab === "darkroom" ? "curate" : "darkroom")
-          }
-          aria-pressed={activeTab === "darkroom"}
-          aria-label="Darkroom"
-          className={`flex items-center gap-1.5 rounded-[5px] border px-2 py-1 text-xs font-medium transition-colors sm:px-2.5 ${
-            activeTab === "darkroom"
-              ? "border-[var(--accent)]/70 bg-[var(--accent-dim)] text-[var(--accent)]"
-              : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:text-[var(--ink-secondary)]"
-          }`}
-          title="Optional color-grading & LUT darkroom"
+              <button
+                type="button"
+                onClick={() => onTabChange("saved")}
+                aria-current={activeTab === "saved" ? "page" : undefined}
+                className={`inline-flex items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors ${
+                  activeTab === "saved"
+                    ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <span>Saved</span>
+                {pinnedCount > 0 && (
+                  <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-muted)]">
+                    {pinnedCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onTabChange(activeTab === "darkroom" ? "curate" : "darkroom")
+                }
+                aria-current={activeTab === "darkroom" ? "page" : undefined}
+                className={`hidden items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors sm:inline-flex ${
+                  activeTab === "darkroom"
+                    ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
+                    : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <span>Darkroom</span>
+                {studioCount > 0 && activeTab !== "darkroom" && (
+                  <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-muted)]">
+                    {studioCount}
+                  </span>
+                )}
+              </button>
+            </nav>
+
+            {/* Quiet Taste Icon Button */}
+            <button
+              type="button"
+              onClick={onOpenLearningInspector}
+              aria-label="Your Taste"
+              title="Your Taste"
+              className="relative flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+            >
+              <Sparkles className="h-[16px] w-[16px]" strokeWidth={1.6} />
+              {feedbackCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
+                />
+              )}
+            </button>
+
+            {/* Mobile Overflow Menu (< 640px) for Discover / Darkroom / Import */}
+            <div ref={mobileMenuRef} className="relative sm:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                aria-label="More views"
+                aria-expanded={mobileMenuOpen}
+                className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                <MoreHorizontal className="h-[18px] w-[18px]" strokeWidth={1.65} />
+              </button>
+
+              {mobileMenuOpen && (
+                <div className="absolute top-full right-0 z-50 mt-1.5 w-44 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.72)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onTabChange("curate");
+                    }}
+                    className={`flex w-full items-center justify-between rounded-[5px] px-3 py-2 text-left text-[13px] transition-colors ${
+                      activeTab === "curate"
+                        ? "bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <span>Discover</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onTabChange("darkroom");
+                    }}
+                    className={`flex w-full items-center justify-between rounded-[5px] px-3 py-2 text-left text-[13px] transition-colors ${
+                      activeTab === "darkroom"
+                        ? "bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Sliders className="h-3.5 w-3.5" strokeWidth={1.6} />
+                      Darkroom
+                    </span>
+                    {studioCount > 0 && (
+                      <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+                        {studioCount}
+                      </span>
+                    )}
+                  </button>
+                  {activeTab === "darkroom" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[5px] px-3 py-2 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <Upload className="h-3.5 w-3.5" strokeWidth={1.6} />
+                      <span>Import local file</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Full-Width Top Search Sheet (< 640px) */}
+      {mobileSearchOpen && (
+        <div
+          className="fixed inset-0 z-50 sm:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search wallpapers"
         >
-          <Sliders className="h-3.5 w-3.5 shrink-0" />
-          <span className="hidden sm:inline">Darkroom</span>
-          {studioCount > 0 && activeTab !== "darkroom" && (
-            <span className="font-mono-tabular hidden text-[10px] opacity-75 sm:inline">
-              ({studioCount})
-            </span>
-          )}
-        </button>
-      </div>
-    </header>
+          <div
+            className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
+            onClick={() => setMobileSearchOpen(false)}
+          />
+          <div className="relative border-b border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-5 shadow-[0_24px_64px_rgba(0,0,0,0.8)]">
+            <form
+              role="search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitQuery(draft);
+              }}
+              className="mb-4 flex items-center gap-2.5"
+            >
+              <div className="flex h-11 flex-1 items-center gap-2 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-recessed)] px-3">
+                <Search
+                  className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+                  strokeWidth={1.7}
+                />
+                <input
+                  ref={mobileInputRef}
+                  type="text"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder="Search moods, artists, colors…"
+                  aria-label="Search wallpapers"
+                  className="w-full min-w-0 bg-transparent text-[14px] text-[var(--ink-primary)] caret-[var(--accent-brass)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                />
+                {draft && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setDraft("");
+                      mobileInputRef.current?.focus();
+                    }}
+                    className="flex h-7 w-7 items-center justify-center text-[var(--ink-muted)]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileSearchOpen(false)}
+                className="h-11 shrink-0 px-2 text-[13px] text-[var(--ink-secondary)]"
+              >
+                Cancel
+              </button>
+            </form>
+
+            {renderSearchSheetBody(true)}
+          </div>
+        </div>
+      )}
+    </>
   );
 }
