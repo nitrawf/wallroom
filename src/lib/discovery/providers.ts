@@ -1187,11 +1187,12 @@ export async function collectWallhavenCandidates(
       effectiveTone === "oled"
         ? [
             ["minimalism dark", "000000"],
-            ["abstract geometric dark", "000000"],
+            ["abstract dark", "000000"],
           ]
         : [
-            ["abstract 3d geometric", ""],
-            ["minimalism gradient render", ""],
+            ["3d abstract", ""],
+            ["digital art abstract", ""],
+            ["minimalism abstract", ""],
           ];
   } else if (effectiveTone === "oled") {
     queries = [
@@ -3256,7 +3257,9 @@ export async function discoverWallpapers(
       ? ["wallhaven", "konachan"]
       : resolvedMediaProfile === "art"
         ? ["cleveland", "wikimedia", "wallhaven"]
-        : ["wallhaven", "wikimedia", "nasa", "pexels", "unsplash"];
+        : resolvedMediaProfile === "digital"
+          ? ["wallhaven"]
+          : ["wallhaven", "wikimedia", "nasa", "pexels", "unsplash"];
 
   const requested = new Set<ProviderId>(explicitSources ? payload.sources! : defaultProviders);
 
@@ -3297,7 +3300,9 @@ export async function discoverWallpapers(
   if (requested.has("wikimedia")) {
     const isExplicitWikimediaOnly =
       explicitSources && payload.sources!.length === 1 && payload.sources![0] === "wikimedia";
-    const shouldRunWikimedia = resolvedMediaProfile !== "anime" || isExplicitWikimediaOnly;
+    const shouldRunWikimedia =
+      (resolvedMediaProfile !== "anime" && resolvedMediaProfile !== "digital") ||
+      isExplicitWikimediaOnly;
     if (shouldRunWikimedia) {
       tasks.push({
         provider: "wikimedia",

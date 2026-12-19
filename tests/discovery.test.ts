@@ -2780,4 +2780,59 @@ describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, an
     expect(res.candidates.some((c) => c.provider === "wallhaven")).toBe(true);
     expect(res.candidates.some((c) => c.provider === "konachan")).toBe(true);
   });
+
+  it("Digital / 3D default listing skips Wikimedia nature landscapes and queries Wallhaven 3D/abstract tags", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "dig3d1",
+                url: "https://wallhaven.cc/w/dig3d1",
+                path: "https://w.wallhaven.cc/full/di/wallhaven-dig3d1.png",
+                thumbs: { large: "https://th.wallhaven.cc/lg/di/dig3d1.jpg" },
+                resolution: "5120x2880",
+                dimension_x: 5120,
+                dimension_y: 2880,
+                file_size: 6_200_000,
+                favorites: 540,
+                category: "general",
+                colors: ["#000000", "#333399", "#0099cc"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/w/")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              created_at: "2023-08-01 00:00:00",
+              tags: [{ name: "3D Abstract" }, { name: "digital art" }, { name: "render" }],
+              uploader: { username: "blender_artist" },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      mediaProfile: "digital",
+      limit: 10,
+    });
+
+    expect(res.resolvedMediaProfile).toBe("digital");
+    expect(res.enabledProviders).toEqual(["wallhaven"]);
+    expect(requestedUrls.some((u) => u.includes("commons.wikimedia.org"))).toBe(false);
+    const whUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search"))!;
+    expect(new URL(whUrl).searchParams.get("q")).toContain("3d abstract");
+    expect(res.candidates[0].uid).toBe("wh-dig3d1");
+  });
 });
