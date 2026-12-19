@@ -55,6 +55,9 @@ export interface AuditBlobWorkerRequest {
   provenance?: ProvenanceInfo;
   minWidth?: number;
   minHeight?: number;
+  minRatio?: number;
+  maxRatio?: number;
+  previewMaxDim?: number;
   learnedThresholds?: LearnedThresholds;
 }
 
@@ -87,6 +90,7 @@ export interface AnalyzeWorkerSuccess {
   id: number;
   ok: true;
   report: QualityReport;
+  previewBlob?: Blob;
 }
 
 export interface RecomputeLayoutWorkerSuccess {
@@ -147,15 +151,19 @@ function toExactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promise<QualityReport> {
+async function auditBlobWithOffscreenCanvas(
+  msg: AuditBlobWorkerRequest,
+): Promise<{ report: QualityReport; previewBlob?: Blob }> {
   // 1. Read raw bytes & run full async binary forensics FIRST (zTXt/iTXt + stealth LSB + C2PA)
   const rawBytes = await msg.blob.arrayBuffer();
   const forensics = await inspectImageForensicsAsync(rawBytes);
 
   if (forensics.aiDetected || forensics.upscalerDetected) {
-    return buildForensicsEarlyRejectReport(forensics, msg.blob.size, {
-      mediaProfile: msg.mediaProfile,
-    });
+    return {
+      report: buildForensicsEarlyRejectReport(forensics, msg.blob.size, {
+        mediaProfile: msg.mediaProfile,
+      }),
+    };
   }
 
   // 2. Decode off-main-thread via ImageBitmap + OffscreenCanvas (~3.5 MiB peak instead of 31-91 MiB)
@@ -167,59 +175,68 @@ async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promis
   try {
     const w = bitmap.width;
     const h = bitmap.height;
+    const ratio = w / Math.max(1, h);
 
-    if (
+    const belowRes =
       (msg.minWidth !== undefined && w < msg.minWidth) ||
-      (msg.minHeight !== undefined && h < msg.minHeight)
-    ) {
+      (msg.minHeight !== undefined && h < msg.minHeight);
+    const badAspect =
+      (msg.minRatio !== undefined && ratio < msg.minRatio) ||
+      (msg.maxRatio !== undefined && ratio > msg.maxRatio);
+
+    if (belowRes || badAspect) {
       const reqW = msg.minWidth ?? 0;
       const reqH = msg.minHeight ?? 0;
-      const reason = `Below minimum resolution (${w}x${h}, need ${reqW}x${reqH})`;
+      const reason = belowRes
+        ? `Below minimum resolution (${w}x${h}, need ${reqW}x${reqH})`
+        : `Orientation/aspect mismatch (${w}x${h}, ratio ${ratio.toFixed(2)})`;
       return {
-        width: w,
-        height: h,
-        fileSize: msg.blob.size,
-        dhash: "",
-        totalScore: 0,
-        qualityScore: 0,
-        conformityScore: 0,
-        gradedConformity: 0,
-        barLegibility: 0,
-        widgetQuietScore: 0,
-        sharpness: 0,
-        activeTileRatio: 0,
-        uniqueColorBins: 0,
-        meanLuma: 0,
-        darkRatio: 0,
-        pureBlackPct: 0,
-        meanChroma: 0,
-        oledBandingPct: 0,
-        lightGlarePct: 0,
-        kbPerMp:
-          msg.blob.size > 0
-            ? Math.round((msg.blob.size / 1024 / Math.max(1, (w * h) / 1_000_000)) * 10) / 10
-            : 0,
-        hasUniformLetterbox: false,
-        aiSubScores: { hyperSat: 0, neonPush: 0, plastic: 0, hdrGlare: 0 },
-        blockinessRatio: 1,
-        resamplingSpikeSnr: 0,
-        noiseFloorLap: 0,
-        edgeRingingScore: 0,
-        bandingIndex: 0,
-        logoSlabScore: 0,
-        aiSlopScore: 0,
-        negativeSpaceScore: 0,
-        warmCoolBias: 0,
-        humanQualityScore: 0,
-        forensics,
-        verdict: "rejected",
-        verdictReasons: [reason],
-        rejectedByGate: "resolution",
-        rejected: true,
-        rejectReason: reason,
-        badges: [],
-        hygieneNotes: [],
-        dominantHex: [],
+        report: {
+          width: w,
+          height: h,
+          fileSize: msg.blob.size,
+          dhash: "",
+          totalScore: 0,
+          qualityScore: 0,
+          conformityScore: 0,
+          gradedConformity: 0,
+          barLegibility: 0,
+          widgetQuietScore: 0,
+          sharpness: 0,
+          activeTileRatio: 0,
+          uniqueColorBins: 0,
+          meanLuma: 0,
+          darkRatio: 0,
+          pureBlackPct: 0,
+          meanChroma: 0,
+          oledBandingPct: 0,
+          lightGlarePct: 0,
+          kbPerMp:
+            msg.blob.size > 0
+              ? Math.round((msg.blob.size / 1024 / Math.max(1, (w * h) / 1_000_000)) * 10) / 10
+              : 0,
+          hasUniformLetterbox: false,
+          aiSubScores: { hyperSat: 0, neonPush: 0, plastic: 0, hdrGlare: 0 },
+          blockinessRatio: 1,
+          resamplingSpikeSnr: 0,
+          noiseFloorLap: 0,
+          edgeRingingScore: 0,
+          bandingIndex: 0,
+          logoSlabScore: 0,
+          aiSlopScore: 0,
+          negativeSpaceScore: 0,
+          warmCoolBias: 0,
+          humanQualityScore: 0,
+          forensics,
+          verdict: "rejected",
+          verdictReasons: [reason],
+          rejectedByGate: "resolution",
+          rejected: true,
+          rejectReason: reason,
+          badges: [],
+          hygieneNotes: [],
+          dominantHex: [],
+        },
       };
     }
 
@@ -303,7 +320,7 @@ async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promis
       }
     }
 
-    return analyzeCuratorCrops(
+    const report = analyzeCuratorCrops(
       {
         smallRgba,
         smallW: sw,
@@ -324,9 +341,38 @@ async function auditBlobWithOffscreenCanvas(msg: AuditBlobWorkerRequest): Promis
         provenance: msg.provenance,
         minWidth: msg.minWidth,
         minHeight: msg.minHeight,
+        minRatio: msg.minRatio,
+        maxRatio: msg.maxRatio,
         learnedThresholds: msg.learnedThresholds,
       },
     );
+
+    // Optional lightweight true-aspect Retina preview (~30 KiB JPEG) for Wallhaven cards,
+    // whose upstream `/orig/` thumbs are 169x300 (uncropped but 1x on Retina mobile displays).
+    let previewBlob: Blob | undefined;
+    const maxDim = msg.previewMaxDim ?? 0;
+    if (maxDim > 0 && !report.rejected && report.verdict !== "rejected") {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const pw = Math.max(32, Math.round(w * scale));
+        const ph = Math.max(32, Math.round(h * scale));
+        const prevCanvas = new OffscreenCanvas(pw, ph);
+        const prevCtx = prevCanvas.getContext("2d");
+        if (prevCtx) {
+          prevCtx.imageSmoothingEnabled = true;
+          prevCtx.imageSmoothingQuality = "high";
+          prevCtx.drawImage(bitmap, 0, 0, pw, ph);
+          previewBlob = await prevCanvas.convertToBlob({
+            type: "image/jpeg",
+            quality: 0.85,
+          });
+        }
+      } catch {
+        // Non-fatal: card still has crisp server thumbUrl fallback
+      }
+    }
+
+    return { report, previewBlob };
   } finally {
     try {
       bitmap.close();
@@ -383,11 +429,12 @@ workerScope.onmessage = async (event: MessageEvent<AnalyzerWorkerRequest>) => {
       }
 
       case "auditBlob": {
-        const report = await auditBlobWithOffscreenCanvas(msg);
+        const { report, previewBlob } = await auditBlobWithOffscreenCanvas(msg);
         const response: AnalyzeWorkerSuccess = {
           id: msg.id,
           ok: true,
           report,
+          previewBlob,
         };
         workerScope.postMessage(response);
         break;

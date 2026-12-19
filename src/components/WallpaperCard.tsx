@@ -3,6 +3,7 @@
 import React from "react";
 import { Bookmark, Compass, Download, Loader2, X } from "lucide-react";
 import type { CuratedCardItem } from "@/components/WallpaperLightbox";
+import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type { AspectRatioId, ProviderId } from "@/lib/types";
 
 export interface WallpaperCardProps {
@@ -195,9 +196,24 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   onHide,
 }: WallpaperCardProps) {
   const { candidate, report } = item;
-  const imgSrc = candidate.thumbUrl || item.objectUrl || candidate.url;
+  const imgW = report?.width ?? candidate.width ?? 0;
+  const imgH = report?.height ?? candidate.height ?? 0;
+  const safeThumbUrl = normalizeDisplayThumbUrl(candidate.thumbUrl, {
+    provider: candidate.provider,
+    width: imgW,
+    height: imgH,
+    aspectRatio,
+  });
+  const primarySrc = item.previewUrl || safeThumbUrl || item.objectUrl || candidate.url;
+  const fallbackSrc = safeThumbUrl || candidate.url;
+  const [previewFailed, setPreviewFailed] = React.useState(false);
+  const imgSrc = previewFailed && item.previewUrl ? fallbackSrc : primarySrc;
   const [imgLoaded, setImgLoaded] = React.useState(false);
   const imgRef = React.useRef<HTMLImageElement | null>(null);
+
+  React.useEffect(() => {
+    setPreviewFailed(false);
+  }, [item.previewUrl, candidate.uid]);
 
   React.useEffect(() => {
     const img = imgRef.current;
@@ -205,6 +221,14 @@ export const WallpaperCard = React.memo(function WallpaperCard({
       setImgLoaded(true);
     }
   }, [imgSrc]);
+
+  // When a tall portrait wallpaper (e.g. 9:19.5 or 9:21) is trimmed vertically inside a 9:16 card,
+  // anchor slightly toward the upper third (28%) so character heads, faces, and skies aren't clipped.
+  const imgRatio = imgW > 0 && imgH > 0 ? imgW / imgH : 0;
+  const objectPositionClass =
+    aspectRatio === "9:19.5" && imgRatio > 0 && imgRatio < 0.55
+      ? "object-[50%_28%]"
+      : "object-center";
 
   const dimsText = formatDimensions(
     report?.width ?? candidate.width,
@@ -241,8 +265,14 @@ export const WallpaperCard = React.memo(function WallpaperCard({
           loading={eager ? "eager" : "lazy"}
           decoding="async"
           onLoad={() => setImgLoaded(true)}
-          onError={() => setImgLoaded(true)}
-          className={`h-full w-full select-none object-cover transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          onError={() => {
+            if (!previewFailed && item.previewUrl && fallbackSrc && fallbackSrc !== imgSrc) {
+              setPreviewFailed(true);
+            } else {
+              setImgLoaded(true);
+            }
+          }}
+          className={`h-full w-full select-none object-cover ${objectPositionClass} transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
             imgLoaded ? "opacity-100" : "opacity-0"
           }`}
         />

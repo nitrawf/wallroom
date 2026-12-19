@@ -28,6 +28,7 @@ import {
   MOCKUP_OS_OPTIONS,
   type MockupOsId,
 } from "@/components/DesktopMockupOverlay";
+import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type {
   AspectRatioId,
   DiscoveryCandidate,
@@ -44,6 +45,7 @@ export interface CuratedCardItem {
   report?: QualityReport;
   learningAdj?: LearningRankingAdjustment;
   objectUrl?: string;
+  previewUrl?: string;
   rejectReason?: string;
   userRestored?: boolean;
   isExploration?: boolean;
@@ -528,9 +530,13 @@ export function WallpaperLightbox({
   onClickColor,
   onOpenInDarkroom,
 }: WallpaperLightboxProps) {
+  const initialWidth = item.report?.width || item.candidate.width || 0;
+  const initialHeight = item.report?.height || item.candidate.height || 0;
   const [zoom100, setZoom100] = useState(false);
   const [mockupOn, setMockupOn] = useState(false);
-  const [mockupOs, setMockupOs] = useState<MockupOsId>("macos");
+  const [mockupOs, setMockupOs] = useState<MockupOsId>(
+    initialHeight > initialWidth ? "phone" : "macos"
+  );
   const [notForMeOpen, setNotForMeOpen] = useState(false);
   const [flagMenuOpen, setFlagMenuOpen] = useState(false);
   const [cropMenuOpen, setCropMenuOpen] = useState(false);
@@ -604,10 +610,18 @@ export function WallpaperLightbox({
     setArchivalOpen(false);
     setMarkedGreat(false);
     setActivePromptAnswered(false);
+    const w = item.report?.width || item.candidate.width || 0;
+    const h = item.report?.height || item.candidate.height || 0;
+    if (w > 0 && h > 0) {
+      setMockupOs((prev) => {
+        if (h > w) return "phone";
+        return prev === "phone" ? "macos" : prev;
+      });
+    }
     zoomStartRef.current = null;
     zoomTotalMsRef.current = 0;
     pendingCenterRatioRef.current = null;
-  }, [item.candidate.uid]);
+  }, [item.candidate.uid, item.candidate.width, item.candidate.height, item.report?.width, item.report?.height]);
 
   // Body scroll lock + focus dialog on mount
   useEffect(() => {
@@ -771,9 +785,14 @@ export function WallpaperLightbox({
   ]);
 
   const { candidate, report, status, learningAdj } = item;
-  const displaySrc = fullResSrc || candidate.thumbUrl || candidate.url;
   const width = report?.width || candidate.width;
   const height = report?.height || candidate.height;
+  const safeThumbUrl = normalizeDisplayThumbUrl(candidate.thumbUrl, {
+    provider: candidate.provider,
+    width,
+    height,
+  });
+  const displaySrc = fullResSrc || item.previewUrl || safeThumbUrl || candidate.url;
   const fileSize = report?.fileSize || candidate.fileSize || candidate.provenance?.fileSizeBytes;
   const rawCamera = report?.forensics?.camera || candidate.provenance?.camera;
   const camera = normalizeCameraLabel(rawCamera);

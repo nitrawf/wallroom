@@ -68,7 +68,11 @@ import {
   saveCachedAuditReport,
   saveDisplayPrefs,
 } from "@/lib/storage";
-import { auditBlobInWorker } from "@/lib/workerClient";
+import {
+  ASPECT_RATIO_BOUNDS,
+  computeSmartCropRect,
+} from "@/lib/smartCrop";
+import { auditBlobWithPreviewInWorker } from "@/lib/workerClient";
 import type {
   AspectRatioId,
   BlocklistState,
@@ -191,6 +195,8 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
 };
 
 const MAX_BLOB_LRU = 5;
+const MAX_PREVIEW_LRU = 64;
+const WALLHAVEN_PREVIEW_MAX_DIM = 680;
 const MAX_TOTAL_WORKERS = 4;
 const MAX_PROXY_WORKERS = 3;
 const INITIAL_VERIFY_BATCH = 18;
@@ -285,24 +291,57 @@ async function cropBlobToAspect(blob: Blob, aspect: AspectRatioId): Promise<Blob
   try {
     const sw = bitmap.width;
     const sh = bitmap.height;
-    const srcRatio = sw / Math.max(1, sh);
-    let cw = sw;
-    let ch = sh;
-    let sx = 0;
-    let sy = 0;
-    if (srcRatio > targetRatio) {
-      cw = Math.round(sh * targetRatio);
-      sx = Math.round((sw - cw) / 2);
+
+    // Fast saliency-guided smart crop on a small ~160px working copy so off-center focal
+    // subjects, faces, and skylines stay framed instead of being sliced by a blind center crop.
+    const maxSample = 160;
+    const sampleScale = Math.min(1, maxSample / Math.max(1, sw, sh));
+    const sampleW = Math.max(8, Math.round(sw * sampleScale));
+    const sampleH = Math.max(8, Math.round(sh * sampleScale));
+    let rect = {
+      sx: 0,
+      sy: 0,
+      cw: sw,
+      ch: sh,
+    };
+
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = sampleW;
+    sampleCanvas.height = sampleH;
+    const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (sampleCtx) {
+      sampleCtx.drawImage(bitmap, 0, 0, sampleW, sampleH);
+      const sampleRgba = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+      rect = computeSmartCropRect(sampleRgba, sampleW, sampleH, sw, sh, targetRatio);
     } else {
-      ch = Math.round(sw / targetRatio);
-      sy = Math.round((sh - ch) / 2);
+      const srcRatio = sw / Math.max(1, sh);
+      if (srcRatio > targetRatio) {
+        rect.cw = Math.round(sh * targetRatio);
+        rect.sx = Math.round((sw - rect.cw) / 2);
+      } else {
+        rect.ch = Math.round(sw / targetRatio);
+        rect.sy = Math.round((sh - rect.ch) * (targetRatio < 1 ? 0.34 : 0.5));
+      }
     }
+    sampleCanvas.width = 0;
+    sampleCanvas.height = 0;
+
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, cw);
-    canvas.height = Math.max(1, ch);
+    canvas.width = Math.max(1, rect.cw);
+    canvas.height = Math.max(1, rect.ch);
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas 2D unavailable");
-    ctx.drawImage(bitmap, sx, sy, cw, ch, 0, 0, cw, ch);
+    ctx.drawImage(
+      bitmap,
+      rect.sx,
+      rect.sy,
+      rect.cw,
+      rect.ch,
+      0,
+      0,
+      rect.cw,
+      rect.ch
+    );
     const out = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), "image/png")
     );
@@ -423,6 +462,8 @@ function checkCachedReportAgainstConstraints(
   constraints: {
     minWidth: number;
     minHeight: number;
+    minRatio: number;
+    maxRatio: number;
     tone: ToneFilter;
   }
 ): { ok: boolean; reason?: string } {
@@ -441,6 +482,15 @@ function checkCachedReportAgainstConstraints(
       ok: false,
       reason: `Resolution ${report.width}×${report.height} below selected target`,
     };
+  }
+  if (report.width > 0 && report.height > 0) {
+    const ratio = report.width / report.height;
+    if (ratio < constraints.minRatio || ratio > constraints.maxRatio) {
+      return {
+        ok: false,
+        reason: `Orientation/aspect ${report.width}×${report.height} does not match selected screen`,
+      };
+    }
   }
   if (
     constraints.tone === "oled" &&
@@ -568,8 +618,9 @@ export function CuratorView({
   const lastPrefetchAtRef = useRef(0);
   const prefetchInFlightRef = useRef(false);
 
-  // Strict 5-entry LRU for verified Blobs + Object URLs
+  // Strict 5-entry LRU for verified full-res Blobs + bounded 64-entry LRU for tiny (~30 KiB) Wallhaven previews
   const blobLruRef = useRef<Map<string, { blob: Blob; objectUrl: string }>>(new Map());
+  const previewLruRef = useRef<Map<string, string>>(new Map());
   const seenDhashesRef = useRef<Array<{ uid: string; dhash: string }>>([]);
 
   // Priority worker queue (concurrency: 3 proxy / 4 total) + Impression tracker
@@ -737,11 +788,41 @@ export function CuratorView({
     return objectUrl;
   }, []);
 
+  const putPreviewInLru = useCallback((uid: string, previewBlob: Blob): string => {
+    const map = previewLruRef.current;
+    const existing = map.get(uid);
+    if (existing) {
+      map.delete(uid);
+      map.set(uid, existing);
+      return existing;
+    }
+    const previewUrl = URL.createObjectURL(previewBlob);
+    if (map.size >= MAX_PREVIEW_LRU) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldUrl = map.get(oldestKey);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        map.delete(oldestKey);
+        setCards((prev) =>
+          prev.map((c) =>
+            c.candidate.uid === oldestKey ? { ...c, previewUrl: undefined } : c
+          )
+        );
+      }
+    }
+    map.set(uid, previewUrl);
+    return previewUrl;
+  }, []);
+
   const clearBlobLru = useCallback(() => {
     for (const entry of blobLruRef.current.values()) {
       URL.revokeObjectURL(entry.objectUrl);
     }
     blobLruRef.current.clear();
+    for (const url of previewLruRef.current.values()) {
+      URL.revokeObjectURL(url);
+    }
+    previewLruRef.current.clear();
   }, []);
 
   useEffect(() => {
@@ -835,16 +916,20 @@ export function CuratorView({
       report: QualityReport,
       gen: number,
       vp: typeof verifyParamsRef.current,
-      blob?: Blob
+      blob?: Blob,
+      previewBlob?: Blob
     ) => {
       const signal = verifyAbortRef.current?.signal;
       if (!signal || signal.aborted || searchGenRef.current !== gen) return;
 
-      // 1. Constraint check (resolution + tone + report verdict)
+      // 1. Constraint check (resolution + aspect/orientation + tone + report verdict)
       const minDims = RESOLUTION_MIN_DIMS[vp.minResolution][vp.aspectRatio];
+      const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
       const constraint = checkCachedReportAgainstConstraints(report, {
         minWidth: minDims.minWidth,
         minHeight: minDims.minHeight,
+        minRatio: ratioBounds.minRatio,
+        maxRatio: ratioBounds.maxRatio,
         tone: vp.tone,
       });
 
@@ -916,6 +1001,7 @@ export function CuratorView({
       }
 
       const objectUrl = blob ? putBlobInLru(uid, blob) : undefined;
+      const previewUrl = previewBlob ? putPreviewInLru(uid, previewBlob) : undefined;
       const nextStatus =
         report.verdict === "caution" || Boolean(learningAdj.entityCautionNote)
           ? "caution"
@@ -935,6 +1021,7 @@ export function CuratorView({
                 report,
                 learningAdj,
                 ...(objectUrl ? { objectUrl } : {}),
+                ...(previewUrl ? { previewUrl } : {}),
                 rejectReason: undefined,
               }
             : c
@@ -942,7 +1029,7 @@ export function CuratorView({
       );
       scheduleBelowFoldRerank();
     },
-    [putBlobInLru, scheduleBelowFoldRerank]
+    [putBlobInLru, putPreviewInLru, scheduleBelowFoldRerank]
   );
 
   // Verify a single wallpaper: checks L1b IndexedDB audit_cache first (0 bytes!), else Web Worker 1:1 audit
@@ -978,13 +1065,20 @@ export function CuratorView({
         if (signal.aborted || searchGenRef.current !== gen) return;
 
         const minDims = RESOLUTION_MIN_DIMS[vp.minResolution][vp.aspectRatio];
+        const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
         const targetProf: MediaProfile =
           vp.mediaProfile !== "auto"
             ? vp.mediaProfile
             : cand.provenance?.detectedProfile ?? resolvedProfileRef.current;
         const learnedThresholds = await getLearnedThresholdsForProfile(targetProf);
 
-        const report = await auditBlobInWorker(blob, {
+        // Generate a crisp ~30 KiB true-aspect Retina preview for Wallhaven cards (whose
+        // upstream `/orig/` thumbs are 169x300 on portrait & 300x128 on ultrawide).
+        const wantPreview =
+          cand.provider === "wallhaven" &&
+          (vp.aspectRatio === "9:19.5" || vp.aspectRatio === "21:9");
+
+        const { report, previewBlob } = await auditBlobWithPreviewInWorker(blob, {
           tone: vp.tone,
           strict: vp.strict,
           mediaProfile: vp.mediaProfile,
@@ -992,6 +1086,9 @@ export function CuratorView({
           provenance: cand.provenance,
           minWidth: minDims.minWidth,
           minHeight: minDims.minHeight,
+          minRatio: ratioBounds.minRatio,
+          maxRatio: ratioBounds.maxRatio,
+          previewMaxDim: wantPreview ? WALLHAVEN_PREVIEW_MAX_DIM : undefined,
           learnedThresholds,
         });
 
@@ -1002,7 +1099,7 @@ export function CuratorView({
           void saveCachedAuditReport(cand.uid, report);
         }
 
-        await applyQualityReportToCard(uid, cand, report, gen, vp, blob);
+        await applyQualityReportToCard(uid, cand, report, gen, vp, blob, previewBlob);
       } catch (err) {
         if (signal.aborted || searchGenRef.current !== gen) return;
         const msg = err instanceof Error ? err.message : "Could not verify image";
@@ -1220,9 +1317,12 @@ export function CuratorView({
             }
           }
 
+          const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
           const constraint = checkCachedReportAgainstConstraints(cachedReport, {
             minWidth: minDims.minWidth,
             minHeight: minDims.minHeight,
+            minRatio: ratioBounds.minRatio,
+            maxRatio: ratioBounds.maxRatio,
             tone: vp.tone,
           });
 

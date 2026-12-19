@@ -37,22 +37,22 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
         </div>
 
         {/* Center Lockscreen Clock */}
-        <div className="mb-auto mt-6 flex flex-col items-center text-center text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)]">
-          <div className="text-xs font-medium tracking-wide opacity-90">
+        <div className="mb-auto mt-4 flex flex-col items-center text-center text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)] sm:mt-6">
+          <div className="text-[11px] font-medium tracking-wide opacity-90 sm:text-xs">
             Friday, December 18
           </div>
-          <div className="font-display text-6xl leading-none font-semibold tracking-tight">
+          <div className="font-display text-4xl leading-none font-semibold tracking-tight sm:text-5xl lg:text-6xl">
             09:41
           </div>
         </div>
 
         {/* Bottom Home Indicator & Lock Pill */}
-        <div className="flex flex-col items-center gap-3">
-          <div className="flex w-full max-w-[220px] items-center justify-between">
-            <div className="h-9 w-9 rounded-full border border-white/20 bg-black/45 backdrop-blur-md" />
-            <div className="h-9 w-9 rounded-full border border-white/20 bg-black/45 backdrop-blur-md" />
+        <div className="flex flex-col items-center gap-2.5 sm:gap-3">
+          <div className="flex w-full max-w-[180px] items-center justify-between sm:max-w-[220px]">
+            <div className="h-7 w-7 rounded-full border border-white/20 bg-black/45 backdrop-blur-md sm:h-9 sm:w-9" />
+            <div className="h-7 w-7 rounded-full border border-white/20 bg-black/45 backdrop-blur-md sm:h-9 sm:w-9" />
           </div>
-          <div className="h-1 w-28 rounded-full bg-white/80 shadow" />
+          <div className="h-1 w-24 rounded-full bg-white/80 shadow sm:w-28" />
         </div>
       </div>
     );

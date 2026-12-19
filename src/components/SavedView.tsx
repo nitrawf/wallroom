@@ -10,6 +10,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type { BlocklistState, PinnedRecord } from "@/lib/types";
 
 export interface SavedViewProps {
@@ -458,16 +459,43 @@ export function SavedView({
                 Bookmark any piece while browsing to keep it here across sessions.
               </p>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 2xl:grid-cols-4">
+          ) : (() => {
+            const portraitPinCount = pins.filter(
+              (p) => Boolean(p.width && p.height && p.height > p.width)
+            ).length;
+            const mostlyPortrait = portraitPinCount > pins.length / 2;
+            const savedGridClass = mostlyPortrait
+              ? "grid grid-cols-2 items-start gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4 xl:grid-cols-5"
+              : "grid grid-cols-1 items-start gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 2xl:grid-cols-4";
+            return (
+            <div className={savedGridClass}>
               {pins.map((pin) => {
                 const isDownloading = downloadingUid === pin.uid;
+                const isPortraitPin = Boolean(
+                  pin.width && pin.height && pin.height > pin.width
+                );
+                const pinRatio =
+                  pin.width && pin.height ? pin.width / pin.height : 0;
+                const pinAspectClass = isPortraitPin
+                  ? "aspect-[9/16]"
+                  : pinRatio >= 2.08
+                    ? "aspect-[21/9]"
+                    : "aspect-video";
+                const pinObjectPosClass =
+                  isPortraitPin && pinRatio > 0 && pinRatio < 0.55
+                    ? "object-[50%_28%]"
+                    : "object-center";
+                const pinThumbUrl = normalizeDisplayThumbUrl(pin.thumbUrl, {
+                  provider: pin.provider,
+                  width: pin.width,
+                  height: pin.height,
+                });
                 return (
                   <article
                     key={pin.uid}
-                    className="group relative aspect-video overflow-hidden rounded-[4px] bg-[var(--bg-stage)] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100"
+                    className={`group relative ${pinAspectClass} overflow-hidden rounded-[4px] bg-[var(--bg-stage)] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100`}
                   >
-                    {pin.thumbUrl ? (
+                    {pinThumbUrl ? (
                       <button
                         type="button"
                         onClick={() => setPreviewPin(pin)}
@@ -476,10 +504,10 @@ export function SavedView({
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
-                          src={pin.thumbUrl}
+                          src={pinThumbUrl}
                           alt={pin.name}
                           loading="lazy"
-                          className="h-full w-full object-cover"
+                          className={`h-full w-full object-cover ${pinObjectPosClass}`}
                         />
                       </button>
                     ) : (
@@ -586,7 +614,8 @@ export function SavedView({
                 );
               })}
             </div>
-          )}
+            );
+          })()}
         </section>
 
         {/* Hidden Wallpapers */}

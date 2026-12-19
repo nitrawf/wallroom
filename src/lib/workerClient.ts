@@ -287,7 +287,15 @@ export interface AuditBlobOptions {
   provenance?: ProvenanceInfo;
   minWidth?: number;
   minHeight?: number;
+  minRatio?: number;
+  maxRatio?: number;
+  previewMaxDim?: number;
   learnedThresholds?: LearnedThresholds;
+}
+
+export interface AuditBlobResult {
+  report: QualityReport;
+  previewBlob?: Blob;
 }
 
 async function decodeImageSourceMainThread(
@@ -369,7 +377,7 @@ function create2dCanvasContext(width: number, height: number): {
 async function auditBlobMainThreadFallback(
   blob: Blob,
   opts?: AuditBlobOptions,
-): Promise<QualityReport> {
+): Promise<AuditBlobResult> {
   const [forensicsMod, analyzerMod] = await Promise.all([
     import("./forensics"),
     import("./analyzer"),
@@ -380,9 +388,11 @@ async function auditBlobMainThreadFallback(
   const forensics = await forensicsMod.inspectImageForensicsAsync(rawBytes);
 
   if (forensics.aiDetected || forensics.upscalerDetected) {
-    return analyzerMod.buildForensicsEarlyRejectReport(forensics, blob.size, {
-      mediaProfile: opts?.mediaProfile,
-    });
+    return {
+      report: analyzerMod.buildForensicsEarlyRejectReport(forensics, blob.size, {
+        mediaProfile: opts?.mediaProfile,
+      }),
+    };
   }
 
   // 2. Decode on main thread and extract ONLY 480x270 preview + 3x 512x512 native crops
@@ -416,7 +426,7 @@ async function auditBlobMainThreadFallback(
       });
     }
 
-    return analyzerMod.analyzeCuratorCrops(
+    const report = analyzerMod.analyzeCuratorCrops(
       {
         smallRgba,
         smallW: sw,
@@ -436,11 +446,96 @@ async function auditBlobMainThreadFallback(
         provenance: opts?.provenance,
         minWidth: opts?.minWidth,
         minHeight: opts?.minHeight,
+        minRatio: opts?.minRatio,
+        maxRatio: opts?.maxRatio,
         learnedThresholds: opts?.learnedThresholds,
       },
     );
+
+    let previewBlob: Blob | undefined;
+    const maxDim = opts?.previewMaxDim ?? 0;
+    if (
+      maxDim > 0 &&
+      !report.rejected &&
+      report.verdict !== "rejected" &&
+      typeof document !== "undefined"
+    ) {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const pw = Math.max(32, Math.round(w * scale));
+        const ph = Math.max(32, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = pw;
+        canvas.height = ph;
+        const pCtx = canvas.getContext("2d");
+        if (pCtx) {
+          pCtx.imageSmoothingEnabled = true;
+          pCtx.imageSmoothingQuality = "high";
+          pCtx.drawImage(source, 0, 0, pw, ph);
+          previewBlob =
+            (await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85),
+            )) ?? undefined;
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
+    return { report, previewBlob };
   } finally {
     decoded.cleanup();
+  }
+}
+
+/**
+ * Low-RAM Curator Mode audit directly from an image Blob, optionally returning a lightweight
+ * true-aspect Retina preview Blob generated from the already-decoded ImageBitmap.
+ */
+export async function auditBlobWithPreviewInWorker(
+  blob: Blob,
+  opts?: AuditBlobOptions,
+): Promise<AuditBlobResult> {
+  const canUseOffscreenInWorker =
+    typeof window !== "undefined" &&
+    typeof Worker !== "undefined" &&
+    typeof OffscreenCanvas !== "undefined" &&
+    typeof createImageBitmap !== "undefined";
+
+  if (!canUseOffscreenInWorker) {
+    return auditBlobMainThreadFallback(blob, opts);
+  }
+
+  try {
+    return await singletonClient.send<AnalyzeWorkerSuccess, AuditBlobResult>(
+      (id) => ({
+        message: {
+          id,
+          type: "auditBlob",
+          blob,
+          tone: opts?.tone,
+          strict: opts?.strict,
+          mediaProfile: opts?.mediaProfile,
+          query: opts?.query,
+          provenance: opts?.provenance,
+          minWidth: opts?.minWidth,
+          minHeight: opts?.minHeight,
+          minRatio: opts?.minRatio,
+          maxRatio: opts?.maxRatio,
+          previewMaxDim: opts?.previewMaxDim,
+          learnedThresholds: opts?.learnedThresholds,
+        },
+      }),
+      (res) => ({ report: res.report, previewBlob: res.previewBlob }),
+      () => auditBlobMainThreadFallback(blob, opts),
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("OFFSCREEN_CANVAS_UNAVAILABLE")) {
+      return auditBlobMainThreadFallback(blob, opts);
+    }
+    throw err;
   }
 }
 
@@ -455,42 +550,8 @@ export async function auditBlobInWorker(
   blob: Blob,
   opts?: AuditBlobOptions,
 ): Promise<QualityReport> {
-  const canUseOffscreenInWorker =
-    typeof window !== "undefined" &&
-    typeof Worker !== "undefined" &&
-    typeof OffscreenCanvas !== "undefined" &&
-    typeof createImageBitmap !== "undefined";
-
-  if (!canUseOffscreenInWorker) {
-    return auditBlobMainThreadFallback(blob, opts);
-  }
-
-  try {
-    return await singletonClient.send<AnalyzeWorkerSuccess, QualityReport>(
-      (id) => ({
-        message: {
-          id,
-          type: "auditBlob",
-          blob,
-          tone: opts?.tone,
-          strict: opts?.strict,
-          mediaProfile: opts?.mediaProfile,
-          query: opts?.query,
-          provenance: opts?.provenance,
-          minWidth: opts?.minWidth,
-          minHeight: opts?.minHeight,
-          learnedThresholds: opts?.learnedThresholds,
-        },
-      }),
-      (res) => res.report,
-      () => auditBlobMainThreadFallback(blob, opts),
-    );
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("OFFSCREEN_CANVAS_UNAVAILABLE")) {
-      return auditBlobMainThreadFallback(blob, opts);
-    }
-    throw err;
-  }
+  const { report } = await auditBlobWithPreviewInWorker(blob, opts);
+  return report;
 }
 
 /**

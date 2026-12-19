@@ -23,6 +23,11 @@ import {
 } from "../src/lib/palettes";
 import { GRADE_PRESETS, LAYOUT_PRESETS, getLayoutById } from "../src/lib/layouts";
 import {
+  ASPECT_RATIO_BOUNDS,
+  computeSmartCropRect,
+  normalizeDisplayThumbUrl,
+} from "../src/lib/smartCrop";
+import {
   analyzeCuratorCrops,
   analyzeImageData,
   classifyMediaProfile,
@@ -2863,5 +2868,100 @@ describe("4-Media-Profile Classifier, New Signal Detectors & Crop Parity", () =>
       },
     ]);
     expect(inspectImageForensics(ideogramXmpJpeg).aiDetected).toBe(true);
+  });
+
+  it("enforces portrait aspect bounds in analyzeCuratorCrops so landscape 5K images never pass 9:19.5 mode", () => {
+    const small = makeSyntheticLandscape(480, 270);
+    const crop = makeSyntheticLandscape(512, 512);
+    const portraitBounds = ASPECT_RATIO_BOUNDS["9:19.5"];
+
+    // 5120x2880 landscape satisfies minWidth=1440 & minHeight=2560, but MUST be rejected by minRatio/maxRatio!
+    const rejectedLandscape = analyzeCuratorCrops(
+      {
+        smallRgba: small,
+        smallW: 480,
+        smallH: 270,
+        crops: [{ rgba: crop, w: 512, h: 512, x0: 0, y0: 0 }],
+        width: 5120,
+        height: 2880,
+        fileSize: 6_000_000,
+        mimeType: "image/jpeg",
+      },
+      {
+        minWidth: 1440,
+        minHeight: 2560,
+        minRatio: portraitBounds.minRatio,
+        maxRatio: portraitBounds.maxRatio,
+      },
+    );
+    expect(rejectedLandscape.rejected).toBe(true);
+    expect(rejectedLandscape.rejectedByGate).toBe("resolution");
+    expect(rejectedLandscape.rejectReason).toContain("Orientation/aspect mismatch");
+  });
+
+  it("normalizeDisplayThumbUrl upgrades Wallhaven portrait/ultrawide /lg/ thumbs to /orig/ while preserving 16:9 and other providers", () => {
+    expect(
+      normalizeDisplayThumbUrl("https://th.wallhaven.cc/lg/3q/3qggv6.jpg", {
+        provider: "wallhaven",
+        width: 2160,
+        height: 3840,
+        aspectRatio: "9:19.5",
+      }),
+    ).toBe("https://th.wallhaven.cc/orig/3q/3qggv6.jpg");
+
+    expect(
+      normalizeDisplayThumbUrl("https://th.wallhaven.cc/small/uw/uw0001.jpg", {
+        provider: "wallhaven",
+        width: 5120,
+        height: 2160,
+        aspectRatio: "21:9",
+      }),
+    ).toBe("https://th.wallhaven.cc/orig/uw/uw0001.jpg");
+
+    // Standard 16:9 landscape Wallhaven keeps sharp 432x243 /lg/
+    expect(
+      normalizeDisplayThumbUrl("https://th.wallhaven.cc/lg/ab/ab1234.jpg", {
+        provider: "wallhaven",
+        width: 3840,
+        height: 2160,
+        aspectRatio: "16:9",
+      }),
+    ).toBe("https://th.wallhaven.cc/lg/ab/ab1234.jpg");
+
+    // Non-Wallhaven providers are never rewritten
+    expect(
+      normalizeDisplayThumbUrl("https://images.unsplash.com/photo-1?w=400", {
+        provider: "unsplash",
+        width: 2000,
+        height: 3000,
+        aspectRatio: "9:19.5",
+      }),
+    ).toBe("https://images.unsplash.com/photo-1?w=400");
+  });
+
+  it("computeSmartCropRect frames off-center focal subjects instead of blindly center-cropping", () => {
+    const sw = 160;
+    const sh = 90;
+    const rgba = new Uint8ClampedArray(sw * sh * 4);
+    // Flat dark sky background everywhere, EXCEPT a sharp high-contrast focal subject at x=[120..144] (right side)
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const idx = (y * sw + x) * 4;
+        const inSubject = x >= 118 && x <= 146 && y >= 18 && y <= 68;
+        const checker = inSubject && ((x + y) & 1) === 0;
+        rgba[idx] = checker ? 245 : 18;
+        rgba[idx + 1] = checker ? 210 : 20;
+        rgba[idx + 2] = checker ? 160 : 26;
+        rgba[idx + 3] = 255;
+      }
+    }
+
+    const rect = computeSmartCropRect(rgba, sw, sh, 3840, 2160, 9 / 19.5);
+    expect(rect.ch).toBe(2160);
+    expect(rect.cw).toBe(Math.round(2160 * (9 / 19.5)));
+    // Center crop would start at sx = (3840 - 997) / 2 = 1421 (cutting off x=2832..3504 completely!)
+    // Smart crop must shift far right so the subject at x ~ 3168 stays framed!
+    expect(rect.sx).toBeGreaterThan(2200);
+    expect(rect.sx + rect.cw).toBeGreaterThan(3300);
   });
 });

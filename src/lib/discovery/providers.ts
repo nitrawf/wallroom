@@ -126,7 +126,7 @@ const ASPECT_SPECS_4K: Record<AspectRatioId, AspectSpec> = {
     minWidth: 1440,
     minHeight: 2560,
     minRatio: 0.35,
-    maxRatio: 0.72,
+    maxRatio: 0.76,
     orientation: "portrait",
     unsplashTargetWidth: 1440,
   },
@@ -173,7 +173,7 @@ const ASPECT_SPECS_2K: Record<AspectRatioId, AspectSpec> = {
     minWidth: 1080,
     minHeight: 1920,
     minRatio: 0.35,
-    maxRatio: 0.72,
+    maxRatio: 0.76,
     orientation: "portrait",
     unsplashTargetWidth: 1080,
   },
@@ -1561,6 +1561,13 @@ export async function collectWallhavenCandidates(
         if (stats) stats.lowResOrDensity++;
         continue;
       }
+      if (w > 0 && h > 0) {
+        const ratio = w / h;
+        if (ratio < aspect.minRatio || ratio > aspect.maxRatio) {
+          if (stats) stats.lowResOrDensity++;
+          continue;
+        }
+      }
 
       const effW = w || aspect.minWidth;
       const effH = h || aspect.minHeight;
@@ -1637,7 +1644,16 @@ export async function collectWallhavenCandidates(
       }
 
       const resolution = String(item.resolution || `${effW}x${effH}`);
-      const rawThumb = item.thumbs?.large || item.thumbs?.original || "";
+      // Wallhaven's `thumbs.large` is always hard-cropped to 432x243 (16:9 landscape),
+      // which double-crops portrait & ultrawide wallpapers inside non-16:9 gallery cards.
+      // Use `thumbs.original` (uncropped true aspect ratio) for portrait & ultrawide items.
+      const preferUncroppedThumb =
+        aspect.orientation === "portrait" ||
+        aspect.id === "21:9" ||
+        (w > 0 && h > 0 && (h > w || w / h >= 2.08));
+      const rawThumb = preferUncroppedThumb
+        ? item.thumbs?.original || item.thumbs?.large || ""
+        : item.thumbs?.large || item.thumbs?.original || "";
       const thumbUrl = rawThumb && isAllowedProxyUrl(rawThumb).ok ? rawThumb : imgUrl;
       const providerCategory = mapWallhavenCategory(item.category, resolvedProfile);
 

@@ -4205,4 +4205,127 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
       );
     }
   });
+
+  it("Wallhaven portrait (9:19.5) and ultrawide (21:9) select uncropped thumbs.original and enforce aspect ratio bounds", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        if (url.includes("ratios=portrait")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "port01",
+                  path: "https://w.wallhaven.cc/full/po/wallhaven-port01.jpg",
+                  url: "https://wallhaven.cc/w/port01",
+                  file_size: 2_400_000,
+                  favorites: 220,
+                  colors: ["#102030", "#304050"],
+                  resolution: "2160x3840",
+                  dimension_x: 2160,
+                  dimension_y: 3840, // r=0.5625 -> PASS portrait
+                  thumbs: {
+                    large: "https://th.wallhaven.cc/lg/po/port01.jpg",
+                    original: "https://th.wallhaven.cc/orig/po/port01.jpg",
+                  },
+                },
+                {
+                  id: "port02",
+                  path: "https://w.wallhaven.cc/full/po/wallhaven-port02.jpg",
+                  url: "https://wallhaven.cc/w/port02",
+                  file_size: 2_200_000,
+                  favorites: 180,
+                  colors: ["#203040", "#405060"],
+                  resolution: "2400x3200",
+                  dimension_x: 2400,
+                  dimension_y: 3200, // r=0.75 (3:4) -> PASS portrait
+                  thumbs: {
+                    large: "https://th.wallhaven.cc/lg/po/port02.jpg",
+                    original: "https://th.wallhaven.cc/orig/po/port02.jpg",
+                  },
+                },
+                {
+                  id: "squarish",
+                  path: "https://w.wallhaven.cc/full/sq/wallhaven-squarish.jpg",
+                  url: "https://wallhaven.cc/w/squarish",
+                  file_size: 2_100_000,
+                  favorites: 190,
+                  colors: ["#203040", "#405060"],
+                  resolution: "2560x3000",
+                  dimension_x: 2560,
+                  dimension_y: 3000, // r=0.85 -> REJECT near-square
+                  thumbs: {
+                    large: "https://th.wallhaven.cc/lg/sq/squarish.jpg",
+                    original: "https://th.wallhaven.cc/orig/sq/squarish.jpg",
+                  },
+                },
+                {
+                  id: "land5k",
+                  path: "https://w.wallhaven.cc/full/la/wallhaven-land5k.jpg",
+                  url: "https://wallhaven.cc/w/land5k",
+                  file_size: 3_500_000,
+                  favorites: 300,
+                  colors: ["#102030", "#304050"],
+                  resolution: "5120x2880",
+                  dimension_x: 5120,
+                  dimension_y: 2880, // r=1.78 landscape -> REJECT even though >= 1440x2560!
+                  thumbs: {
+                    large: "https://th.wallhaven.cc/lg/la/land5k.jpg",
+                    original: "https://th.wallhaven.cc/orig/la/land5k.jpg",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("ratios=21x9")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "uw0001",
+                  path: "https://w.wallhaven.cc/full/uw/wallhaven-uw0001.jpg",
+                  url: "https://wallhaven.cc/w/uw0001",
+                  file_size: 3_200_000,
+                  favorites: 240,
+                  colors: ["#102030", "#304050"],
+                  resolution: "5120x2160",
+                  dimension_x: 5120,
+                  dimension_y: 2160,
+                  thumbs: {
+                    large: "https://th.wallhaven.cc/lg/uw/uw0001.jpg",
+                    original: "https://th.wallhaven.cc/orig/uw/uw0001.jpg",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const portraitRes = await discoverWallpapers({
+      query: "mountain night sky",
+      sources: ["wallhaven"],
+      aspectRatio: "9:19.5",
+      minResolution: "4k",
+      strictAiFilter: false,
+    });
+    expect(portraitRes.candidates.map((c) => c.uid)).toEqual(["wh-port01", "wh-port02"]);
+    expect(portraitRes.candidates[0].thumbUrl).toBe("https://th.wallhaven.cc/orig/po/port01.jpg");
+    expect(portraitRes.candidates[1].thumbUrl).toBe("https://th.wallhaven.cc/orig/po/port02.jpg");
+
+    const ultrawideRes = await discoverWallpapers({
+      query: "mountain night sky",
+      sources: ["wallhaven"],
+      aspectRatio: "21:9",
+      minResolution: "4k",
+      strictAiFilter: false,
+    });
+    expect(ultrawideRes.candidates).toHaveLength(1);
+    expect(ultrawideRes.candidates[0].thumbUrl).toBe("https://th.wallhaven.cc/orig/uw/uw0001.jpg");
+  });
 });

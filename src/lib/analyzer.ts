@@ -3558,6 +3558,8 @@ interface PreparedPipelineInput {
   provenance?: ProvenanceInfo;
   minWidth?: number;
   minHeight?: number;
+  minRatio?: number;
+  maxRatio?: number;
   learnedThresholds?: LearnedThresholds;
   precomputedLabSmall?: Float32Array;
   precomputedTileGrid?: { tileActivities: Float32Array; activeTileRatio: number };
@@ -3590,6 +3592,8 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     provenance,
     minWidth,
     minHeight,
+    minRatio,
+    maxRatio,
     learnedThresholds,
   } = p;
 
@@ -3600,7 +3604,12 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
   const is2k = isPortraitLayout ? w >= 1080 && h >= 2160 : w >= 2560 && h >= 1440;
 
   // 1. Resolution & Aspect Gate
-  if (minWidth !== undefined || minHeight !== undefined) {
+  if (
+    minWidth !== undefined ||
+    minHeight !== undefined ||
+    minRatio !== undefined ||
+    maxRatio !== undefined
+  ) {
     const reqW = minWidth ?? 0;
     const reqH = minHeight ?? 0;
     if (w < reqW || h < reqH) {
@@ -3610,6 +3619,20 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
         fileSize,
         dhash,
         reason: `Below minimum resolution (${w}x${h}, need ${reqW}x${reqH})`,
+        rejectedByGate: "resolution",
+        forensics,
+      });
+    }
+    if (
+      (minRatio !== undefined && ratio < minRatio) ||
+      (maxRatio !== undefined && ratio > maxRatio)
+    ) {
+      return buildZeroRejectReport({
+        width: w,
+        height: h,
+        fileSize,
+        dhash,
+        reason: `Orientation/aspect mismatch (${w}x${h}, ratio ${ratio.toFixed(2)})`,
         rejectedByGate: "resolution",
         forensics,
       });
@@ -4549,6 +4572,8 @@ export interface AnalyzeOptions {
   provenance?: ProvenanceInfo;
   minWidth?: number;
   minHeight?: number;
+  minRatio?: number;
+  maxRatio?: number;
 }
 
 /**
@@ -4636,6 +4661,8 @@ export function analyzeImageData(
     provenance: opts?.provenance,
     minWidth: opts?.minWidth,
     minHeight: opts?.minHeight,
+    minRatio: opts?.minRatio,
+    maxRatio: opts?.maxRatio,
     learnedThresholds: opts?.learnedThresholds,
     precomputedLabSmall: labSmall,
     precomputedTileGrid: tileGrid,
@@ -4665,6 +4692,8 @@ export interface AnalyzeCuratorCropsOptions {
   provenance?: ProvenanceInfo;
   minWidth?: number;
   minHeight?: number;
+  minRatio?: number;
+  maxRatio?: number;
   learnedThresholds?: LearnedThresholds;
   allowSub4k?: boolean;
 }
@@ -4735,6 +4764,8 @@ export function analyzeCuratorCrops(
     provenance: opts?.provenance,
     minWidth: opts?.minWidth,
     minHeight: opts?.minHeight,
+    minRatio: opts?.minRatio,
+    maxRatio: opts?.maxRatio,
     learnedThresholds: opts?.learnedThresholds,
     hasThinFrameBorder: input.hasThinFrameBorder,
   });
