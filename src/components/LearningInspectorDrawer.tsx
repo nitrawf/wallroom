@@ -60,6 +60,7 @@ export function LearningInspectorDrawer({
   const [selectedProfile, setSelectedProfile] = useState<MediaProfile>("photo");
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const refresh = useCallback(async () => {
     const s = await getLearningSummary();
@@ -68,6 +69,7 @@ export function LearningInspectorDrawer({
 
   useEffect(() => {
     if (!open) return;
+    setConfirmClearAll(false);
     void refresh();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -97,7 +99,9 @@ export function LearningInspectorDrawer({
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      onNotify(`Exported ${rowCount} anonymized records to ${filename}`);
+      onNotify(
+        `Exported ${rowCount} anonymized ${rowCount === 1 ? "record" : "records"} to ${filename}`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Export failed");
     } finally {
@@ -183,13 +187,13 @@ export function LearningInspectorDrawer({
 
               {/* Unboxed Typographic Profile Tabs */}
               <div className="space-y-4">
-                <div className="flex items-center gap-5 border-b border-[var(--border-subtle)]">
+                <div className="scrollbar-none flex items-center gap-5 overflow-x-auto border-b border-[var(--border-subtle)]">
                   {PROFILE_TABS.map((t) => (
                     <button
                       key={t.id}
                       type="button"
                       onClick={() => setSelectedProfile(t.id)}
-                      className={`-mb-px border-b-[1.5px] pb-2.5 text-[12.5px] font-medium transition-colors ${
+                      className={`-mb-px shrink-0 whitespace-nowrap border-b-[1.5px] pb-2.5 text-[12.5px] font-medium transition-colors ${
                         selectedProfile === t.id
                           ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
                           : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -220,8 +224,9 @@ export function LearningInspectorDrawer({
                                 });
                               }}
                               className="text-[11px] text-[var(--ink-muted)] underline-offset-4 transition-colors hover:text-[var(--accent-brass)] hover:underline"
+                              title="Reset learned taste across all categories"
                             >
-                              Reset
+                              Reset all
                             </button>
                           )}
                         </div>
@@ -380,7 +385,7 @@ export function LearningInspectorDrawer({
                               });
                             }}
                             aria-label={`Trust ${ent.displayName}`}
-                            className={`rounded p-1 transition-colors ${
+                            className={`rounded p-1.5 transition-colors ${
                               ent.userPinnedTrust === "trusted"
                                 ? "bg-[var(--ok-dim)] text-[var(--ok)]"
                                 : "text-[var(--ink-muted)] hover:text-[var(--ok)]"
@@ -400,7 +405,7 @@ export function LearningInspectorDrawer({
                               });
                             }}
                             aria-label={`Mute ${ent.displayName}`}
-                            className={`rounded p-1 transition-colors ${
+                            className={`rounded p-1.5 transition-colors ${
                               ent.userPinnedTrust === "muted"
                                 ? "bg-[var(--danger-dim)] text-[var(--danger)]"
                                 : "text-[var(--ink-muted)] hover:text-[var(--danger)]"
@@ -418,7 +423,7 @@ export function LearningInspectorDrawer({
                               });
                             }}
                             aria-label={`Forget ${ent.displayName}`}
-                            className="rounded p-1 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                            className="rounded p-1.5 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
                             title="Forget"
                           >
                             <X className="h-3.5 w-3.5" strokeWidth={1.7} />
@@ -449,20 +454,43 @@ export function LearningInspectorDrawer({
             <span>Export taste history (JSONL)</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              void wipeAllLearning().then(() => {
-                void refresh();
-                onModelChanged();
-                onNotify("Cleared all local taste preferences");
-              });
-            }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-[5px] px-3 py-1.5 text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--danger)]"
-          >
-            <Trash2 className="h-3 w-3" strokeWidth={1.7} />
-            <span>Clear taste memory</span>
-          </button>
+          {confirmClearAll ? (
+            <div className="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--danger)]/40 bg-[var(--danger-dim)] px-3 py-2 text-[11.5px]">
+              <span className="text-[var(--danger)]">Erase all local taste data?</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClearAll(false);
+                    void wipeAllLearning().then(() => {
+                      void refresh();
+                      onModelChanged();
+                      onNotify("Cleared all local taste preferences");
+                    });
+                  }}
+                  className="font-medium text-[var(--danger)] hover:underline"
+                >
+                  Confirm
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmClearAll(true)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[5px] px-3 py-1.5 text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--danger)]"
+            >
+              <Trash2 className="h-3 w-3" strokeWidth={1.7} />
+              <span>Clear taste memory</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

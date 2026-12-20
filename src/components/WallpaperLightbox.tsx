@@ -82,6 +82,14 @@ export interface WallpaperLightboxProps {
   onOpenInDarkroom: (item: CuratedCardItem) => void;
 }
 
+const HIDE_REASONS: Array<{ id: ExplicitFeedbackReason; label: string }> = [
+  { id: "not_my_taste", label: "Not my taste (just hide)" },
+  { id: "off_topic", label: "Wrong mood" },
+  { id: "ai_slop", label: "AI-generated" },
+  { id: "blurry_upscaled", label: "Soft or upscaled" },
+  { id: "compression_artifacts", label: "Artifacts" },
+];
+
 const FLAG_REASONS: Array<{ id: ExplicitFeedbackReason; label: string }> = [
   { id: "ai_slop", label: "AI-generated" },
   { id: "blurry_upscaled", label: "Soft or upscaled" },
@@ -573,6 +581,14 @@ export function WallpaperLightbox({
   }>({ active: false, moved: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0 });
   const pendingCenterRatioRef = useRef<{ rx: number; ry: number } | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const cropMenuWrapRef = useRef<HTMLDivElement>(null);
+  const hideMenuWrapRef = useRef<HTMLDivElement>(null);
+  const hotkeysWrapRef = useRef<HTMLDivElement>(null);
+  const stageViewportRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [naturalAspect, setNaturalAspect] = useState<number>(
+    initialWidth > 0 && initialHeight > 0 ? initialWidth / initialHeight : 0
+  );
 
   const getZoomDwellMs = useCallback(() => {
     let total = zoomTotalMsRef.current;
@@ -614,15 +630,58 @@ export function WallpaperLightbox({
     const w = item.report?.width || item.candidate.width || 0;
     const h = item.report?.height || item.candidate.height || 0;
     if (w > 0 && h > 0) {
+      setNaturalAspect(w / h);
       setMockupOs((prev) => {
         if (h > w) return "phone";
         return prev === "phone" ? "macos" : prev;
       });
+    } else {
+      setNaturalAspect(0);
     }
     zoomStartRef.current = null;
     zoomTotalMsRef.current = 0;
     pendingCenterRatioRef.current = null;
   }, [item.candidate.uid, item.candidate.width, item.candidate.height, item.report?.width, item.report?.height]);
+
+  // Measure available stage viewport so even thumbnail placeholders fill the projection stage
+  // cleanly at full aspect-fitted size (never rendering as a tiny 432x243 postage stamp).
+  useEffect(() => {
+    const el = stageViewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize({ w: rect.width, h: rect.height });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [zoom100]);
+
+  // Close open Lightbox dropdowns/popovers on outside pointerdown
+  useEffect(() => {
+    if (!cropMenuOpen && !notForMeOpen && !showHotkeys) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const node = e.target as Node;
+      if (cropMenuOpen && !cropMenuWrapRef.current?.contains(node)) {
+        setCropMenuOpen(false);
+      }
+      if (notForMeOpen && !hideMenuWrapRef.current?.contains(node)) {
+        setNotForMeOpen(false);
+      }
+      if (showHotkeys && !hotkeysWrapRef.current?.contains(node)) {
+        setShowHotkeys(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [cropMenuOpen, notForMeOpen, showHotkeys]);
 
   // Body scroll lock + focus dialog on mount
   useEffect(() => {
@@ -726,6 +785,7 @@ export function WallpaperLightbox({
         if (showHotkeys) setShowHotkeys(false);
         else if (cropMenuOpen) setCropMenuOpen(false);
         else if (notForMeOpen) setNotForMeOpen(false);
+        else if (flagMenuOpen) setFlagMenuOpen(false);
         else if (zoom100) setZoom100(false);
         else onClose();
       } else if ((e.key === "ArrowLeft" || e.key === "k" || e.key === "K") && hasPrev) {
@@ -768,6 +828,7 @@ export function WallpaperLightbox({
     return () => window.removeEventListener("keydown", onKey);
   }, [
     cropMenuOpen,
+    flagMenuOpen,
     getZoomDwellMs,
     hasNext,
     hasPrev,
@@ -824,6 +885,22 @@ export function WallpaperLightbox({
       ? "opacity-35 hover:opacity-100 focus-within:opacity-100"
       : "opacity-100";
 
+  const knownAspect =
+    width && height && width > 0 && height > 0 ? width / height : naturalAspect;
+  let fittedBoxStyle: React.CSSProperties | undefined;
+  if (knownAspect > 0 && stageSize.w > 40 && stageSize.h > 40) {
+    let bw = stageSize.w;
+    let bh = bw / knownAspect;
+    if (bh > stageSize.h) {
+      bh = stageSize.h;
+      bw = bh * knownAspect;
+    }
+    fittedBoxStyle = {
+      width: `${Math.max(1, Math.floor(bw))}px`,
+      height: `${Math.max(1, Math.floor(bh))}px`,
+    };
+  }
+
   return (
     <div
       ref={dialogRef}
@@ -836,7 +913,7 @@ export function WallpaperLightbox({
     >
       {/* Left / Main Projection Stage (#090908) */}
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-stage)] p-4 sm:p-6 lg:p-10"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-stage)]"
         onClick={(e) => e.stopPropagation()}
         onMouseMove={bumpStageActivity}
         onPointerDown={bumpStageActivity}
@@ -860,12 +937,12 @@ export function WallpaperLightbox({
           }
         }}
       >
-        {/* Top Floating Controls: 3 quiet dark-glass triggers (OS Preview, 1:1, Close) */}
+        {/* Dedicated Non-Overlapping Top Stage Bar (OS Preview, 1:1, Close) */}
         <div
-          className={`absolute top-4 right-4 z-20 flex items-center gap-2 transition-opacity duration-500 ${controlsFadeClass}`}
+          className={`z-20 flex w-full shrink-0 flex-wrap items-center justify-end gap-1.5 px-3 pt-3 pb-1 transition-opacity duration-500 sm:gap-2 sm:px-5 sm:pt-4 ${controlsFadeClass}`}
         >
           {/* OS Preview Trigger */}
-          <div className="flex items-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/75 p-0.5 backdrop-blur-md transition-colors hover:border-[var(--border-visible)]">
+          <div className="flex max-w-full items-center overflow-x-auto scrollbar-none rounded-full border border-[var(--border-subtle)] bg-[#11100F]/85 p-0.5 backdrop-blur-md transition-colors hover:border-[var(--border-visible)]">
             <button
               type="button"
               aria-pressed={mockupOn}
@@ -873,7 +950,7 @@ export function WallpaperLightbox({
                 setMockupOn((v) => !v);
                 setZoom100(false);
               }}
-              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 mockupOn
                   ? "bg-[var(--cta-bg)] text-[var(--cta-ink)]"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -884,13 +961,13 @@ export function WallpaperLightbox({
               <span className="hidden sm:inline">OS Preview</span>
             </button>
             {mockupOn && (
-              <div className="flex items-center gap-0.5 pr-1 pl-1">
+              <div className="flex shrink-0 items-center gap-0.5 pr-1 pl-1">
                 {MOCKUP_OS_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => setMockupOs(opt.id)}
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
                       mockupOs === opt.id
                         ? "bg-white/15 text-[var(--ink-primary)]"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -911,10 +988,10 @@ export function WallpaperLightbox({
               setMockupOn(false);
               setZoom100((v) => !v);
             }}
-            className={`font-mono-tabular flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium backdrop-blur-md transition-colors ${
+            className={`font-mono-tabular flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium backdrop-blur-md transition-colors ${
               zoom100
                 ? "border-[var(--cta-bg)] bg-[var(--cta-bg)] text-[var(--cta-ink)]"
-                : "border-[var(--border-subtle)] bg-[#11100F]/75 text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                : "border-[var(--border-subtle)] bg-[#11100F]/85 text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
             }`}
             title="Inspect 1:1 native pixels (Z) — drag to pan"
           >
@@ -934,7 +1011,7 @@ export function WallpaperLightbox({
             onClick={onClose}
             aria-label="Close preview"
             title="Close (Esc)"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/75 text-[var(--ink-secondary)] backdrop-blur-md transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/85 text-[var(--ink-secondary)] backdrop-blur-md transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
@@ -947,7 +1024,7 @@ export function WallpaperLightbox({
             onClick={onPrev}
             aria-label="Previous wallpaper"
             title="Previous (K)"
-            className={`absolute top-1/2 left-4 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] ${controlsFadeClass}`}
+            className={`absolute top-1/2 left-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] sm:left-4 ${controlsFadeClass}`}
           >
             <ChevronLeft className="h-5 w-5" strokeWidth={1.6} />
           </button>
@@ -958,17 +1035,19 @@ export function WallpaperLightbox({
             onClick={onNext}
             aria-label="Next wallpaper"
             title="Next (J)"
-            className={`absolute top-1/2 right-4 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] ${controlsFadeClass}`}
+            className={`absolute top-1/2 right-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] sm:right-4 ${controlsFadeClass}`}
           >
             <ChevronRight className="h-5 w-5" strokeWidth={1.6} />
           </button>
         )}
 
-        {/* Photograph Viewport — Zero Border */}
+        {/* Photograph Viewport — Zero Border, Aspect-Fitted to Stage */}
         {zoom100 ? (
           <div
             ref={zoomBoxRef}
             onPointerDown={(e) => {
+              // On touchscreens let native smooth momentum scrolling handle panning cleanly.
+              if (e.pointerType !== "mouse") return;
               const box = zoomBoxRef.current;
               if (!box) return;
               dragPanRef.current = {
@@ -982,6 +1061,7 @@ export function WallpaperLightbox({
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
+              if (e.pointerType !== "mouse") return;
               const st = dragPanRef.current;
               const box = zoomBoxRef.current;
               if (!st.active || !box) return;
@@ -991,45 +1071,81 @@ export function WallpaperLightbox({
               box.scrollLeft = st.scrollLeft - dx;
               box.scrollTop = st.scrollTop - dy;
             }}
-            onPointerUp={() => {
+            onPointerUp={(e) => {
+              if (e.pointerType !== "mouse") return;
               const wasMoved = dragPanRef.current.moved;
               dragPanRef.current.active = false;
               if (!wasMoved) setZoom100(false);
             }}
-            className="h-full w-full cursor-grab overflow-auto bg-[var(--bg-stage)] active:cursor-grabbing"
+            onPointerCancel={() => {
+              dragPanRef.current.active = false;
+            }}
+            className="min-h-0 flex-1 w-full cursor-grab overflow-auto bg-[var(--bg-stage)] active:cursor-grabbing"
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={displaySrc}
-              alt={candidate.title}
-              draggable={false}
-              className="max-w-none select-none"
-            />
+            {loadingFullRes && !fullResSrc ? (
+              <div className="flex h-full w-full items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading native 1:1 pixels…</span>
+              </div>
+            ) : (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={fullResSrc || displaySrc}
+                alt={candidate.title}
+                draggable={false}
+                className="max-w-none select-none"
+              />
+            )}
           </div>
         ) : (
-          <div className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden shadow-[0_28px_90px_rgba(0,0,0,0.88)]">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={displaySrc}
-              alt={candidate.title}
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                pendingCenterRatioRef.current = {
-                  rx: Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width)),
-                  ry: Math.max(0.05, Math.min(0.95, (e.clientY - rect.top) / rect.height)),
-                };
-                setMockupOn(false);
-                setZoom100(true);
-              }}
-              className="max-h-[calc(50vh-24px)] max-w-full cursor-zoom-in object-contain lg:max-h-[calc(100vh-80px)]"
-            />
-            {mockupOn && <DesktopMockupOverlay os={mockupOs} />}
+          <div className="flex min-h-0 flex-1 items-center justify-center p-3 sm:p-5 lg:p-8">
+            <div
+              ref={stageViewportRef}
+              className="flex h-full w-full items-center justify-center"
+            >
+              <div
+                style={fittedBoxStyle}
+                className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden shadow-[0_28px_90px_rgba(0,0,0,0.88)]"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={displaySrc}
+                  alt={candidate.title}
+                  onLoad={(e) => {
+                    if (!width || !height) {
+                      const im = e.currentTarget;
+                      if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+                        setNaturalAspect(im.naturalWidth / im.naturalHeight);
+                      }
+                    }
+                  }}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    pendingCenterRatioRef.current = {
+                      rx: Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width)),
+                      ry: Math.max(0.05, Math.min(0.95, (e.clientY - rect.top) / rect.height)),
+                    };
+                    setMockupOn(false);
+                    setZoom100(true);
+                  }}
+                  className={
+                    fittedBoxStyle
+                      ? "h-full w-full cursor-zoom-in object-contain"
+                      : "max-h-[calc(50vh-72px)] max-w-full cursor-zoom-in object-contain lg:max-h-[calc(100vh-112px)]"
+                  }
+                />
+                {mockupOn && <DesktopMockupOverlay os={mockupOs} />}
+              </div>
+            </div>
           </div>
         )}
 
         {/* Shortcuts Popover (?) */}
         {showHotkeys && (
-          <div className="absolute right-4 bottom-4 z-30 w-64 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)]/95 p-4 text-xs shadow-[0_20px_60px_rgba(0,0,0,0.8)] backdrop-blur-md">
+          <div
+            ref={hotkeysWrapRef}
+            className="absolute right-4 bottom-4 z-30 w-64 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)]/95 p-4 text-xs shadow-[0_20px_60px_rgba(0,0,0,0.8)] backdrop-blur-md"
+          >
             <div className="mb-2.5 flex items-center justify-between font-medium text-[var(--ink-primary)]">
               <span>Keyboard Shortcuts</span>
               <button
@@ -1099,7 +1215,7 @@ export function WallpaperLightbox({
           {/* Primary Monochrome Split CTA + Quiet 3-Button Secondary Row */}
           <div className="space-y-2.5">
             {/* Inverted-Alabaster Download + Crop Split Button */}
-            <div className="relative flex items-stretch">
+            <div ref={cropMenuWrapRef} className="relative flex items-stretch">
               <button
                 type="button"
                 disabled={downloading}
@@ -1135,7 +1251,7 @@ export function WallpaperLightbox({
                   </div>
                   {(
                     [
-                      { id: "16:9", label: "16:9 Desktop (4K)" },
+                      { id: "16:9", label: "16:9 Desktop" },
                       { id: "16:10", label: "16:10 Laptop" },
                       { id: "21:9", label: "21:9 Ultrawide" },
                       { id: "9:19.5", label: "Phone Lockscreen" },
@@ -1157,8 +1273,8 @@ export function WallpaperLightbox({
               )}
             </div>
 
-            {/* Quiet Hairline 3-Button Row: Save, Similar, Not for me */}
-            <div className="relative grid grid-cols-3 gap-1.5">
+            {/* Quiet Hairline 3-Button Row: Save, Similar, Hide */}
+            <div ref={hideMenuWrapRef} className="relative grid grid-cols-3 gap-1.5">
               <button
                 type="button"
                 onClick={() => onTogglePin(item, getZoomDwellMs())}
@@ -1197,15 +1313,15 @@ export function WallpaperLightbox({
                   setCropMenuOpen(false);
                   setNotForMeOpen((v) => !v);
                 }}
-                className={`flex items-center justify-center gap-1 rounded-[5px] border px-2 py-2 text-[12px] font-medium transition-colors ${
+                className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium transition-colors ${
                   notForMeOpen
                     ? "border-[var(--border-visible)] bg-[var(--bg-surface)] text-[var(--ink-primary)]"
                     : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                 }`}
-                title="Not for me (X to hide immediately)"
+                title="Hide & tell us why (X to hide immediately)"
               >
                 <Ban className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
-                <span className="truncate">Not for me</span>
+                <span>Hide</span>
               </button>
 
               {notForMeOpen && (
@@ -1213,7 +1329,7 @@ export function WallpaperLightbox({
                   <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                     Hide &amp; Tell Us Why
                   </div>
-                  {FLAG_REASONS.map((r) => (
+                  {HIDE_REASONS.map((r) => (
                     <button
                       key={r.id}
                       type="button"
@@ -1221,7 +1337,11 @@ export function WallpaperLightbox({
                         setNotForMeOpen(false);
                         onBlockWithReason(item, r.id, getZoomDwellMs(), true);
                       }}
-                      className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
+                      className={`flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors ${
+                        r.id === "not_my_taste"
+                          ? "hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                          : "hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
+                      }`}
                     >
                       <span>{r.label}</span>
                     </button>
@@ -1237,7 +1357,7 @@ export function WallpaperLightbox({
               {swatches.length > 0 && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] text-[var(--ink-muted)]">Palette</span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1">
                     {swatches.slice(0, 6).map((hex, i) => (
                       <button
                         key={`${hex}-${i}`}
@@ -1248,9 +1368,13 @@ export function WallpaperLightbox({
                         }}
                         aria-label={`Browse wallpapers matching ${hex}`}
                         title={`Browse ${hex}`}
-                        className="h-4 w-4 rounded-full ring-1 ring-inset ring-white/15 transition-transform duration-150 hover:scale-125"
-                        style={{ backgroundColor: hex }}
-                      />
+                        className="group flex h-7 w-7 items-center justify-center rounded-full focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+                      >
+                        <span
+                          className="h-4 w-4 rounded-full ring-1 ring-inset ring-white/15 transition-transform duration-150 group-hover:scale-125"
+                          style={{ backgroundColor: hex }}
+                        />
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -1329,12 +1453,17 @@ export function WallpaperLightbox({
               <span className="flex min-w-0 items-center gap-2">
                 {status === "verifying" ? (
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ink-muted)]" />
+                ) : status === "rejected" || report?.rejected ? (
+                  <ShieldAlert
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]"
+                    strokeWidth={1.7}
+                  />
                 ) : status === "caution" ? (
                   <ShieldAlert
                     className="h-3.5 w-3.5 shrink-0 text-[var(--warn)]"
                     strokeWidth={1.7}
                   />
-                ) : status === "verified" || report ? (
+                ) : status === "verified" || (Boolean(report) && !report?.rejected) ? (
                   <CheckCircle2
                     className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]"
                     strokeWidth={1.75}
@@ -1346,13 +1475,15 @@ export function WallpaperLightbox({
                 <span className="truncate text-[var(--ink-secondary)] transition-colors group-hover:text-[var(--ink-primary)]">
                   {status === "verifying"
                     ? "Verifying native detail…"
-                    : status === "caution"
-                      ? `Review details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
-                      : status === "verified" || report
-                        ? `${nativeVerifiedLabel}${
-                            archivalShortMeta ? ` · ${archivalShortMeta}` : ""
-                          }`
-                        : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}
+                    : status === "rejected" || report?.rejected
+                      ? `Failed 1:1 check${report?.rejectReason ? ` · ${report.rejectReason}` : ""}`
+                      : status === "caution"
+                        ? `Review details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
+                        : status === "verified" || (Boolean(report) && !report?.rejected)
+                          ? `${nativeVerifiedLabel}${
+                              archivalShortMeta ? ` · ${archivalShortMeta}` : ""
+                            }`
+                          : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}
                 </span>
               </span>
 
@@ -1542,7 +1673,7 @@ export function WallpaperLightbox({
           <button
             type="button"
             onClick={() => setShowHotkeys((v) => !v)}
-            className="font-mono-tabular inline-flex items-center gap-1 transition-colors hover:text-[var(--ink-primary)]"
+            className="font-mono-tabular hidden items-center gap-1 transition-colors hover:text-[var(--ink-primary)] lg:inline-flex"
             title="Keyboard shortcuts (?)"
           >
             <span>?</span>

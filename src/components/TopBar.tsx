@@ -45,37 +45,37 @@ export interface TopBarProps {
 
 const DEFAULT_QUICK_MOODS: TopBarQuickMood[] = [
   {
-    id: "quiet-fog",
+    id: "for-you-quiet-fog",
     label: "Quiet Fog",
     subtitle: "Nordic mist & open skies",
     query: "misty mountains",
   },
   {
-    id: "after-rain",
+    id: "for-you-after-rain",
     label: "After Rain",
     subtitle: "Wet reflections at night",
     query: "tokyo night rain",
   },
   {
-    id: "twilight-skies",
+    id: "for-you-twilight-skies",
     label: "Twilight Skies",
     subtitle: "Atmospheric anime clouds",
     query: "anime night sky",
   },
   {
-    id: "museum-quiet",
+    id: "for-you-museum-quiet",
     label: "Museum Quiet",
     subtitle: "Soft plein-air brushwork",
     query: "impressionist landscape",
   },
   {
-    id: "obsidian-form",
+    id: "for-you-obsidian-form",
     label: "Obsidian Form",
     subtitle: "Pure black OLED geometry",
     query: "minimalism dark",
   },
   {
-    id: "deep-cosmos",
+    id: "for-you-deep-cosmos",
     label: "Deep Cosmos",
     subtitle: "Webb & Hubble void",
     query: "webb nebula",
@@ -210,10 +210,10 @@ export function TopBar({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [desktopSheetOpen, mobileMenuOpen, mobileSearchOpen]);
 
-  // Close desktop search sheet & mobile menu on outside pointerdown
+  // Close desktop search sheet & mobile menu on outside pointerdown (works on touch & iOS Safari)
   useEffect(() => {
     if (!desktopSheetOpen && !mobileMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       const node = e.target as Node;
       if (
         desktopSheetOpen &&
@@ -230,8 +230,8 @@ export function TopBar({
         setMobileMenuOpen(false);
       }
     };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [desktopSheetOpen, mobileMenuOpen]);
 
   // Focus mobile search input when mobile sheet opens
@@ -417,7 +417,7 @@ export function TopBar({
           {/* Center (Desktop): Quiet Inline Search Input + Anchored Search Sheet */}
           <div
             ref={desktopSearchContainerRef}
-            className="relative hidden w-64 sm:block lg:w-80"
+            className="relative hidden min-w-0 flex-1 max-w-[260px] sm:block lg:max-w-[320px]"
           >
             <form
               role="search"
@@ -553,9 +553,7 @@ export function TopBar({
 
               <button
                 type="button"
-                onClick={() =>
-                  onTabChange(activeTab === "darkroom" ? "curate" : "darkroom")
-                }
+                onClick={() => onTabChange("darkroom")}
                 aria-current={activeTab === "darkroom" ? "page" : undefined}
                 className={`hidden items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors sm:inline-flex ${
                   activeTab === "darkroom"
@@ -671,7 +669,7 @@ export function TopBar({
             className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
             onClick={() => setMobileSearchOpen(false)}
           />
-          <div className="relative border-b border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-5 shadow-[0_24px_64px_rgba(0,0,0,0.8)]">
+          <div className="relative max-h-[85dvh] overflow-y-auto border-b border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-5 shadow-[0_24px_64px_rgba(0,0,0,0.8)]">
             <form
               role="search"
               onSubmit={(e) => {
@@ -700,6 +698,9 @@ export function TopBar({
                     aria-label="Clear search"
                     onClick={() => {
                       setDraft("");
+                      if (searchQuery) {
+                        onSearchSubmit?.("");
+                      }
                       mobileInputRef.current?.focus();
                     }}
                     className="flex h-7 w-7 items-center justify-center text-[var(--ink-muted)]"

@@ -331,16 +331,23 @@ export default function WallroomPage() {
     });
   }, [activeTab, theme.palette, harmonize]);
 
+  const pinnedUidSet = useMemo(() => new Set(pins.map((p) => p.uid)), [pins]);
+
   const visibleItems = useMemo(
     () =>
-      items.filter(
-        (it) =>
-          !isEntryBlocked(blocklist, {
-            uid: it.uid,
-            dhash: it.report?.dhash,
-          })
-      ),
-    [blocklist, items]
+      items
+        .filter(
+          (it) =>
+            !isEntryBlocked(blocklist, {
+              uid: it.uid,
+              dhash: it.report?.dhash,
+            })
+        )
+        .map((it) => ({
+          ...it,
+          pinned: pinnedUidSet.has(it.uid),
+        })),
+    [blocklist, items, pinnedUidSet]
   );
 
   const activeItem = useMemo(
@@ -356,17 +363,22 @@ export default function WallroomPage() {
       setActiveImage(null);
       return;
     }
+    let cancelled = false;
     const cached = decodedCacheRef.current.get(activeItem.id);
     if (cached) {
       setActiveImage(cached.img);
     } else if (activeItem.objectUrl) {
       void decodeBlobToImageAndRgba(activeItem.objectUrl)
         .then((decoded) => {
+          if (cancelled) return;
           setDecodedLru(activeItem.id, decoded);
           setActiveImage(decoded.img);
         })
         .catch(() => {});
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeItem, setDecodedLru]);
 
   const analyzeItemById = useCallback(
@@ -591,6 +603,8 @@ export default function WallroomPage() {
       setActiveTab("darkroom");
       let firstNewId: string | null = null;
       let firstDecoded: DecodedCacheEntry | null = null;
+      let firstLoadedName = "";
+      let loadedCount = 0;
 
       for (const file of files) {
         const objectUrl = URL.createObjectURL(file);
@@ -614,9 +628,11 @@ export default function WallroomPage() {
           };
 
           setItems((prev) => [item, ...prev]);
+          loadedCount++;
           if (!firstNewId) {
             firstNewId = id;
             firstDecoded = decoded;
+            firstLoadedName = item.name;
           }
 
           void analyzeItemById(
@@ -637,9 +653,9 @@ export default function WallroomPage() {
         setActiveItemId(firstNewId);
         setActiveImage(firstDecoded.img);
         showToast(
-          files.length > 1
-            ? `Loaded ${files.length} wallpapers into Darkroom`
-            : `Loaded ${files[0].name || "clipboard image"} into Darkroom`
+          loadedCount > 1
+            ? `Loaded ${loadedCount} wallpapers into Darkroom`
+            : `Loaded ${firstLoadedName || "clipboard image"} into Darkroom`
         );
       }
     },
@@ -773,8 +789,6 @@ export default function WallroomPage() {
     },
     [analyzeItemById, layout, pins, setDecodedLru, showToast, theme]
   );
-
-  const pinnedUidSet = useMemo(() => new Set(pins.map((p) => p.uid)), [pins]);
 
   const handleTogglePinItem = useCallback(
     async (item: StudioItem) => {
@@ -1036,7 +1050,7 @@ export default function WallroomPage() {
   }, [activeItem, harmonize, showToast, theme.id, theme.palette]);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -1148,7 +1162,7 @@ export default function WallroomPage() {
 
       {/* Optional Darkroom / Designer (Moved to the back) */}
       {activeTab === "darkroom" && (
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
           <LightTableCanvas
             items={visibleItems}
             activeItem={activeItem}
@@ -1187,13 +1201,11 @@ export default function WallroomPage() {
                 lumaRange: prev.polarity === "dark" ? [0.54, 0.94] : [0.06, 0.48],
               }))
             }
-            onToggleThemeOled={() =>
-              setTheme((prev) => {
-                const nextOled = !prev.oledBlack;
-                setHarmonize((h) => ({ ...h, oledBlack: nextOled }));
-                return { ...prev, oledBlack: nextOled };
-              })
-            }
+            onToggleThemeOled={() => {
+              const nextOled = !theme.oledBlack;
+              setTheme((prev) => ({ ...prev, oledBlack: nextOled }));
+              setHarmonize((h) => ({ ...h, oledBlack: nextOled }));
+            }}
             onExtractScreenshot={(file) => void handleExtractScreenshot(file)}
             onHarmonizeChange={setHarmonize}
             onExport8Bit={() => void handleExport8Bit()}

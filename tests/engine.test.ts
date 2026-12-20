@@ -25,6 +25,7 @@ import { GRADE_PRESETS, LAYOUT_PRESETS, getLayoutById } from "../src/lib/layouts
 import {
   classifyResolutionTier,
   formatNativeVerifiedLabel,
+  getMinResolutionTierLabels,
 } from "../src/lib/resolution";
 import {
   ASPECT_RATIO_BOUNDS,
@@ -2998,5 +2999,32 @@ describe("4-Media-Profile Classifier, New Signal Detectors & Crop Parity", () =>
     expect(classifyResolutionTier(1280, 720)).toBe("HD");
     expect(formatNativeVerifiedLabel(1280, 720)).toBe("Native detail verified");
     expect(formatNativeVerifiedLabel(undefined, undefined)).toBe("Native detail verified");
+
+    // Aspect-aware minimum resolution picker labels match enforced pixel floors
+    expect(getMinResolutionTierLabels("16:9", "4k")).toEqual({
+      primary: "4K+",
+      summary: "4K",
+      sub: "UHD",
+    });
+    expect(getMinResolutionTierLabels("21:9", "4k")).toEqual({
+      primary: "1440p+",
+      summary: "1440p+",
+      sub: "UWQHD",
+    });
+    expect(getMinResolutionTierLabels("21:9", "2k")).toEqual({
+      primary: "1080p+",
+      summary: "1080p+",
+      sub: "UWFHD",
+    });
+    expect(getMinResolutionTierLabels("9:19.5", "4k")).toEqual({
+      primary: "1440p+",
+      summary: "1440p+",
+      sub: "QHD+",
+    });
+    expect(getMinResolutionTierLabels("9:19.5", "2k")).toEqual({
+      primary: "1080p+",
+      summary: "1080p+",
+      sub: "FHD+",
+    });
   });
 });

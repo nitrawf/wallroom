@@ -68,6 +68,7 @@ import {
   saveCachedAuditReport,
   saveDisplayPrefs,
 } from "@/lib/storage";
+import { getMinResolutionTierLabels } from "@/lib/resolution";
 import {
   ASPECT_RATIO_BOUNDS,
   computeSmartCropRect,
@@ -236,7 +237,17 @@ function detectUserScreenProfile(): { aspect: AspectRatioId; res: ResolutionTier
   if (ratio < 0.8) aspect = "9:19.5";
   else if (ratio >= 2.15) aspect = "21:9";
   else if (ratio >= 1.52 && ratio <= 1.66) aspect = "16:10";
-  const res: ResolutionTier = Math.max(w, h) >= 3200 ? "4k" : "2k";
+
+  const longEdge = Math.max(w, h);
+  const shortEdge = Math.min(w, h);
+  let res: ResolutionTier;
+  if (aspect === "9:19.5") {
+    res = shortEdge >= 1340 && longEdge >= 2560 ? "4k" : "2k";
+  } else if (aspect === "21:9") {
+    res = longEdge >= 3400 && shortEdge >= 1400 ? "4k" : "2k";
+  } else {
+    res = longEdge >= 3200 && shortEdge >= 1800 ? "4k" : "2k";
+  }
   return { aspect, res };
 }
 
@@ -630,6 +641,7 @@ export function CuratorView({
   const activeProxyWorkersRef = useRef(0);
   const impressedUidsRef = useRef<Set<string>>(new Set());
   const lightboxClosedUidsRef = useRef<Set<string>>(new Set());
+  const lightboxEngagedUidsRef = useRef<Set<string>>(new Set());
   const impressionTimersRef = useRef<Map<string, number>>(new Map());
   const highestViewedIndexRef = useRef(-1);
   const impressionObserverRef = useRef<IntersectionObserver | null>(null);
@@ -1705,7 +1717,10 @@ export function CuratorView({
             const slotResponses = await Promise.allSettled(
               slots.map((slot) => {
                 const slotPage = Math.min(10, slot.page + pageOffset);
-                const payload: DiscoverQueryPayload = slot.likeWallhavenId
+                const useLikeSlot =
+                  Boolean(slot.likeWallhavenId) &&
+                  (opts.source === "all" || opts.source === "wallhaven");
+                const payload: DiscoverQueryPayload = useLikeSlot
                   ? {
                       likeWallhavenId: slot.likeWallhavenId,
                       mediaProfile: slot.collection.recipe.profile,
@@ -1713,8 +1728,7 @@ export function CuratorView({
                       minResolution: opts.minRes,
                       tone: opts.toneOvr ?? "any",
                       colorHex: opts.colorOvr || undefined,
-                      sources:
-                        opts.source !== "all" ? [opts.source] : ["wallhaven"],
+                      sources: ["wallhaven"],
                       allowSketchy: opts.sketchy,
                       strictAiFilter: true,
                       intent: "curated",
@@ -2120,7 +2134,8 @@ export function CuratorView({
     setColorOverride(urlColor);
 
     void refreshAutoFilteredEntities().then(() => {
-      if (cancelled) return;
+      // Never clobber an explicit tab/search load that already started before boot IDB resolved
+      if (cancelled || searchGenRef.current > 0) return;
       void executeFeedLoad({
         mode: bootMode,
         tab: bootTab,
@@ -2249,6 +2264,7 @@ export function CuratorView({
       setSimilarCtx(null);
       setToneOverride(null);
       setColorOverride("");
+      setSourceFilter("all");
       onActiveSearchChange?.("");
       reloadWithOverrides({
         mode: "collection",
@@ -2258,6 +2274,7 @@ export function CuratorView({
         similar: null,
         toneOvr: null,
         colorOvr: "",
+        source: "all",
       });
     },
     [onActiveSearchChange, reloadWithOverrides]
@@ -2727,6 +2744,10 @@ export function CuratorView({
           audited++;
         }
         rejected.push(c);
+        // Never slam the Lightbox shut mid-inspection or hide cards when 1:1 verification is OFF
+        if (!strictVerify || c.candidate.uid === lightboxUid) {
+          visible.push(c);
+        }
         continue;
       }
 
@@ -2756,7 +2777,7 @@ export function CuratorView({
       remainingInWave: remaining,
     };
     // waveVersion tracks waveUidsRef mutations so progress updates deterministically
-  }, [blocklist, cards, strictVerify, waveVersion]);
+  }, [blocklist, cards, lightboxUid, strictVerify, waveVersion]);
 
   visibleCardsRef.current = visibleCards;
 
@@ -3006,10 +3027,9 @@ export function CuratorView({
       autoDetected: true,
     });
     reloadWithOverrides({ aspect: detected.aspect, minRes: detected.res });
+    const matchedLabel = getMinResolutionTierLabels(detected.aspect, detected.res).summary;
     onNotify(
-      detected.aspect === "9:19.5"
-        ? `Matched display · Phone ${detected.res === "4k" ? "1440p+" : "1080p+"}`
-        : `Matched display · ${detected.aspect} ${detected.res.toUpperCase()}`
+      `Matched display · ${detected.aspect === "9:19.5" ? "Phone" : detected.aspect} ${matchedLabel}`
     );
   }, [onNotify, reloadWithOverrides]);
 
@@ -3296,15 +3316,15 @@ export function CuratorView({
   const openCardLightbox = useCallback(
     (item: CuratedCardItem) => {
       setLightboxUid(item.candidate.uid);
-      if (item.status === "pending") {
+      if (strictVerify && item.status === "pending") {
         enqueueUid(item.candidate.uid, true);
       }
     },
-    [enqueueUid]
+    [enqueueUid, strictVerify]
   );
 
   const closeCardLightbox = useCallback(() => {
-    if (lightboxUid) {
+    if (lightboxUid && !lightboxEngagedUidsRef.current.has(lightboxUid)) {
       lightboxClosedUidsRef.current.add(lightboxUid);
     }
     setLightboxUid(null);
@@ -3661,22 +3681,37 @@ export function CuratorView({
             ))}
           </div>
         ) : !isAuditing && visibleCards.length === 0 ? (
+          error ? (
+            <div className="flex flex-col items-center justify-center gap-4 py-24 text-center">
+              <div className="space-y-1.5">
+                <h2 className="font-serif text-[22px] font-normal text-[#F3EFEA]">
+                  Couldn&apos;t load wallpapers right now.
+                </h2>
+                <p className="mx-auto max-w-md text-[13px] text-[#A69F95]">
+                  An upstream gallery source timed out or rate-limited this request.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => reloadWithOverrides()}
+                className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#F3EFEA] px-4 py-2 text-[12.5px] font-medium text-[#11100F] transition-opacity hover:opacity-90"
+              >
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>Try again</span>
+              </button>
+            </div>
+          ) : (() => {
+            const activeResLabels = getMinResolutionTierLabels(aspectRatio, minResolution);
+            const fallbackResLabels = getMinResolutionTierLabels(aspectRatio, "2k");
+            return (
           <div className="flex flex-col items-center justify-center gap-4 py-24 text-center">
             <div className="space-y-1.5">
               <h2 className="font-serif text-[22px] font-normal text-[#F3EFEA]">
-                Nothing met the{" "}
-                {aspectRatio === "9:19.5"
-                  ? minResolution === "4k"
-                    ? "1440p+"
-                    : "1080p+"
-                  : minResolution.toUpperCase()}{" "}
-                standard here.
+                Nothing met the {activeResLabels.summary} standard here.
               </h2>
               <p className="mx-auto max-w-md text-[13px] text-[#A69F95]">
                 {minResolution === "4k"
-                  ? aspectRatio === "9:19.5"
-                    ? "Try a broader phrase, switch moods, or include 1080p+."
-                    : "Try a broader phrase, switch moods, or include 2K+."
+                  ? `Try a broader phrase, switch moods, or include ${fallbackResLabels.primary}.`
                   : "Try a broader phrase or switch moods."}
               </p>
             </div>
@@ -3687,7 +3722,7 @@ export function CuratorView({
                   onClick={() => handleChangeMinResolution("2k")}
                   className="rounded-[5px] bg-[#F3EFEA] px-4 py-2 text-[12.5px] font-medium text-[#11100F] transition-opacity hover:opacity-90"
                 >
-                  {aspectRatio === "9:19.5" ? "Include 1080p+" : "Include 2K+"}
+                  Include {fallbackResLabels.primary}
                 </button>
               )}
               {hasNonDefaultFilters && (
@@ -3710,6 +3745,8 @@ export function CuratorView({
               )}
             </div>
           </div>
+            );
+          })()
         ) : (
           <>
             {/* Zero-Chrome Uniform Aspect-Locked Gallery Grid (Verified-First Monotonic Streaming) */}
@@ -3849,34 +3886,48 @@ export function CuratorView({
           hasNext={lightboxIdx >= 0 && lightboxIdx < visibleCards.length - 1}
           onPrev={() => {
             if (lightboxIdx > 0) {
-              lightboxClosedUidsRef.current.add(lightboxItem.candidate.uid);
+              if (!lightboxEngagedUidsRef.current.has(lightboxItem.candidate.uid)) {
+                lightboxClosedUidsRef.current.add(lightboxItem.candidate.uid);
+              }
               const prevItem = visibleCards[lightboxIdx - 1];
               setLightboxUid(prevItem.candidate.uid);
-              if (prevItem.status === "pending") {
+              if (strictVerify && prevItem.status === "pending") {
                 enqueueUid(prevItem.candidate.uid, true);
               }
             }
           }}
           onNext={() => {
             if (lightboxIdx >= 0 && lightboxIdx < visibleCards.length - 1) {
-              lightboxClosedUidsRef.current.add(lightboxItem.candidate.uid);
+              if (!lightboxEngagedUidsRef.current.has(lightboxItem.candidate.uid)) {
+                lightboxClosedUidsRef.current.add(lightboxItem.candidate.uid);
+              }
               const nextItem = visibleCards[lightboxIdx + 1];
               setLightboxUid(nextItem.candidate.uid);
-              if (nextItem.status === "pending") {
+              if (strictVerify && nextItem.status === "pending") {
                 enqueueUid(nextItem.candidate.uid, true);
               }
             }
           }}
           onClose={closeCardLightbox}
-          onDownload={(it, zoomMs) => void handleDownloadCard(it, zoomMs)}
-          onDownloadCropped={(it, ar, zoomMs) =>
-            void handleDownloadCropped(it, ar, zoomMs)
-          }
-          onTogglePin={(it, zoomMs) => handleSaveCard(it, zoomMs)}
+          onDownload={(it, zoomMs) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            void handleDownloadCard(it, zoomMs);
+          }}
+          onDownloadCropped={(it, ar, zoomMs) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            void handleDownloadCropped(it, ar, zoomMs);
+          }}
+          onTogglePin={(it, zoomMs) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            handleSaveCard(it, zoomMs);
+          }}
           onBlockWithReason={(it, reason, zoomMs, autoAdv) =>
             handleBlockWithReason(it, reason, zoomMs, autoAdv)
           }
-          onGreatWallpaper={(it, zoomMs) => handleGreatCard(it, zoomMs)}
+          onGreatWallpaper={(it, zoomMs) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            handleGreatCard(it, zoomMs);
+          }}
           onVerifyNow={(it) => {
             setCards((prev) =>
               prev.map((c) =>
@@ -3887,16 +3938,22 @@ export function CuratorView({
             );
             window.setTimeout(() => enqueueUid(it.candidate.uid, true), 10);
           }}
-          onMoreLikeThis={handleMoreLikeThis}
+          onMoreLikeThis={(it) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            handleMoreLikeThis(it);
+          }}
           onClickTag={(tag) => {
+            lightboxEngagedUidsRef.current.add(lightboxItem.candidate.uid);
             setLightboxUid(null);
             handleSubmitSearch(tag);
           }}
           onClickColor={(hex) => {
+            lightboxEngagedUidsRef.current.add(lightboxItem.candidate.uid);
             setLightboxUid(null);
             handleSelectColorFilter(hex);
           }}
           onOpenInDarkroom={(it) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
             void recordImplicitFeedback({
               candidate: it.candidate,
               report: it.report,

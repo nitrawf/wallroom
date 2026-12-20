@@ -16,6 +16,7 @@ import {
   type CuratedCollection,
   type InterestTabId,
 } from "@/lib/discovery/collections";
+import { getMinResolutionTierLabels } from "@/lib/resolution";
 import type {
   AspectRatioId,
   ProviderId,
@@ -95,7 +96,7 @@ const ASPECT_OPTIONS: Array<{ id: AspectRatioId; short: string; label: string }>
 const TONE_OPTIONS: Array<{ id: ToneFilter; label: string }> = [
   { id: "any", label: "Any" },
   { id: "dark", label: "Dark" },
-  { id: "oled", label: "Pure Black" },
+  { id: "oled", label: "OLED" },
   { id: "light", label: "Light" },
 ];
 
@@ -218,12 +219,7 @@ export function DiscoveryNav({
   const showConditionalRow =
     Boolean(breadcrumbCurrentLabel) || activeFilterChips.length > 0;
 
-  const resSummaryLabel =
-    aspectRatio === "9:19.5"
-      ? minResolution === "4k"
-        ? "1440p+"
-        : "1080p+"
-      : minResolution.toUpperCase();
+  const resSummaryLabel = getMinResolutionTierLabels(aspectRatio, minResolution).summary;
   const displaySummary = `${aspectShortLabel(aspectRatio)} · ${resSummaryLabel}`;
 
   const renderDisplayPanelBody = (isMobile: boolean) => {
@@ -283,21 +279,7 @@ export function DiscoveryNav({
           <div className="grid grid-cols-2 gap-1.5">
             {(["4k", "2k"] as const).map((tier) => {
               const active = minResolution === tier;
-              const isPhone = aspectRatio === "9:19.5";
-              const primaryLabel = isPhone
-                ? tier === "4k"
-                  ? "1440p+"
-                  : "1080p+"
-                : tier === "4k"
-                  ? "4K+"
-                  : "2K+";
-              const subLabel = isPhone
-                ? tier === "4k"
-                  ? "QHD+"
-                  : "FHD+"
-                : tier === "4k"
-                  ? "UHD"
-                  : "QHD";
+              const labels = getMinResolutionTierLabels(aspectRatio, tier);
               return (
                 <button
                   key={tier}
@@ -314,10 +296,10 @@ export function DiscoveryNav({
                   }`}
                 >
                   <span className="font-mono-tabular">
-                    {primaryLabel}
+                    {labels.primary}
                   </span>
                   <span className="text-[11px] text-[#847D74]">
-                    {subLabel}
+                    {labels.sub}
                   </span>
                 </button>
               );
@@ -361,6 +343,9 @@ export function DiscoveryNav({
                   onClick={() => {
                     if (toneOverride === opt.id) {
                       onChangeTone(null);
+                    } else if (toneOverride === null && opt.id === effectiveTone) {
+                      // Clicking the mood's already-active default tone is a clean no-op
+                      return;
                     } else {
                       onChangeTone(opt.id);
                     }

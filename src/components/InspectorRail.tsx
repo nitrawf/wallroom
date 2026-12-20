@@ -508,6 +508,7 @@ export function InspectorRail({
       strength: p.strength,
       preserveLuminance: p.preserveLuminance,
       protectHighlights: p.protectHighlights,
+      ...(presetId === "off" ? { oledBlack: false } : {}),
     });
   };
 
@@ -549,7 +550,7 @@ export function InspectorRail({
     : [];
 
   return (
-    <aside className="flex w-full shrink-0 flex-col divide-y divide-[var(--border-hairline)] overflow-y-auto border-t border-[var(--border-hairline)] bg-[var(--bg-panel)] lg:w-[356px] lg:border-t-0 lg:border-l">
+    <aside className="flex w-full shrink-0 flex-col divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] bg-[var(--bg-panel)] lg:h-full lg:w-[356px] lg:overflow-y-auto lg:border-t-0 lg:border-l">
       {/* 1. PERCEPTUAL REPORT CARD */}
       <div className="space-y-3 p-3.5">
         <div className="flex items-start justify-between gap-2">
@@ -1124,7 +1125,11 @@ export function InspectorRail({
           <button
             type="button"
             onClick={() =>
-              onHarmonizeChange({ ...harmonize, oledBlack: !harmonize.oledBlack })
+              onHarmonizeChange({
+                ...harmonize,
+                preset: "custom",
+                oledBlack: !harmonize.oledBlack,
+              })
             }
             className={`flex items-center justify-between rounded-[4px] border px-2 py-1.5 text-[11px] font-medium transition-colors ${
               harmonize.oledBlack
@@ -1186,7 +1191,7 @@ export function InspectorRail({
             ) : (
               <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
             )}
-            <span>16-bit HDR PNG</span>
+            <span>16-bit RGB PNG</span>
           </button>
         </div>
 

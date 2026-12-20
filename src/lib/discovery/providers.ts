@@ -1426,11 +1426,23 @@ export async function collectWallhavenCandidates(
     }
 
     for (const q of buildRelaxedQueries(customQ)) {
-      pushPair(q, effectiveTone === "oled" ? "000000" : "");
+      // In traditional Fine Art mode, never relax a query down to bare nature/photo nouns
+      // (like "landscape" or "moonlight") without anchoring it to "painting", otherwise
+      // Wallhaven returns ordinary photography in the Fine Art tab on portrait/sparse queries.
+      let anchoredQ = q;
+      if (
+        isTraditionalArtSearch &&
+        !/\b(?:painting|oil|watercolor|ukiyo[\s-]?e|woodblock|impressionis|art|ink|pastel|etching|canvas|renaissance|baroque|monet|hokusai|hiroshige|rembrandt|turner|van\s+gogh)\b/i.test(
+          q,
+        )
+      ) {
+        anchoredQ = `${q} painting`;
+      }
+      pushPair(anchoredQ, effectiveTone === "oled" ? "000000" : "");
       // Wallhaven's canonical tag is "minimalism" (10x more 4K results than bare "minimal")
-      if (/\bminimal\b/i.test(q) && !/\bminimalism\b/i.test(q)) {
+      if (/\bminimal\b/i.test(anchoredQ) && !/\bminimalism\b/i.test(anchoredQ)) {
         pushPair(
-          q.replace(/\bminimal\b/gi, "minimalism"),
+          anchoredQ.replace(/\bminimal\b/gi, "minimalism"),
           effectiveTone === "oled" ? "000000" : "",
         );
       }
@@ -3125,28 +3137,31 @@ export async function collectClevelandCandidates(
   const customQ = (payload.query ?? "").trim();
   const skip = (page - 1) * 40;
 
-  const params = new URLSearchParams({
-    cc0: "1",
-    has_image: "1",
-    limit: "40",
-    skip: String(skip),
-  });
+  const buildClevelandUrl = (queryStr: string): string => {
+    const params = new URLSearchParams({
+      cc0: "1",
+      has_image: "1",
+      limit: "40",
+      skip: String(skip),
+    });
+    if (!queryStr || !CLEVELAND_NON_PAINTING_QUERY_RE.test(queryStr)) {
+      params.set("type", "Painting");
+    }
+    if (queryStr) {
+      const cleaned = buildRelaxedQueries(queryStr)[0] ?? queryStr;
+      params.set("q", cleaned);
+    }
+    return `https://openaccess-api.clevelandart.org/api/artworks/?${params.toString()}`;
+  };
 
-  if (!customQ || !CLEVELAND_NON_PAINTING_QUERY_RE.test(customQ)) {
-    params.set("type", "Painting");
-  }
-  if (customQ) {
-    const cleaned = buildRelaxedQueries(customQ)[0] ?? customQ;
-    params.set("q", cleaned);
-  }
+  const primaryRes = await fetchJsonWithTimeout<ClevelandSearchResponse>(
+    buildClevelandUrl(customQ),
+    {
+      timeoutMs: Math.min(8_500, PROVIDER_TIMEOUT_MS),
+      signal,
+    },
+  );
 
-  const url = `https://openaccess-api.clevelandart.org/api/artworks/?${params.toString()}`;
-  const res = await fetchJsonWithTimeout<ClevelandSearchResponse>(url, {
-    timeoutMs: Math.min(8_500, PROVIDER_TIMEOUT_MS),
-    signal,
-  });
-
-  const artworks = res?.data ?? [];
   const out: DiscoveryCandidate[] = [];
   const seen = new Set<string>();
 
@@ -3154,85 +3169,115 @@ export async function collectClevelandCandidates(
   const minMuseumW = isPortrait ? Math.min(aspect.minWidth, 1080) : Math.min(aspect.minWidth, 2400);
   const minMuseumH = isPortrait ? Math.min(aspect.minHeight, 2000) : Math.min(aspect.minHeight, 1200);
 
-  for (let idx = 0; idx < artworks.length; idx++) {
-    const art = artworks[idx];
-    const id = String(art.id ?? "").trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    if (stats) stats.totalScanned++;
+  const ingestArtworks = (artworks: ClevelandArtwork[]) => {
+    for (let idx = 0; idx < artworks.length; idx++) {
+      const art = artworks[idx];
+      const id = String(art.id ?? "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (stats) stats.totalScanned++;
 
-    const printImg = art.images?.print;
-    const imgUrl = String(printImg?.url ?? "").trim();
-    if (!imgUrl || !isAllowedProxyUrl(imgUrl).ok) continue;
+      const printImg = art.images?.print;
+      const imgUrl = String(printImg?.url ?? "").trim();
+      if (!imgUrl || !isAllowedProxyUrl(imgUrl).ok) continue;
 
-    const w = Number(printImg?.width ?? 0);
-    const h = Number(printImg?.height ?? 0);
-    if (w < minMuseumW || h < minMuseumH) {
-      if (stats) stats.lowResOrDensity++;
-      continue;
+      const w = Number(printImg?.width ?? 0);
+      const h = Number(printImg?.height ?? 0);
+      if (w < minMuseumW || h < minMuseumH) {
+        if (stats) stats.lowResOrDensity++;
+        continue;
+      }
+
+      const ratio = w / Math.max(1, h);
+      if (ratio < aspect.minRatio || ratio > aspect.maxRatio) {
+        if (stats) stats.lowResOrDensity++;
+        continue;
+      }
+
+      const fsize = Number(printImg?.filesize ?? 0);
+      if (fsize > Math.min(28_000_000, MAX_IMAGE_BYTES)) {
+        if (stats) stats.lowResOrDensity++;
+        continue;
+      }
+
+      const title = stripHtml(String(art.title ?? "")).slice(0, 72) || `CMA Artwork #${id}`;
+      if (
+        isBannedTitle(title, isPortrait, customQ, {
+          mediaProfile: "art",
+          allowSketchy: payload.allowSketchy,
+          strictAi: payload.strictAiFilter !== false,
+        })
+      ) {
+        if (stats) stats.nonWallpaper++;
+        continue;
+      }
+
+      const rawWeb = String(art.images?.web?.url ?? "").trim();
+      const thumbUrl = rawWeb && isAllowedProxyUrl(rawWeb).ok ? rawWeb : imgUrl;
+      const ext = fileExtFromUrl(imgUrl, ".jpg");
+      const createdYear = parseClevelandYear(art);
+      const attribution =
+        stripHtml(String(art.creators?.[0]?.description ?? "")) || "Cleveland Museum of Art";
+      const sourceUrl = String(art.url ?? "").trim() || `https://www.clevelandart.org/art/${encodeURIComponent(id)}`;
+
+      const resBonus = w >= 3200 ? 4.0 : w >= 2600 ? 2.5 : 1.0;
+      const pre = Math.max(78.0, Math.min(94.0, 88.0 + resBonus - idx * 0.7));
+
+      out.push({
+        uid: `cma-${id}`,
+        title,
+        filename: `cleveland-${sanitizeSlug(id, 32)}${ext}`,
+        url: imgUrl,
+        thumbUrl,
+        provider: "cleveland",
+        resolutionHint: `${w}x${h}`,
+        width: w,
+        height: h,
+        fileSize: fsize || undefined,
+        preScore: Math.round(pre * 10) / 10,
+        license: "CC0 (Cleveland Museum of Art)",
+        licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
+        attribution,
+        sourceUrl,
+        provenance: {
+          createdYear,
+          isPreAiEra: true,
+          isHumanJuried: true,
+          fileSizeBytes: fsize || undefined,
+          providerCategory: "fine-art",
+          detectedProfile: "art",
+        },
+      });
+      if (out.length >= maxItems) break;
     }
+  };
 
-    const ratio = w / Math.max(1, h);
-    if (ratio < aspect.minRatio || ratio > aspect.maxRatio) {
-      if (stats) stats.lowResOrDensity++;
-      continue;
+  ingestArtworks(primaryRes?.data ?? []);
+
+  // In portrait mode, museum queries containing "landscape" bias heavily toward horizontal canvases.
+  // If < 4 portrait paintings matched, broaden once by stripping "landscape" (or falling back to
+  // CC0 Paintings) so Fine Art on phones is always led by genuine vertical museum masters.
+  if (isPortrait && out.length < 4 && customQ && !signal?.aborted) {
+    const strippedLandscape = customQ
+      .replace(/\blandscapes?\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const fallbackQuery =
+      strippedLandscape && strippedLandscape.toLowerCase() !== customQ.toLowerCase()
+        ? strippedLandscape
+        : "";
+    try {
+      const fbRes = await fetchJsonWithTimeout<ClevelandSearchResponse>(
+        buildClevelandUrl(fallbackQuery),
+        {
+          timeoutMs: Math.min(7_000, PROVIDER_TIMEOUT_MS),
+          signal,
+        },
+      );
+      ingestArtworks(fbRes?.data ?? []);
+    } catch {
+      // Non-fatal fallback
     }
-
-    const fsize = Number(printImg?.filesize ?? 0);
-    if (fsize > Math.min(28_000_000, MAX_IMAGE_BYTES)) {
-      if (stats) stats.lowResOrDensity++;
-      continue;
-    }
-
-    const title = stripHtml(String(art.title ?? "")).slice(0, 72) || `CMA Artwork #${id}`;
-    if (
-      isBannedTitle(title, isPortrait, customQ, {
-        mediaProfile: "art",
-        allowSketchy: payload.allowSketchy,
-        strictAi: payload.strictAiFilter !== false,
-      })
-    ) {
-      if (stats) stats.nonWallpaper++;
-      continue;
-    }
-
-    const rawWeb = String(art.images?.web?.url ?? "").trim();
-    const thumbUrl = rawWeb && isAllowedProxyUrl(rawWeb).ok ? rawWeb : imgUrl;
-    const ext = fileExtFromUrl(imgUrl, ".jpg");
-    const createdYear = parseClevelandYear(art);
-    const attribution =
-      stripHtml(String(art.creators?.[0]?.description ?? "")) || "Cleveland Museum of Art";
-    const sourceUrl = String(art.url ?? "").trim() || `https://www.clevelandart.org/art/${encodeURIComponent(id)}`;
-
-    const resBonus = w >= 3200 ? 4.0 : w >= 2600 ? 2.5 : 1.0;
-    const pre = Math.max(78.0, Math.min(94.0, 88.0 + resBonus - idx * 0.7));
-
-    out.push({
-      uid: `cma-${id}`,
-      title,
-      filename: `cleveland-${sanitizeSlug(id, 32)}${ext}`,
-      url: imgUrl,
-      thumbUrl,
-      provider: "cleveland",
-      resolutionHint: `${w}x${h}`,
-      width: w,
-      height: h,
-      fileSize: fsize || undefined,
-      preScore: Math.round(pre * 10) / 10,
-      license: "CC0 (Cleveland Museum of Art)",
-      licenseUrl: "https://creativecommons.org/publicdomain/zero/1.0/",
-      attribution,
-      sourceUrl,
-      provenance: {
-        createdYear,
-        isPreAiEra: true,
-        isHumanJuried: true,
-        fileSizeBytes: fsize || undefined,
-        providerCategory: "fine-art",
-        detectedProfile: "art",
-      },
-    });
-    if (out.length >= maxItems) break;
   }
 
   out.sort((a, b) => b.preScore - a.preScore);

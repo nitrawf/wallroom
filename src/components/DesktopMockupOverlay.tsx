@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Battery,
   Folder,
@@ -24,9 +24,31 @@ export const MOCKUP_OS_OPTIONS: Array<{ id: MockupOsId; label: string }> = [
 ];
 
 export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
+  const dateLabels = useMemo(() => {
+    const now = new Date();
+    const longDate = now.toLocaleDateString("en-US", {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+    });
+    const shortDate = now.toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    });
+    const dd = String(now.getDate()).padStart(2, "0");
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const yyyy = now.getFullYear();
+    return {
+      longDate,
+      shortDate,
+      numericDate: `${dd}-${mm}-${yyyy}`,
+    };
+  }, []);
+
   if (os === "phone") {
     return (
-      <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-5 select-none">
+      <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-4 select-none sm:p-5">
         {/* Status Bar */}
         <div className="flex items-center justify-between text-[11px] font-medium text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
           <span className="font-mono-tabular">9:41</span>
@@ -39,7 +61,7 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
         {/* Center Lockscreen Clock */}
         <div className="mb-auto mt-4 flex flex-col items-center text-center text-white drop-shadow-[0_4px_18px_rgba(0,0,0,0.75)] sm:mt-6">
           <div className="text-[11px] font-medium tracking-wide opacity-90 sm:text-xs">
-            Friday, December 18
+            {dateLabels.longDate}
           </div>
           <div className="font-display text-4xl leading-none font-semibold tracking-tight sm:text-5xl lg:text-6xl">
             09:41
@@ -71,7 +93,7 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
             <span className="opacity-45">4</span>
           </div>
           <div className="rounded-full border border-white/15 bg-black/60 px-3 py-1 font-mono-tabular text-[10px] font-medium text-white backdrop-blur-md">
-            Fri Dec 18 · 21:30
+            {dateLabels.shortDate} · 21:30
           </div>
           <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/60 px-3 py-1 font-mono-tabular text-[10px] text-white/90 backdrop-blur-md">
             <span>CPU 8%</span>
@@ -96,8 +118,8 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
   if (os === "windows") {
     return (
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-between select-none">
-        {/* Classic Top-Left Desktop Icons */}
-        <div className="flex flex-col gap-3 p-4">
+        {/* Classic Top-Left Desktop Icons (hidden on compact mobile landscape frames) */}
+        <div className="hidden flex-col gap-3 p-4 md:flex">
           {[
             { label: "Projects", icon: Folder },
             { label: "Browser", icon: Globe },
@@ -133,7 +155,7 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
             <Wifi className="h-3 w-3" />
             <div className="text-right leading-tight">
               <div>21:30</div>
-              <div className="text-[9px] opacity-75">18-12-2026</div>
+              <div className="text-[9px] opacity-75">{dateLabels.numericDate}</div>
             </div>
           </div>
         </div>
@@ -147,7 +169,13 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
       {/* Translucent macOS Menu Bar */}
       <div className="flex h-6 items-center justify-between bg-black/45 px-3 text-[11px] font-medium text-white backdrop-blur-md">
         <div className="flex items-center gap-3">
-          <span className="font-semibold"></span>
+          <svg
+            viewBox="0 0 14 14"
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 fill-current opacity-95"
+          >
+            <circle cx="7" cy="7" r="4.5" />
+          </svg>
           <span>Finder</span>
           <span className="hidden opacity-80 sm:inline">File</span>
           <span className="hidden opacity-80 sm:inline">Edit</span>
@@ -156,12 +184,12 @@ export function DesktopMockupOverlay({ os }: DesktopMockupOverlayProps) {
         <div className="flex items-center gap-2.5 font-mono-tabular text-[10px]">
           <Wifi className="h-3 w-3" />
           <Battery className="h-3.5 w-3.5" />
-          <span>Fri Dec 18 9:30 PM</span>
+          <span>{dateLabels.shortDate} 9:30 PM</span>
         </div>
       </div>
 
-      {/* Right-aligned macOS Desktop Icons */}
-      <div className="ml-auto flex flex-col gap-3 p-4">
+      {/* Right-aligned macOS Desktop Icons (hidden on compact mobile landscape frames) */}
+      <div className="ml-auto hidden flex-col gap-3 p-4 md:flex">
         {[
           { label: "Macintosh HD", icon: Folder },
           { label: "Wallpapers", icon: ImageIcon },

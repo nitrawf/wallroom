@@ -4328,4 +4328,94 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
     expect(ultrawideRes.candidates).toHaveLength(1);
     expect(ultrawideRes.candidates[0].thumbUrl).toBe("https://th.wallhaven.cc/orig/uw/uw0001.jpg");
   });
+
+  it("Fine Art in portrait mode anchors Wallhaven relaxed queries to painting and broadens Cleveland landscape queries", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("openaccess-api.clevelandart.org")) {
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get("q") || "";
+        if (q.includes("landscape")) {
+          // Landscape query returns only horizontal paintings -> filtered out in portrait mode
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: 1001,
+                  title: "Wide Horizon Painting",
+                  creation_date_earliest: 1882,
+                  type: "Painting",
+                  images: {
+                    print: {
+                      url: "https://openaccess-cdn.clevelandart.org/1001/1001_print.jpg",
+                      width: "3400",
+                      height: "2100",
+                      filesize: "3200000",
+                    },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        // Portrait fallback without "landscape" returns genuine vertical museum paintings
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 2002,
+                title: "Vertical Impressionist Garden",
+                creation_date_earliest: 1888,
+                type: "Painting",
+                creators: [{ description: "Claude Monet" }],
+                images: {
+                  print: {
+                    url: "https://openaccess-cdn.clevelandart.org/2002/2002_print.jpg",
+                    width: "2200",
+                    height: "3400",
+                    filesize: "4100000",
+                  },
+                  web: {
+                    url: "https://openaccess-cdn.clevelandart.org/2002/2002_web.jpg",
+                  },
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const artRes = await discoverWallpapers({
+      query: "impressionist landscape",
+      mediaProfile: "art",
+      sources: ["cleveland", "wallhaven"],
+      aspectRatio: "9:19.5",
+      minResolution: "2k",
+      strictAiFilter: false,
+    });
+
+    // Cleveland portrait fallback must return vertical museum painting
+    expect(artRes.candidates.map((c) => c.uid)).toEqual(["cma-2002"]);
+
+    // Wallhaven must NEVER query bare "landscape" without a painting anchor in art profile
+    const whQueries = requestedUrls
+      .filter((u) => u.includes("wallhaven.cc/api/v1/search"))
+      .map((u) => new URL(u).searchParams.get("q") || "");
+    expect(whQueries.length).toBeGreaterThan(0);
+    for (const wq of whQueries) {
+      expect(wq.toLowerCase()).toMatch(/impressionist|painting/);
+    }
+  });
 });

@@ -429,7 +429,7 @@ export function SavedView({
     return () => window.removeEventListener("keydown", onKey);
   }, [previewPin]);
 
-  const hiddenCount = entries.length + legacyUids.length;
+  const hiddenCount = entries.length + legacyUids.length + orphanDhashes.length;
 
   return (
     <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
@@ -511,9 +511,19 @@ export function SavedView({
                         />
                       </button>
                     ) : (
-                      <div className="font-mono-tabular flex h-full w-full items-center justify-center bg-[var(--bg-recessed)] text-[11px] text-[var(--ink-muted)]">
-                        Local print
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewPin(pin)}
+                        aria-label={`Inspect ${pin.name}`}
+                        className="flex h-full w-full flex-col items-center justify-center gap-1 bg-[var(--bg-recessed)] px-3 text-center transition-colors hover:bg-[var(--bg-surface-hover)] focus:outline-none"
+                      >
+                        <span className="font-mono-tabular text-[10px] tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                          Local print
+                        </span>
+                        <span className="line-clamp-2 text-[12px] text-[var(--ink-secondary)]">
+                          {pin.name}
+                        </span>
+                      </button>
                     )}
 
                     {/* Isolated top-right remove button (hover/focus on desktop; mobile stays unobstructed) */}
@@ -755,24 +765,57 @@ export function SavedView({
           aria-modal="true"
           aria-label={previewPin.name}
           onClick={() => setPreviewPin(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 bg-[var(--bg-stage)]/96 p-6 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-[var(--bg-stage)]/96 p-4 pt-14 backdrop-blur-md sm:gap-6 sm:p-6"
         >
           <button
             type="button"
             aria-label="Close saved preview"
             onClick={() => setPreviewPin(null)}
-            className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/80 text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+            className="fixed top-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/85 text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
 
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={previewPin.remoteUrl || previewPin.thumbUrl}
-            alt={previewPin.name}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[76vh] max-w-[92vw] object-contain shadow-[0_28px_90px_rgba(0,0,0,0.88)]"
-          />
+          {previewPin.remoteUrl || previewPin.thumbUrl ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              key={previewPin.uid}
+              src={
+                previewPin.remoteUrl ||
+                normalizeDisplayThumbUrl(previewPin.thumbUrl, {
+                  provider: previewPin.provider,
+                  width: previewPin.width,
+                  height: previewPin.height,
+                })
+              }
+              alt={previewPin.name}
+              onClick={(e) => e.stopPropagation()}
+              onError={(e) => {
+                const img = e.currentTarget;
+                const stage = img.dataset.fallbackStage || "0";
+                const safeThumb = normalizeDisplayThumbUrl(previewPin.thumbUrl, {
+                  provider: previewPin.provider,
+                  width: previewPin.width,
+                  height: previewPin.height,
+                });
+                if (stage === "0" && previewPin.remoteUrl) {
+                  img.dataset.fallbackStage = "1";
+                  img.src = `/api/proxy?url=${encodeURIComponent(previewPin.remoteUrl)}`;
+                } else if (stage !== "2" && safeThumb && img.src !== safeThumb) {
+                  img.dataset.fallbackStage = "2";
+                  img.src = safeThumb;
+                }
+              }}
+              className="max-h-[54dvh] max-w-[92vw] shrink-0 object-contain shadow-[0_28px_90px_rgba(0,0,0,0.88)] sm:max-h-[72dvh]"
+            />
+          ) : (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex h-36 w-full max-w-sm items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 text-center text-xs text-[var(--ink-muted)]"
+            >
+              Local file preview unavailable across reloads.
+            </div>
+          )}
 
           <div
             onClick={(e) => e.stopPropagation()}

@@ -436,7 +436,7 @@ export function LightTableCanvas({
       {/* Main Pure-Black Optical Stage */}
       <div
         ref={stageRef}
-        className="wr-darkroom-grid relative flex min-h-[340px] flex-1 items-center justify-center overflow-hidden select-none"
+        className="wr-darkroom-grid relative flex h-[44dvh] min-h-[240px] flex-none items-center justify-center overflow-hidden select-none lg:h-auto lg:min-h-[340px] lg:flex-1"
       >
         {activeItem && activeImage ? (
           <div
@@ -517,7 +517,7 @@ export function LightTableCanvas({
                           origRect: [...widget.rect] as NormRect,
                         });
                       }}
-                      className={`pointer-events-auto absolute flex cursor-grab flex-col items-center justify-center rounded-[4px] border border-dashed transition-colors active:cursor-grabbing ${
+                      className={`pointer-events-auto touch-none absolute flex cursor-grab flex-col items-center justify-center rounded-[4px] border border-dashed transition-colors active:cursor-grabbing ${
                         isDragging
                           ? "border-white bg-white/15"
                           : "border-white/70 bg-black/25 hover:border-[var(--accent)] hover:bg-black/35"
@@ -574,7 +574,7 @@ export function LightTableCanvas({
                     if (e.key === "ArrowLeft") setSplitPos((p) => Math.max(0.04, p - 0.03));
                     if (e.key === "ArrowRight") setSplitPos((p) => Math.min(0.96, p + 0.03));
                   }}
-                  className="absolute inset-y-0 z-10 w-5 -translate-x-1/2 cursor-ew-resize"
+                  className="touch-none absolute inset-y-0 z-10 w-5 -translate-x-1/2 cursor-ew-resize"
                   style={{ left: `${splitPos * 100}%` }}
                 >
                   <div className="mx-auto h-full w-[1.5px] bg-[var(--accent)] shadow-[0_0_8px_rgba(0,0,0,0.9)]" />
