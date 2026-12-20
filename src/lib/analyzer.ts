@@ -14,6 +14,7 @@ import type {
   ToneFilter,
 } from "./types";
 import { inspectImageForensics } from "./forensics";
+import { classifyResolutionTier } from "./resolution";
 import {
   applyLutTrilinearRgb,
   buildOklabLut,
@@ -3598,10 +3599,11 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
   } = p;
 
   const ratio = w / Math.max(1, h);
-  const isPortraitLayout = layout.aspectRatio === "9:19.5";
-  const is4k = isPortraitLayout ? w >= 1440 && h >= 2880 : w >= 3840 && h >= 2160;
-  const is5k = isPortraitLayout ? h >= 4096 : w >= 5120;
-  const is2k = isPortraitLayout ? w >= 1080 && h >= 2160 : w >= 2560 && h >= 1440;
+  const resTier = classifyResolutionTier(w, h);
+  const is5k = resTier === "5K+";
+  const is4k = is5k || resTier === "4K";
+  const is2k = is4k || resTier === "2K";
+  const is1080p = resTier === "1080p";
 
   // 1. Resolution & Aspect Gate
   if (
@@ -3677,6 +3679,7 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     if (is5k) badges.push("5K+");
     else if (is4k) badges.push("4K");
     else if (is2k) badges.push("2K+");
+    else if (is1080p) badges.push("1080p");
   } else {
     if (is5k) badges.push("5K+");
     else if (is4k) badges.push("4K");
@@ -3857,7 +3860,7 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
 
   // 11. Profile-Tailored Human Quality Score (0..100)
   const thresholds = learnedThresholds ?? getDefaultThresholdsForProfile(resolvedProfile);
-  const curatorResBonus = is5k ? 4.0 : is4k ? 2.5 : is2k ? 0.5 : -2.0;
+  const curatorResBonus = is5k ? 4.0 : is4k ? 2.5 : is2k ? 0.5 : is1080p ? 0.0 : -2.0;
   const provenanceBoost = Math.min(
     8.0,
     (hasCameraExif ? 4.0 : 0.0) + (isPreAi ? 3.5 : 0.0) + (isHumanJuried ? 2.5 : 0.0),

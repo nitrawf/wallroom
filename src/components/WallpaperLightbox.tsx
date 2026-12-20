@@ -28,6 +28,7 @@ import {
   MOCKUP_OS_OPTIONS,
   type MockupOsId,
 } from "@/components/DesktopMockupOverlay";
+import { formatNativeVerifiedLabel } from "@/lib/resolution";
 import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type {
   AspectRatioId,
@@ -804,10 +805,7 @@ export function WallpaperLightbox({
   const profile = report?.mediaProfile ?? candidate.provenance?.detectedProfile;
   const providerLabel = PROVIDER_LABELS[candidate.provider] ?? candidate.provider;
 
-  const is4kNative =
-    (width ?? 0) >= 3400 ||
-    (height ?? 0) >= 1900 ||
-    ((width ?? 0) * (height ?? 0) >= 6_500_000);
+  const nativeVerifiedLabel = formatNativeVerifiedLabel(width, height);
 
   const archivalShortMeta =
     camera ||
@@ -1351,7 +1349,7 @@ export function WallpaperLightbox({
                     : status === "caution"
                       ? `Review details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
                       : status === "verified" || report
-                        ? `Native ${is4kNative ? "4K" : "2K"} verified${
+                        ? `${nativeVerifiedLabel}${
                             archivalShortMeta ? ` · ${archivalShortMeta}` : ""
                           }`
                         : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}

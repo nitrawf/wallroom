@@ -218,7 +218,13 @@ export function DiscoveryNav({
   const showConditionalRow =
     Boolean(breadcrumbCurrentLabel) || activeFilterChips.length > 0;
 
-  const displaySummary = `${aspectShortLabel(aspectRatio)} · ${minResolution.toUpperCase()}`;
+  const resSummaryLabel =
+    aspectRatio === "9:19.5"
+      ? minResolution === "4k"
+        ? "1440p+"
+        : "1080p+"
+      : minResolution.toUpperCase();
+  const displaySummary = `${aspectShortLabel(aspectRatio)} · ${resSummaryLabel}`;
 
   const renderDisplayPanelBody = (isMobile: boolean) => {
     const tapHeight = isMobile ? "min-h-[44px]" : "min-h-[34px]";
@@ -277,6 +283,21 @@ export function DiscoveryNav({
           <div className="grid grid-cols-2 gap-1.5">
             {(["4k", "2k"] as const).map((tier) => {
               const active = minResolution === tier;
+              const isPhone = aspectRatio === "9:19.5";
+              const primaryLabel = isPhone
+                ? tier === "4k"
+                  ? "1440p+"
+                  : "1080p+"
+                : tier === "4k"
+                  ? "4K+"
+                  : "2K+";
+              const subLabel = isPhone
+                ? tier === "4k"
+                  ? "QHD+"
+                  : "FHD+"
+                : tier === "4k"
+                  ? "UHD"
+                  : "QHD";
               return (
                 <button
                   key={tier}
@@ -292,11 +313,11 @@ export function DiscoveryNav({
                       : "border-[rgba(243,239,234,0.07)] bg-[#141312] text-[#A69F95] hover:border-[rgba(243,239,234,0.14)] hover:text-[#F3EFEA]"
                   }`}
                 >
-                  <span className="font-mono-tabular uppercase">
-                    {tier === "4k" ? "4K+" : "2K+"}
+                  <span className="font-mono-tabular">
+                    {primaryLabel}
                   </span>
                   <span className="text-[11px] text-[#847D74]">
-                    {tier === "4k" ? "UHD" : "QHD"}
+                    {subLabel}
                   </span>
                 </button>
               );

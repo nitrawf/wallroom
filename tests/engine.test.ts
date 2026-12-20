@@ -23,6 +23,10 @@ import {
 } from "../src/lib/palettes";
 import { GRADE_PRESETS, LAYOUT_PRESETS, getLayoutById } from "../src/lib/layouts";
 import {
+  classifyResolutionTier,
+  formatNativeVerifiedLabel,
+} from "../src/lib/resolution";
+import {
   ASPECT_RATIO_BOUNDS,
   computeSmartCropRect,
   normalizeDisplayThumbUrl,
@@ -2963,5 +2967,36 @@ describe("4-Media-Profile Classifier, New Signal Detectors & Crop Parity", () =>
     // Smart crop must shift far right so the subject at x ~ 3168 stays framed!
     expect(rect.sx).toBeGreaterThan(2200);
     expect(rect.sx + rect.cw).toBeGreaterThan(3300);
+  });
+
+  it("classifyResolutionTier and formatNativeVerifiedLabel accurately classify Phone & PC resolutions without inflating 1080p/2K into 4K", () => {
+    // Phone portrait resolutions (1080p & QHD must NEVER be labeled 4K!)
+    expect(classifyResolutionTier(1080, 1920)).toBe("1080p");
+    expect(formatNativeVerifiedLabel(1080, 1920)).toBe("Native 1080p verified");
+    expect(classifyResolutionTier(1170, 2532)).toBe("1080p");
+    expect(formatNativeVerifiedLabel(1170, 2532)).toBe("Native 1080p verified");
+    expect(classifyResolutionTier(1440, 2560)).toBe("2K");
+    expect(formatNativeVerifiedLabel(1440, 2560)).toBe("Native 2K verified");
+    expect(classifyResolutionTier(1440, 3120)).toBe("2K");
+    expect(classifyResolutionTier(2160, 3840)).toBe("4K");
+    expect(formatNativeVerifiedLabel(2160, 3840)).toBe("Native 4K verified");
+    expect(classifyResolutionTier(2880, 5120)).toBe("5K+");
+    expect(formatNativeVerifiedLabel(2880, 5120)).toBe("Native 5K+ verified");
+
+    // PC desktop & ultrawide resolutions (1080p, 3440x1440 UWQHD & 2560x1920 must NEVER be inflated!)
+    expect(classifyResolutionTier(1920, 1080)).toBe("1080p");
+    expect(formatNativeVerifiedLabel(1920, 1080)).toBe("Native 1080p verified");
+    expect(classifyResolutionTier(2560, 1440)).toBe("2K");
+    expect(classifyResolutionTier(2560, 1920)).toBe("2K");
+    expect(classifyResolutionTier(3440, 1440)).toBe("2K");
+    expect(formatNativeVerifiedLabel(3440, 1440)).toBe("Native 2K verified");
+    expect(classifyResolutionTier(3840, 2160)).toBe("4K");
+    expect(classifyResolutionTier(5120, 2880)).toBe("5K+");
+    expect(classifyResolutionTier(5120, 2160)).toBe("5K+");
+
+    // Sub-1080p / unknown falls back gracefully without claiming 2K/4K
+    expect(classifyResolutionTier(1280, 720)).toBe("HD");
+    expect(formatNativeVerifiedLabel(1280, 720)).toBe("Native detail verified");
+    expect(formatNativeVerifiedLabel(undefined, undefined)).toBe("Native detail verified");
   });
 });

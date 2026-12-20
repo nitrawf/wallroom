@@ -3007,7 +3007,9 @@ export function CuratorView({
     });
     reloadWithOverrides({ aspect: detected.aspect, minRes: detected.res });
     onNotify(
-      `Matched display · ${detected.aspect === "9:19.5" ? "Phone" : detected.aspect} ${detected.res.toUpperCase()}`
+      detected.aspect === "9:19.5"
+        ? `Matched display · Phone ${detected.res === "4k" ? "1440p+" : "1080p+"}`
+        : `Matched display · ${detected.aspect} ${detected.res.toUpperCase()}`
     );
   }, [onNotify, reloadWithOverrides]);
 
@@ -3662,11 +3664,19 @@ export function CuratorView({
           <div className="flex flex-col items-center justify-center gap-4 py-24 text-center">
             <div className="space-y-1.5">
               <h2 className="font-serif text-[22px] font-normal text-[#F3EFEA]">
-                Nothing met the {minResolution.toUpperCase()} standard here.
+                Nothing met the{" "}
+                {aspectRatio === "9:19.5"
+                  ? minResolution === "4k"
+                    ? "1440p+"
+                    : "1080p+"
+                  : minResolution.toUpperCase()}{" "}
+                standard here.
               </h2>
               <p className="mx-auto max-w-md text-[13px] text-[#A69F95]">
                 {minResolution === "4k"
-                  ? "Try a broader phrase, switch moods, or include 2K+."
+                  ? aspectRatio === "9:19.5"
+                    ? "Try a broader phrase, switch moods, or include 1080p+."
+                    : "Try a broader phrase, switch moods, or include 2K+."
                   : "Try a broader phrase or switch moods."}
               </p>
             </div>
@@ -3677,7 +3687,7 @@ export function CuratorView({
                   onClick={() => handleChangeMinResolution("2k")}
                   className="rounded-[5px] bg-[#F3EFEA] px-4 py-2 text-[12.5px] font-medium text-[#11100F] transition-opacity hover:opacity-90"
                 >
-                  Include 2K+
+                  {aspectRatio === "9:19.5" ? "Include 1080p+" : "Include 2K+"}
                 </button>
               )}
               {hasNonDefaultFilters && (
