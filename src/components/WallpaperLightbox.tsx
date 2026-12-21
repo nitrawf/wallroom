@@ -28,6 +28,7 @@ import {
   MOCKUP_OS_OPTIONS,
   type MockupOsId,
 } from "@/components/DesktopMockupOverlay";
+import { isDirectCorsUrl } from "@/lib/directCors";
 import { formatNativeVerifiedLabel } from "@/lib/resolution";
 import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type {
@@ -49,6 +50,7 @@ export interface CuratedCardItem {
   previewUrl?: string;
   rejectReason?: string;
   userRestored?: boolean;
+  curatedByMetadata?: boolean;
   isExploration?: boolean;
 }
 
@@ -114,27 +116,10 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   cleveland: "Cleveland Museum",
 };
 
-const DIRECT_CORS_HOSTS = new Set([
-  "images.unsplash.com",
-  "images.pexels.com",
-  "upload.wikimedia.org",
-  "openaccess-cdn.clevelandart.org",
-  "images-assets.nasa.gov",
-]);
-
 const UNSPLASH_HOME_URL =
   "https://unsplash.com/?utm_source=wallroom&utm_medium=referral";
 const PEXELS_HOME_URL = "https://www.pexels.com";
 const CMA_CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/";
-
-function isDirectCorsUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return DIRECT_CORS_HOSTS.has(host);
-  } catch {
-    return false;
-  }
-}
 
 function ensureUnsplashUtm(url?: string): string | undefined {
   if (!url) return undefined;
@@ -1483,7 +1468,11 @@ export function WallpaperLightbox({
                           ? `${nativeVerifiedLabel}${
                               archivalShortMeta ? ` · ${archivalShortMeta}` : ""
                             }`
-                          : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}
+                          : item.curatedByMetadata
+                            ? candidate.provider === "cleveland"
+                              ? `Museum archive${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
+                              : `Server-curated${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
+                            : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}
                 </span>
               </span>
 
@@ -1557,7 +1546,11 @@ export function WallpaperLightbox({
                     <span>
                       {status === "verifying"
                         ? "Inspecting native pixels & headers…"
-                        : "Native pixel inspection not yet run."}
+                        : item.curatedByMetadata && candidate.provider === "cleveland"
+                          ? "CC0 museum archive · run 1:1 pixel check on demand."
+                          : item.curatedByMetadata
+                            ? "Pre-screened for resolution, density & AI tags · run 1:1 pixel check on demand."
+                            : "Native pixel inspection not yet run."}
                     </span>
                     {status !== "verifying" && (
                       <button

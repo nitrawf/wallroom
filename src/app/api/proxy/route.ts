@@ -163,6 +163,17 @@ export async function GET(req: NextRequest): Promise<Response> {
     }
   }
 
+  const secFetchSite = req.headers.get("sec-fetch-site");
+  if (secFetchSite !== null && secFetchSite.trim() !== "") {
+    const site = secFetchSite.trim().toLowerCase();
+    if (site !== "same-origin" && site !== "same-site" && site !== "none") {
+      return NextResponse.json(
+        { error: "Cross-site proxy requests are forbidden" },
+        { status: 403 },
+      );
+    }
+  }
+
   const { searchParams } = reqUrl;
   const rawUrl = searchParams.get("url");
 
@@ -358,7 +369,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const headers = new Headers({
     "Content-Type": contentType,
     "Cache-Control": allowPublicCache
-      ? "public, max-age=86400, s-maxage=86400"
+      ? "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400"
       : "private, no-store",
     "X-Content-Type-Options": "nosniff",
     Vary: "Origin",

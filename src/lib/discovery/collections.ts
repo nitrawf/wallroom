@@ -44,6 +44,7 @@ export interface CuratedCollection {
   label: string;
   subtitle: string;
   isYourMix?: boolean;
+  isCategoryAll?: boolean;
   recipe: CollectionRecipe;
 }
 
@@ -189,7 +190,20 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     },
   },
 
-  // ---- 2. Photography (8 Collections) ----
+  // ---- 2. Photography (All + 8 Collections) ----
+  {
+    id: "photo-all",
+    tab: "photo",
+    label: "All",
+    subtitle: "Broad selection across photography styles",
+    isCategoryAll: true,
+    recipe: {
+      query: "",
+      profile: "photo",
+      tone: "any",
+      sources: ["wallhaven", "wikimedia"],
+    },
+  },
   {
     id: "photo-nordic-mist",
     tab: "photo",
@@ -288,7 +302,20 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     },
   },
 
-  // ---- 3. Anime (8 Collections) ----
+  // ---- 3. Anime (All + 8 Collections) ----
+  {
+    id: "anime-all",
+    tab: "anime",
+    label: "All",
+    subtitle: "Top anime across skies, nights & scenery",
+    isCategoryAll: true,
+    recipe: {
+      query: "",
+      profile: "anime",
+      tone: "any",
+      sources: ["wallhaven", "konachan"],
+    },
+  },
   {
     id: "anime-shinkai-skies",
     tab: "anime",
@@ -386,7 +413,20 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     },
   },
 
-  // ---- 4. Fine Art (7 Collections) ----
+  // ---- 4. Fine Art (All + 7 Collections) ----
+  {
+    id: "art-all",
+    tab: "art",
+    label: "All",
+    subtitle: "Museum paintings & prints across eras",
+    isCategoryAll: true,
+    recipe: {
+      query: "",
+      profile: "art",
+      tone: "any",
+      sources: ["cleveland", "wikimedia", "wallhaven"],
+    },
+  },
   {
     id: "art-impressionist-light",
     tab: "art",
@@ -472,7 +512,20 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     },
   },
 
-  // ---- 5. Digital & 3D (7 Collections) ----
+  // ---- 5. Digital & 3D (All + 7 Collections) ----
+  {
+    id: "digital-all",
+    tab: "digital",
+    label: "All",
+    subtitle: "Broad mix of 3D, geometric & minimal art",
+    isCategoryAll: true,
+    recipe: {
+      query: "",
+      profile: "digital",
+      tone: "any",
+      sources: ["wallhaven"],
+    },
+  },
   {
     id: "digital-sculpted-glass",
     tab: "digital",
@@ -558,7 +611,21 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     },
   },
 
-  // ---- 6. OLED Black (7 Collections — All Pure #000000) ----
+  // ---- 6. OLED Black (All + 7 Collections — All Pure #000000) ----
+  {
+    id: "oled-all",
+    tab: "oled",
+    label: "All",
+    subtitle: "True-black #000000 wallpapers across all styles",
+    isCategoryAll: true,
+    recipe: {
+      query: "",
+      profile: "digital",
+      tone: "oled",
+      colorHex: "#000000",
+      sources: ["wallhaven"],
+    },
+  },
   {
     id: "oled-pure-minimal",
     tab: "oled",
@@ -652,6 +719,10 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
   },
 ] as const;
 
+const TAB_BY_ID = new Map<InterestTabId, InterestTabMeta>(
+  INTEREST_TABS.map((t) => [t.id, t]),
+);
+
 const COLLECTIONS_BY_ID = new Map<string, CuratedCollection>(
   CURATED_COLLECTIONS.map((c) => [c.id, c]),
 );
@@ -673,6 +744,10 @@ export const QUICK_MOOD_IDS: readonly string[] = [
   "digital-sculpted-glass",
   "oled-deep-space-void",
 ] as const;
+
+export function getInterestTabLabel(tab: InterestTabId): string {
+  return TAB_BY_ID.get(tab)?.label ?? "Explore";
+}
 
 export function getCollectionsForTab(tab: InterestTabId): CuratedCollection[] {
   return [...(COLLECTIONS_BY_TAB.get(tab) ?? [])];
@@ -1032,7 +1107,9 @@ export function buildForYouMixPlan(opts: {
     }
   }
 
-  const concreteCollections = CURATED_COLLECTIONS.filter((c) => !c.isYourMix);
+  const concreteCollections = CURATED_COLLECTIONS.filter(
+    (c) => !c.isYourMix && !c.isCategoryAll,
+  );
   const scored = concreteCollections
     .map((collection) => ({
       collection,

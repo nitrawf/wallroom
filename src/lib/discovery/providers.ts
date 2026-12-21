@@ -1478,6 +1478,7 @@ export async function collectWallhavenCandidates(
         ? [
             ["minimalism dark", "000000"],
             ["abstract dark", "000000"],
+            ["night dark", "000000"],
           ]
         : [
             ["3d abstract", ""],
@@ -1488,6 +1489,7 @@ export async function collectWallhavenCandidates(
     queries = [
       ["minimalism dark", "000000"],
       ["abstract dark", "000000"],
+      ["night dark", "000000"],
     ];
   } else if (effectiveTone === "light" || (!effectiveTone && payload.polarity === "light")) {
     queries = [
@@ -2797,6 +2799,10 @@ interface KonachanPost {
   score?: number;
   file_size?: number;
   file_url?: string;
+  jpeg_url?: string;
+  jpeg_width?: number;
+  jpeg_height?: number;
+  jpeg_file_size?: number;
   sample_url?: string;
   preview_url?: string;
   width?: number;
@@ -2961,13 +2967,40 @@ export async function collectKonachanCandidates(
       continue;
     }
 
-    const fileUrl = normalizeKonachanUrl(post.file_url);
+    const rawFileUrl = normalizeKonachanUrl(post.file_url);
+    const rawJpegUrl = normalizeKonachanUrl(post.jpeg_url);
+    const origW = Number(post.width ?? 0);
+    const origH = Number(post.height ?? 0);
+    const origSize = Number(post.file_size ?? 0);
+    const jpegW = Number(post.jpeg_width ?? 0);
+    const jpegH = Number(post.jpeg_height ?? 0);
+    const jpegSize = Number(post.jpeg_file_size ?? 0);
+
+    // Konachan hosts do not send CORS headers and cannot be Edge-cached (`private, no-store`).
+    // When a post's raw PNG exceeds 5 MB (often 12-45 MB!) and Konachan serves a full-resolution
+    // `jpeg_url` that still satisfies the user's target resolution & aspect bounds at a fraction
+    // of the byte size, prefer `jpeg_url` so anime browsing stays fast and avoids origin-transfer spikes.
+    const jpegRatio = jpegW / Math.max(1, jpegH);
+    const canUseJpeg =
+      Boolean(rawJpegUrl) &&
+      rawJpegUrl !== rawFileUrl &&
+      isAllowedProxyUrl(rawJpegUrl).ok &&
+      jpegW >= aspect.minWidth &&
+      jpegH >= aspect.minHeight &&
+      jpegRatio >= aspect.minRatio &&
+      jpegRatio <= aspect.maxRatio &&
+      jpegSize >= 80_000 &&
+      jpegSize <= 8_000_000 &&
+      (origSize <= 0 || origSize > 5_000_000) &&
+      (origSize <= 0 || jpegSize < origSize);
+
+    const fileUrl = canUseJpeg ? rawJpegUrl : rawFileUrl;
     if (!fileUrl || !isAllowedProxyUrl(fileUrl).ok) {
       continue;
     }
 
-    const w = Number(post.width ?? 0);
-    const h = Number(post.height ?? 0);
+    const w = canUseJpeg ? jpegW : origW;
+    const h = canUseJpeg ? jpegH : origH;
     if (w < aspect.minWidth || h < aspect.minHeight) {
       if (stats) stats.lowResOrDensity++;
       continue;
@@ -2979,8 +3012,8 @@ export async function collectKonachanCandidates(
       continue;
     }
 
-    const fsize = Number(post.file_size ?? 0);
-    if (fsize > Math.min(26_000_000, MAX_IMAGE_BYTES) || (fsize > 0 && fsize < 80_000)) {
+    const fsize = canUseJpeg ? jpegSize : origSize;
+    if (fsize > Math.min(8_000_000, MAX_IMAGE_BYTES) || (fsize > 0 && fsize < 80_000)) {
       if (stats) stats.lowResOrDensity++;
       continue;
     }

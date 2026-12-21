@@ -20,6 +20,7 @@ import {
   loadRecentSearches,
 } from "@/lib/discovery/clientCache";
 import { getQuickMoodCollections } from "@/lib/discovery/collections";
+import { fetchImageBlobDirectOrProxy } from "@/lib/directCors";
 import { GRADE_PRESETS, getLayoutById } from "@/lib/layouts";
 import { getLearningSummary } from "@/lib/learning/engine";
 import { buildOklabLut } from "@/lib/oklab";
@@ -111,38 +112,8 @@ function decodeBlobToImageAndRgba(url: string): Promise<DecodedCacheEntry> {
   });
 }
 
-const DIRECT_CORS_HOSTS = new Set([
-  "images.unsplash.com",
-  "images.pexels.com",
-  "upload.wikimedia.org",
-  "openaccess-cdn.clevelandart.org",
-  "images-assets.nasa.gov",
-]);
-
-function isDirectCorsUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return DIRECT_CORS_HOSTS.has(host);
-  } catch {
-    return false;
-  }
-}
-
 async function fetchRemoteImageBlob(url: string): Promise<Blob> {
-  if (isDirectCorsUrl(url)) {
-    try {
-      const directRes = await fetch(url, { mode: "cors" });
-      if (directRes.ok) {
-        return await directRes.blob();
-      }
-    } catch {
-      // Fall back to /api/proxy if direct CORS fails
-    }
-  }
-  const params = new URLSearchParams({ url });
-  const res = await fetch(`/api/proxy?${params.toString()}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.blob();
+  return fetchImageBlobDirectOrProxy(url);
 }
 
 function fireUnsplashDownloadTrack(downloadLocation?: string): void {

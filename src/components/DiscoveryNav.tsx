@@ -494,7 +494,7 @@ export function DiscoveryNav({
                 1:1 pixel verification
               </div>
               <div className="text-[11px] text-[#847D74]">
-                Silently audit sharpness, upscaling, and artifacts
+                Auto-audit open sources; verify others on demand
               </div>
             </div>
             <span
@@ -554,6 +554,9 @@ export function DiscoveryNav({
       </div>
     );
   };
+
+  const defaultPillLabel =
+    collections.find((c) => c.isCategoryAll || c.isYourMix)?.label ?? "All";
 
   const isDeterminateProgress =
     typeof curatingProgress === "number" && Number.isFinite(curatingProgress);
@@ -711,24 +714,29 @@ export function DiscoveryNav({
           </div>
         </div>
 
-        {/* Row 2 (40px desktop / 38px mobile): Single-Row Horizontal Curated Mood Strip */}
+        {/* Row 2 (40px desktop / 38px mobile): Single-Row Horizontal Subcategory & Mood Strip */}
         <div className="relative flex h-[38px] items-center sm:h-10">
           <div
             ref={moodStripRef}
             role="tablist"
-            aria-label="Curated moods"
+            aria-label="Moods & subcategories"
             className="scrollbar-none flex w-full snap-x snap-mandatory items-center gap-1.5 overflow-x-auto pr-8 sm:gap-2"
           >
             {collections.map((col) => {
               const isSelected =
                 viewMode === "collection" && activeCollectionId === col.id;
+              const isDefaultPill = Boolean(col.isCategoryAll || col.isYourMix);
+              const pillTitle =
+                isSelected && !isDefaultPill
+                  ? `${col.subtitle} (click again for ${defaultPillLabel})`
+                  : col.subtitle;
               return (
                 <button
                   key={col.id}
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
-                  title={col.subtitle}
+                  title={pillTitle}
                   onClick={() => onSelectCollection(col)}
                   className={`shrink-0 snap-start whitespace-nowrap rounded-[5px] border px-2.5 py-1 text-[12.5px] transition-colors sm:px-3 sm:text-[13px] ${
                     isSelected

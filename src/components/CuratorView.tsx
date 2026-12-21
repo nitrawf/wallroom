@@ -33,6 +33,7 @@ import {
   getCollectionsForTab,
   getDailySeed,
   getDefaultCollectionForTab,
+  getInterestTabLabel,
   INTEREST_TABS,
   seededShuffle,
   type CuratedCollection,
@@ -69,6 +70,10 @@ import {
   saveDisplayPrefs,
 } from "@/lib/storage";
 import { getMinResolutionTierLabels } from "@/lib/resolution";
+import {
+  fetchImageBlobDirectOrProxy,
+  isDirectCorsUrl,
+} from "@/lib/directCors";
 import {
   ASPECT_RATIO_BOUNDS,
   computeSmartCropRect,
@@ -170,14 +175,6 @@ const RESOLUTION_MIN_DIMS: Record<
   },
 };
 
-const DIRECT_CORS_HOSTS = new Set([
-  "upload.wikimedia.org",
-  "images-assets.nasa.gov",
-  "images.unsplash.com",
-  "images.pexels.com",
-  "openaccess-cdn.clevelandart.org",
-]);
-
 const TONE_LABELS: Record<ToneFilter, string> = {
   any: "Any Tone",
   dark: "Dark",
@@ -199,12 +196,14 @@ const MAX_BLOB_LRU = 5;
 const MAX_PREVIEW_LRU = 64;
 const WALLHAVEN_PREVIEW_MAX_DIM = 680;
 const MAX_TOTAL_WORKERS = 4;
-const MAX_PROXY_WORKERS = 3;
-const INITIAL_VERIFY_BATCH = 18;
-const SCROLL_VERIFY_BATCH = 12;
+const MAX_PROXY_WORKERS = 2;
+const INITIAL_VERIFY_BATCH = 14;
+const SCROLL_VERIFY_BATCH = 10;
+const INITIAL_METADATA_REVEAL = 24;
+const SCROLL_METADATA_REVEAL = 18;
 const INITIAL_FEED_LIMIT = 42;
 const APPEND_FEED_LIMIT = 36;
-const MAX_AUTO_PREFETCH_WAVES = 2;
+const MAX_AUTO_PREFETCH_WAVES = 1;
 const AUTO_PREFETCH_COOLDOWN_MS = 2500;
 const SHUFFLE_DEBOUNCE_MS = 1200;
 
@@ -218,13 +217,61 @@ function gridColsClass(aspect: AspectRatioId): string {
   return "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4";
 }
 
-function isDirectCorsUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return DIRECT_CORS_HOSTS.has(host);
-  } catch {
-    return false;
+function getCandidateMinDims(
+  cand: DiscoveryCandidate,
+  minResolution: ResolutionTier,
+  aspectRatio: AspectRatioId
+): { minWidth: number; minHeight: number } {
+  const base = RESOLUTION_MIN_DIMS[minResolution][aspectRatio];
+  if (cand.provider === "cleveland") {
+    // CMA archival print masters cap at ~3400px long edge (matches providers.ts museum bounds)
+    if (aspectRatio === "9:19.5") {
+      return {
+        minWidth: Math.min(base.minWidth, 1080),
+        minHeight: Math.min(base.minHeight, 2000),
+      };
+    }
+    return {
+      minWidth: Math.min(base.minWidth, 2400),
+      minHeight: Math.min(base.minHeight, 1200),
+    };
   }
+  return base;
+}
+
+/**
+ * Validates server-curated non-CORS candidates (`wallhaven`, `konachan`, `cleveland`)
+ * using known resolution and aspect bounds so gallery browsing requires 0 `/api/proxy`
+ * origin transfer; full 1:1 pixel verification runs automatically for direct-CORS hosts
+ * and on demand via "Verify 1:1" in the Lightbox for non-CORS hosts.
+ */
+function checkMetadataPreScreen(
+  cand: DiscoveryCandidate,
+  vp: {
+    minResolution: ResolutionTier;
+    aspectRatio: AspectRatioId;
+  }
+): { ok: boolean; reason?: string } {
+  const w = cand.width ?? 0;
+  const h = cand.height ?? 0;
+  if (w > 0 && h > 0) {
+    const minDims = getCandidateMinDims(cand, vp.minResolution, vp.aspectRatio);
+    if (w < minDims.minWidth || h < minDims.minHeight) {
+      return {
+        ok: false,
+        reason: `Resolution ${w}×${h} below selected target`,
+      };
+    }
+    const ratio = w / h;
+    const bounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
+    if (ratio < bounds.minRatio || ratio > bounds.maxRatio) {
+      return {
+        ok: false,
+        reason: `Orientation/aspect ${w}×${h} does not match selected screen`,
+      };
+    }
+  }
+  return { ok: true };
 }
 
 function detectUserScreenProfile(): { aspect: AspectRatioId; res: ResolutionTier } {
@@ -252,22 +299,7 @@ function detectUserScreenProfile(): { aspect: AspectRatioId; res: ResolutionTier
 }
 
 async function fetchCandidateBlob(url: string, signal?: AbortSignal): Promise<Blob> {
-  if (isDirectCorsUrl(url)) {
-    try {
-      const directRes = await fetch(url, { mode: "cors", signal });
-      if (directRes.ok) {
-        return await directRes.blob();
-      }
-    } catch (err) {
-      if (signal?.aborted) throw err;
-    }
-  }
-
-  const proxyRes = await fetch(`/api/proxy?url=${encodeURIComponent(url)}`, { signal });
-  if (!proxyRes.ok) {
-    throw new Error(`Fetch returned HTTP ${proxyRes.status}`);
-  }
-  return await proxyRes.blob();
+  return fetchImageBlobDirectOrProxy(url, signal);
 }
 
 function fireUnsplashTrack(downloadLocation?: string): void {
@@ -935,7 +967,7 @@ export function CuratorView({
       if (!signal || signal.aborted || searchGenRef.current !== gen) return;
 
       // 1. Constraint check (resolution + aspect/orientation + tone + report verdict)
-      const minDims = RESOLUTION_MIN_DIMS[vp.minResolution][vp.aspectRatio];
+      const minDims = getCandidateMinDims(cand, vp.minResolution, vp.aspectRatio);
       const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
       const constraint = checkCachedReportAgainstConstraints(report, {
         minWidth: minDims.minWidth,
@@ -1073,11 +1105,37 @@ export function CuratorView({
           return;
         }
 
+        const minDims = getCandidateMinDims(cand, vp.minResolution, vp.aspectRatio);
+        const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
+
+        // Pre-download dimension & aspect guard: never stream full-res bytes just to reject
+        // dimensions already known from provider metadata.
+        if (cand.width && cand.height && cand.width > 0 && cand.height > 0) {
+          const candRatio = cand.width / cand.height;
+          if (
+            cand.width < minDims.minWidth ||
+            cand.height < minDims.minHeight ||
+            candRatio < ratioBounds.minRatio ||
+            candRatio > ratioBounds.maxRatio
+          ) {
+            const reason =
+              cand.width < minDims.minWidth || cand.height < minDims.minHeight
+                ? `Resolution ${cand.width}×${cand.height} below selected target`
+                : `Orientation/aspect ${cand.width}×${cand.height} does not match selected screen`;
+            setCards((prev) =>
+              prev.map((c) =>
+                c.candidate.uid === uid
+                  ? { ...c, status: "rejected", rejectReason: reason }
+                  : c
+              )
+            );
+            return;
+          }
+        }
+
         const blob = await fetchCandidateBlob(cand.url, signal);
         if (signal.aborted || searchGenRef.current !== gen) return;
 
-        const minDims = RESOLUTION_MIN_DIMS[vp.minResolution][vp.aspectRatio];
-        const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
         const targetProf: MediaProfile =
           vp.mediaProfile !== "auto"
             ? vp.mediaProfile
@@ -1210,7 +1268,9 @@ export function CuratorView({
     [pumpQueue]
   );
 
-  // Pull the next batch of unqueued pending candidates from cardsRef, prioritized by preScore + learned affinity
+  // Pull the next batch of unqueued pending candidates from cardsRef:
+  // - Non-CORS candidates (Wallhaven, Konachan, Cleveland) reveal immediately via server curation (0 `/api/proxy` bytes!)
+  // - Direct-CORS candidates (Wikimedia, NASA, Unsplash, Pexels) queue for full 1:1 Web Worker verification (0 Vercel bytes!)
   const queueNextPendingBatch = useCallback(
     (batchSize: number): number => {
       const vp = verifyParamsRef.current;
@@ -1219,42 +1279,86 @@ export function CuratorView({
       if (!signal || signal.aborted) return 0;
 
       const queuedSet = new Set(pendingQueueRef.current);
-      const unqueued: Array<{ uid: string; score: number }> = [];
+      const directUnqueued: Array<{ uid: string; score: number }> = [];
+      const metadataUnqueued: Array<{ uid: string; cand: DiscoveryCandidate; score: number }> = [];
 
       for (let i = 0; i < cardsRef.current.length; i++) {
         const c = cardsRef.current[i];
-        if (c.status !== "pending") continue;
+        if (c.status !== "pending" || c.curatedByMetadata) continue;
         const uid = c.candidate.uid;
         if (queuedSet.has(uid) || inFlightSetRef.current.has(uid)) continue;
         if (isEntryBlocked(blocklistRef.current, { uid, dhash: c.report?.dhash })) {
           continue;
         }
-        unqueued.push({
-          uid,
-          score: scoreQueuedCandidate(c.candidate, i),
-        });
+        const score = scoreQueuedCandidate(c.candidate, i);
+        if (isDirectCorsUrl(c.candidate.url)) {
+          directUnqueued.push({ uid, score });
+        } else {
+          metadataUnqueued.push({ uid, cand: c.candidate, score });
+        }
       }
 
-      if (unqueued.length === 0) return 0;
+      if (directUnqueued.length === 0 && metadataUnqueued.length === 0) return 0;
 
-      unqueued.sort((a, b) => b.score - a.score);
-      const picked = unqueued.slice(0, batchSize).map((item) => item.uid);
+      directUnqueued.sort((a, b) => b.score - a.score);
+      metadataUnqueued.sort((a, b) => b.score - a.score);
 
-      for (const uid of picked) {
+      const metaRevealCap = Math.max(batchSize, SCROLL_METADATA_REVEAL);
+      const updatesByUid = new Map<string, Partial<CuratedCardItem>>();
+      let revealedMetaCount = 0;
+
+      for (const item of metadataUnqueued) {
+        if (revealedMetaCount >= metaRevealCap) break;
+        const check = checkMetadataPreScreen(item.cand, vp);
+        if (!check.ok) {
+          updatesByUid.set(item.uid, {
+            status: "rejected",
+            rejectReason: check.reason || "Did not match selected screen",
+          });
+          continue;
+        }
+        if (!revealedOrderRef.current.has(item.uid)) {
+          revealedOrderRef.current.set(item.uid, ++revealedSeqCounterRef.current);
+        }
+        updatesByUid.set(item.uid, {
+          curatedByMetadata: true,
+          rejectReason: undefined,
+        });
+        revealedMetaCount++;
+      }
+
+      if (updatesByUid.size > 0) {
+        const applyMap = (list: CuratedCardItem[]) =>
+          list.map((c) => {
+            const patch = updatesByUid.get(c.candidate.uid);
+            return patch ? { ...c, ...patch } : c;
+          });
+        cardsRef.current = applyMap(cardsRef.current);
+        setCards(applyMap);
+      }
+
+      const pickedDirect = directUnqueued.slice(0, batchSize).map((item) => item.uid);
+      for (const uid of pickedDirect) {
         pendingQueueRef.current.push(uid);
         waveUidsRef.current.add(uid);
       }
-      prioritizePendingQueue();
+      if (pickedDirect.length > 0) {
+        prioritizePendingQueue();
+      }
       setWaveVersion((v) => v + 1);
-      pumpQueue();
-      return picked.length;
+      if (pickedDirect.length > 0) {
+        pumpQueue();
+      }
+      return revealedMetaCount + pickedDirect.length;
     },
     [prioritizePendingQueue, pumpQueue, scoreQueuedCandidate]
   );
 
-  // Batch hydrate freshly loaded candidates against L1b IndexedDB audit_cache (0 bytes!)
-  // Preserves exact original candidate order for L1b-cached cards in a single atomic commit,
-  // then queues uncached cards prioritized by preScore + learned affinity.
+  // Batch hydrate freshly loaded candidates against L1b IndexedDB audit_cache (0 bytes!):
+  // - L1b cache hits reveal immediately with full verified QualityReports.
+  // - Non-CORS candidates (Wallhaven, Konachan, Cleveland) reveal via server-side metadata curation
+  //   with ZERO `/api/proxy` calls during background browse (on-demand 1:1 verify available in Lightbox).
+  // - Direct-CORS candidates (Wikimedia, NASA, Unsplash, Pexels) auto-audit 1:1 directly from upstream CDNs.
   const hydrateAndQueueBatch = useCallback(
     async (
       candidates: DiscoveryCandidate[],
@@ -1291,16 +1395,48 @@ export function CuratorView({
 
         if (signal.aborted || searchGenRef.current !== gen) return;
 
-        const minDims = RESOLUTION_MIN_DIMS[vp.minResolution][vp.aspectRatio];
         const updatesByUid = new Map<string, Partial<CuratedCardItem>>();
-        const uncachedUids: string[] = [];
+        const uncachedDirect: Array<{ uid: string; score: number }> = [];
+        const metadataRevealTarget = isAppend
+          ? SCROLL_METADATA_REVEAL
+          : INITIAL_METADATA_REVEAL;
         let l1bPassedCount = 0;
+        let metadataRevealedCount = 0;
 
         // Deterministic sequential pass preserves exact original candidate order & duplicate checks
-        for (const { cand, cachedReport, learningAdj } of evaluatedHits) {
+        for (let idx = 0; idx < evaluatedHits.length; idx++) {
+          const { cand, cachedReport, learningAdj } = evaluatedHits[idx];
           const uid = cand.uid;
           if (!cachedReport || !learningAdj) {
-            uncachedUids.push(uid);
+            if (isDirectCorsUrl(cand.url)) {
+              uncachedDirect.push({
+                uid,
+                score: scoreQueuedCandidate(cand, idx),
+              });
+              continue;
+            }
+
+            // Non-CORS hosts (`wallhaven`, `konachan`, `cleveland`): pre-screen metadata and
+            // reveal smoothly without auto-proxying full-res files through Vercel `/api/proxy`.
+            const preCheck = checkMetadataPreScreen(cand, vp);
+            if (!preCheck.ok) {
+              updatesByUid.set(uid, {
+                status: "rejected",
+                rejectReason: preCheck.reason || "Did not match selected screen",
+              });
+              continue;
+            }
+
+            if (metadataRevealedCount < metadataRevealTarget) {
+              if (!revealedOrderRef.current.has(uid)) {
+                revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+              }
+              updatesByUid.set(uid, {
+                curatedByMetadata: true,
+                rejectReason: undefined,
+              });
+              metadataRevealedCount++;
+            }
             continue;
           }
 
@@ -1329,6 +1465,7 @@ export function CuratorView({
             }
           }
 
+          const minDims = getCandidateMinDims(cand, vp.minResolution, vp.aspectRatio);
           const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
           const constraint = checkCachedReportAgainstConstraints(cachedReport, {
             minWidth: minDims.minWidth,
@@ -1373,7 +1510,7 @@ export function CuratorView({
           l1bPassedCount++;
         }
 
-        // Single atomic commit of all L1b-hydrated cards in exact original candidate order
+        // Single atomic commit of all L1b-hydrated & metadata-curated cards in exact candidate order
         if (updatesByUid.size > 0) {
           const applyMap = (list: CuratedCardItem[]) =>
             list.map((c) => {
@@ -1384,9 +1521,11 @@ export function CuratorView({
           setCards(applyMap);
         }
 
-        const batchTarget = isAppend ? SCROLL_VERIFY_BATCH : INITIAL_VERIFY_BATCH;
-        const needed = Math.max(0, batchTarget - l1bPassedCount);
-        const initialSlice = uncachedUids.slice(0, needed);
+        const directBatchTarget = isAppend ? SCROLL_VERIFY_BATCH : INITIAL_VERIFY_BATCH;
+        const neededDirect = Math.max(0, directBatchTarget - l1bPassedCount);
+
+        uncachedDirect.sort((a, b) => b.score - a.score);
+        const initialSlice = uncachedDirect.slice(0, neededDirect).map((x) => x.uid);
 
         for (const uid of initialSlice) {
           if (!pendingQueueRef.current.includes(uid) && !inFlightSetRef.current.has(uid)) {
@@ -1412,7 +1551,7 @@ export function CuratorView({
         }
       }
     },
-    [prioritizePendingQueue, pumpQueue]
+    [prioritizePendingQueue, pumpQueue, scoreQueuedCandidate]
   );
 
   // Resume queue automatically when returning to Discover view
@@ -1859,7 +1998,7 @@ export function CuratorView({
           } else {
             const r = collection.recipe;
             payload = {
-              query: r.query,
+              query: r.query || undefined,
               mediaProfile: r.profile,
               aspectRatio: opts.aspect,
               minResolution: opts.minRes,
@@ -2018,7 +2157,9 @@ export function CuratorView({
     return {
       tab: activeTab,
       collectionId: activeCollection.id,
-      label: activeCollection.label,
+      label: activeCollection.isCategoryAll
+        ? getInterestTabLabel(activeTab)
+        : activeCollection.label,
       viewMode: "collection",
       searchQuery: "",
       toneOverride,
@@ -2027,6 +2168,7 @@ export function CuratorView({
     };
   }, [
     activeCollection.id,
+    activeCollection.isCategoryAll,
     activeCollection.label,
     activeCollectionId,
     activeSearchQuery,
@@ -2256,8 +2398,17 @@ export function CuratorView({
 
   const handleSelectCollection = useCallback(
     (col: CuratedCollection) => {
-      setActiveTab(col.tab);
-      setActiveCollectionId(col.id);
+      // Clicking an already-active subcategory pill toggles cleanly back to the category-level default ("All" / "Your Mix")
+      const targetCol =
+        viewMode === "collection" &&
+        col.id === activeCollectionId &&
+        !col.isCategoryAll &&
+        !col.isYourMix
+          ? getDefaultCollectionForTab(col.tab)
+          : col;
+
+      setActiveTab(targetCol.tab);
+      setActiveCollectionId(targetCol.id);
       setViewMode("collection");
       setActiveSearchQuery("");
       setSearchPrior(null);
@@ -2268,8 +2419,8 @@ export function CuratorView({
       onActiveSearchChange?.("");
       reloadWithOverrides({
         mode: "collection",
-        tab: col.tab,
-        collectionId: col.id,
+        tab: targetCol.tab,
+        collectionId: targetCol.id,
         searchQuery: "",
         similar: null,
         toneOvr: null,
@@ -2277,7 +2428,7 @@ export function CuratorView({
         source: "all",
       });
     },
-    [onActiveSearchChange, reloadWithOverrides]
+    [activeCollectionId, onActiveSearchChange, reloadWithOverrides, viewMode]
   );
 
   const handleSubmitSearch = useCallback(
@@ -2521,6 +2672,7 @@ export function CuratorView({
         if (
           item.status === "verified" ||
           item.status === "caution" ||
+          item.curatedByMetadata ||
           item.userRestored
         ) {
           revealedOrderRef.current.set(
@@ -2554,6 +2706,7 @@ export function CuratorView({
         .filter(
           (it) =>
             it.status === "pending" &&
+            !it.curatedByMetadata &&
             !queuedSet.has(it.candidate.uid) &&
             !inFlightSetRef.current.has(it.candidate.uid)
         )
@@ -2595,7 +2748,14 @@ export function CuratorView({
       if (!activeCollection.isYourMix) {
         setMoodStartPage(activeCollection.id, 1);
       }
-      const moodList = getCollectionsForTab(activeTab).filter((c) => !c.isYourMix);
+      // Stay at category-level "All" when shuffling wraps past page 5 instead of jumping into a narrow mood
+      if (activeCollection.isCategoryAll) {
+        reloadWithOverrides({ targetPage: 1 });
+        return;
+      }
+      const moodList = getCollectionsForTab(activeTab).filter(
+        (c) => !c.isYourMix && !c.isCategoryAll
+      );
       if (moodList.length > 1) {
         const curIdx = moodList.findIndex((c) => c.id === activeCollection.id);
         const nextCol = moodList[(curIdx + 1) % moodList.length];
@@ -2613,6 +2773,7 @@ export function CuratorView({
       if (
         item.status === "verified" ||
         item.status === "caution" ||
+        item.curatedByMetadata ||
         item.userRestored
       ) {
         revealedOrderRef.current.set(
@@ -2626,6 +2787,7 @@ export function CuratorView({
     setShuffling(false);
   }, [
     activeCollection.id,
+    activeCollection.isCategoryAll,
     activeCollection.isYourMix,
     activeTab,
     handleSelectCollection,
@@ -2706,13 +2868,17 @@ export function CuratorView({
       const inWave = waveSet.has(uid);
 
       if (c.status === "pending") {
+        if (c.curatedByMetadata) {
+          visible.push(c);
+          continue;
+        }
         if (inWave) {
           target++;
           remaining++;
         } else {
           unqueuedPending++;
         }
-        if (!strictVerify || c.userRestored) {
+        if (!strictVerify || c.userRestored || c.candidate.uid === lightboxUid) {
           visible.push(c);
         }
         continue;
@@ -2721,7 +2887,12 @@ export function CuratorView({
       if (c.status === "verifying") {
         target++;
         remaining++;
-        if (!strictVerify || c.userRestored) {
+        if (
+          !strictVerify ||
+          c.userRestored ||
+          c.curatedByMetadata ||
+          c.candidate.uid === lightboxUid
+        ) {
           visible.push(c);
         }
         continue;
@@ -2732,7 +2903,12 @@ export function CuratorView({
           target++;
           audited++;
         }
-        if (!strictVerify || c.userRestored) {
+        if (
+          !strictVerify ||
+          c.userRestored ||
+          c.curatedByMetadata ||
+          c.candidate.uid === lightboxUid
+        ) {
           visible.push(c);
         }
         continue;
@@ -2844,6 +3020,7 @@ export function CuratorView({
       for (const c of cardsRef.current) {
         if (
           c.status === "pending" &&
+          !c.curatedByMetadata &&
           !queuedSet.has(c.candidate.uid) &&
           !inFlightSetRef.current.has(c.candidate.uid) &&
           !isEntryBlocked(blocklistRef.current, {
@@ -3316,7 +3493,12 @@ export function CuratorView({
   const openCardLightbox = useCallback(
     (item: CuratedCardItem) => {
       setLightboxUid(item.candidate.uid);
-      if (strictVerify && item.status === "pending") {
+      if (
+        strictVerify &&
+        item.status === "pending" &&
+        !item.curatedByMetadata &&
+        isDirectCorsUrl(item.candidate.url)
+      ) {
         enqueueUid(item.candidate.uid, true);
       }
     },
@@ -3891,7 +4073,12 @@ export function CuratorView({
               }
               const prevItem = visibleCards[lightboxIdx - 1];
               setLightboxUid(prevItem.candidate.uid);
-              if (strictVerify && prevItem.status === "pending") {
+              if (
+                strictVerify &&
+                prevItem.status === "pending" &&
+                !prevItem.curatedByMetadata &&
+                isDirectCorsUrl(prevItem.candidate.url)
+              ) {
                 enqueueUid(prevItem.candidate.uid, true);
               }
             }
@@ -3903,7 +4090,12 @@ export function CuratorView({
               }
               const nextItem = visibleCards[lightboxIdx + 1];
               setLightboxUid(nextItem.candidate.uid);
-              if (strictVerify && nextItem.status === "pending") {
+              if (
+                strictVerify &&
+                nextItem.status === "pending" &&
+                !nextItem.curatedByMetadata &&
+                isDirectCorsUrl(nextItem.candidate.url)
+              ) {
                 enqueueUid(nextItem.candidate.uid, true);
               }
             }

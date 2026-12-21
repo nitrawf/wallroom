@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import type { DiscoveryCandidate, PinnedRecord } from "@/lib/types";
 import {
+  DIRECT_CORS_HOSTS,
+  fetchImageBlobDirectOrProxy,
+  isDirectCorsUrl,
+} from "@/lib/directCors";
+import {
   AI_SOURCE_HOST_PATTERNS,
   AI_TAG_PATTERNS,
   ALWAYS_BANNED_PATTERNS,
@@ -4183,7 +4188,7 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
       );
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control"), `expected public cache for ${target}`).toBe(
-        "public, max-age=86400, s-maxage=86400",
+        "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400",
       );
     }
 
@@ -4417,5 +4422,138 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
     for (const wq of whQueries) {
       expect(wq.toLowerCase()).toMatch(/impressionist|painting/);
     }
+  });
+
+  it("directCors allows only the 4 verified open-CORS hosts, excludes w.wallhaven.cc & non-CORS hosts, and never falls back to /api/proxy on upstream HTTP 404/429", async () => {
+    expect(DIRECT_CORS_HOSTS.size).toBe(4);
+    expect(DIRECT_CORS_HOSTS.has("upload.wikimedia.org")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("images-assets.nasa.gov")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("images.unsplash.com")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("images.pexels.com")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("w.wallhaven.cc")).toBe(false);
+    expect(DIRECT_CORS_HOSTS.has("openaccess-cdn.clevelandart.org")).toBe(false);
+    expect(DIRECT_CORS_HOSTS.has("konachan.net")).toBe(false);
+    expect(DIRECT_CORS_HOSTS.has("konachan.com")).toBe(false);
+
+    const wikiUrl = "https://upload.wikimedia.org/wikipedia/commons/a/aa/Mountain.png";
+    const whUrl = "https://w.wallhaven.cc/full/ab/wallhaven-ab1234.jpg";
+
+    expect(isDirectCorsUrl(wikiUrl)).toBe(true);
+    expect(
+      isDirectCorsUrl("http://upload.wikimedia.org/wikipedia/commons/a/aa/Mountain.png"),
+    ).toBe(false);
+    expect(isDirectCorsUrl(whUrl)).toBe(false);
+    expect(
+      isDirectCorsUrl("https://openaccess-cdn.clevelandart.org/1915.534/1915.534_print.jpg"),
+    ).toBe(false);
+
+    // 1. Direct-CORS 200 never touches /api/proxy
+    const calledUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const u = String(input);
+      calledUrls.push(u);
+      return new Response(VALID_PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+    });
+
+    const okBlob = await fetchImageBlobDirectOrProxy(wikiUrl);
+    expect(okBlob.size).toBe(VALID_PNG_BYTES.byteLength);
+    expect(calledUrls).toEqual([wikiUrl]);
+
+    // 2. Direct-CORS HTTP 404 throws directly without retrying /api/proxy
+    calledUrls.length = 0;
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      calledUrls.push(String(input));
+      return new Response("Not Found", { status: 404 });
+    });
+    await expect(fetchImageBlobDirectOrProxy(wikiUrl)).rejects.toThrow(/404/);
+    expect(calledUrls).toEqual([wikiUrl]);
+
+    // 3. Non-CORS / referer-gated host (w.wallhaven.cc) calls /api/proxy directly without wasting a failing CORS fetch
+    calledUrls.length = 0;
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      calledUrls.push(String(input));
+      return new Response(VALID_PNG_BYTES, { status: 200, headers: { "content-type": "image/png" } });
+    });
+    await fetchImageBlobDirectOrProxy(whUrl);
+    expect(calledUrls).toHaveLength(1);
+    expect(calledUrls[0]).toBe(`/api/proxy?url=${encodeURIComponent(whUrl)}`);
+  });
+
+  it("/api/proxy blocks Sec-Fetch-Site: cross-site anti-hotlink requests with 403 while allowing same-origin", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(VALID_PNG_BYTES, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(VALID_PNG_BYTES.byteLength),
+        },
+      });
+    });
+
+    const target = "https://openaccess-cdn.clevelandart.org/1916.1034/1916.1034_print.png";
+    const blocked = await proxyGet(
+      new NextRequest(`https://wallroom.app/api/proxy?url=${encodeURIComponent(target)}`, {
+        headers: { "sec-fetch-site": "cross-site" },
+      }),
+    );
+    expect(blocked.status).toBe(403);
+
+    const allowed = await proxyGet(
+      new NextRequest(`https://wallroom.app/api/proxy?url=${encodeURIComponent(target)}`, {
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+    );
+    expect(allowed.status).toBe(200);
+  });
+
+  it("collectKonachanCandidates prefers native-res jpeg_url for oversized PNGs and enforces 8 MB cap", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 777001,
+            tags: "scenic night_sky stars",
+            width: 3840,
+            height: 2160,
+            file_size: 14_200_000,
+            file_url: "https://konachan.net/image/a1/Konachan.com%20-%20777001.png",
+            jpeg_url: "https://konachan.net/jpeg/a1/Konachan.com%20-%20777001.jpg",
+            jpeg_width: 3840,
+            jpeg_height: 2160,
+            jpeg_file_size: 2_400_000,
+            sample_url: "https://konachan.net/sample/a1/Konachan.com%20-%20777001.jpg",
+            rating: "s",
+            score: 80,
+          },
+          {
+            id: 777002,
+            tags: "scenic clouds sunset",
+            width: 5120,
+            height: 2880,
+            file_size: 16_500_000,
+            file_url: "https://konachan.net/image/a2/Konachan.com%20-%20777002.png",
+            jpeg_url: "https://konachan.net/image/a2/Konachan.com%20-%20777002.png",
+            jpeg_width: 5120,
+            jpeg_height: 2880,
+            jpeg_file_size: 0,
+            sample_url: "https://konachan.net/sample/a2/Konachan.com%20-%20777002.jpg",
+            rating: "s",
+            score: 70,
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const items = await collectKonachanCandidates({
+      aspectRatio: "16:9",
+      minResolution: "4k",
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].uid).toBe("kn-777001");
+    expect(items[0].url).toBe("https://konachan.net/jpeg/a1/Konachan.com%20-%20777001.jpg");
+    expect(items[0].fileSize).toBe(2_400_000);
   });
 });

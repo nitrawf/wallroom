@@ -19,6 +19,7 @@ import {
   getCollectionsForTab,
   getDailySeed,
   getDefaultCollectionForTab,
+  getInterestTabLabel,
   getQuickMoodCollections,
   seededShuffle,
   type InterestTabId,
@@ -254,14 +255,23 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
     expect(CURATED_COLOR_SWATCHES.length).toBe(8);
   });
 
+  it("returns readable labels for every interest tab via getInterestTabLabel", () => {
+    expect(getInterestTabLabel("for-you")).toBe("For You");
+    expect(getInterestTabLabel("photo")).toBe("Photography");
+    expect(getInterestTabLabel("anime")).toBe("Anime");
+    expect(getInterestTabLabel("art")).toBe("Fine Art");
+    expect(getInterestTabLabel("digital")).toBe("Digital & 3D");
+    expect(getInterestTabLabel("oled")).toBe("OLED Black");
+  });
+
   it("contains all curated collections per tab with valid profiles, unique IDs, and ZERO keyed sources", () => {
     const expectedCounts: Record<InterestTabId, number> = {
       "for-you": 8, // Your Mix + 7 flagships
-      photo: 8,
-      anime: 8,
-      art: 7,
-      digital: 7,
-      oled: 7,
+      photo: 9, // All + 8 moods
+      anime: 9, // All + 8 moods
+      art: 8, // All + 7 moods
+      digital: 8, // All + 7 moods
+      oled: 8, // All + 7 moods
     };
 
     for (const [tab, count] of Object.entries(expectedCounts) as Array<[InterestTabId, number]>) {
@@ -270,9 +280,18 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
       expect(list.every((c) => c.tab === tab)).toBe(true);
     }
 
-    const concreteRecipes = CURATED_COLLECTIONS.filter((c) => !c.isYourMix);
+    const concreteRecipes = CURATED_COLLECTIONS.filter((c) => !c.isYourMix && !c.isCategoryAll);
     expect(concreteRecipes.length).toBeGreaterThanOrEqual(43);
     expect(concreteRecipes.length).toBe(44);
+
+    const categoryAllCollections = CURATED_COLLECTIONS.filter((c) => c.isCategoryAll);
+    expect(categoryAllCollections.map((c) => c.id)).toEqual([
+      "photo-all",
+      "anime-all",
+      "art-all",
+      "digital-all",
+      "oled-all",
+    ]);
 
     const ids = new Set<string>();
     for (const col of CURATED_COLLECTIONS) {
@@ -284,7 +303,12 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
 
       expect(VALID_PROFILES.has(col.recipe.profile)).toBe(true);
       expect(VALID_TONES.has(col.recipe.tone)).toBe(true);
-      expect(col.recipe.query.trim().length).toBeGreaterThan(0);
+      if (col.isCategoryAll) {
+        expect(col.recipe.query).toBe("");
+        expect(col.label).toBe("All");
+      } else {
+        expect(col.recipe.query.trim().length).toBeGreaterThan(0);
+      }
       expect(col.recipe.sources.length).toBeGreaterThan(0);
 
       // Strict zero-key invariant: NEVER burn Unsplash or Pexels on curated browse tabs
@@ -307,7 +331,12 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
 
     // Default collections & quick moods
     expect(getDefaultCollectionForTab("for-you").isYourMix).toBe(true);
-    expect(getDefaultCollectionForTab("photo").id).toBe("photo-nordic-mist");
+    expect(getDefaultCollectionForTab("for-you").id).toBe("for-you-mix");
+    for (const tab of ["photo", "anime", "art", "digital", "oled"] as const) {
+      const def = getDefaultCollectionForTab(tab);
+      expect(def.isCategoryAll).toBe(true);
+      expect(def.id).toBe(`${tab}-all`);
+    }
     expect(getQuickMoodCollections().length).toBe(6);
   });
 
@@ -357,6 +386,9 @@ describe("collections.ts — buildForYouMixPlan", () => {
     expect(plan2).toHaveLength(2);
     expect(plan1[0].collection.isYourMix).toBeFalsy();
     expect(plan1[1].collection.isYourMix).toBeFalsy();
+    expect(plan1.every((s) => !s.collection.isCategoryAll)).toBe(true);
+    expect(plan2.every((s) => !s.collection.isCategoryAll)).toBe(true);
+    expect(plan3.every((s) => !s.collection.isCategoryAll)).toBe(true);
     expect(plan1[0].collection.id).not.toBe(plan1[1].collection.id);
     expect(plan1[0].weight + plan1[1].weight).toBeCloseTo(1.0, 5);
 
@@ -419,6 +451,7 @@ describe("collections.ts — buildForYouMixPlan", () => {
     });
 
     expect(plan).toHaveLength(3);
+    expect(plan.every((s) => !s.collection.isYourMix && !s.collection.isCategoryAll)).toBe(true);
     expect(plan.map((s) => s.weight)).toEqual([0.45, 0.35, 0.2]);
     // Slot 1 exploits anime + dark + rain tag
     expect(plan[0].collection.recipe.profile).toBe("anime");
@@ -455,6 +488,18 @@ describe("collections.ts — buildForYouMixPlan", () => {
     });
     const oledPlan = buildForYouMixPlan({ summary: oledSummary, pins: [], daySeed: 100 });
     expect(oledPlan[0].collection.recipe.tone).toBe("oled");
+    expect(oledPlan.every((s) => !s.collection.isYourMix && !s.collection.isCategoryAll)).toBe(true);
+
+    // Exhaustively verify no shuffle offset or profile preference ever picks an isCategoryAll slot
+    for (let offset = 0; offset < 12; offset++) {
+      const p = buildForYouMixPlan({
+        summary: oledSummary,
+        pins: [],
+        daySeed: 100 + offset,
+        shuffleOffset: offset,
+      });
+      expect(p.every((s) => !s.collection.isYourMix && !s.collection.isCategoryAll)).toBe(true);
+    }
   });
 
   it("triggers warm state from pins alone (>= 2) and pivots Slot 2 to likeWallhavenId on 1-in-3 days", () => {
