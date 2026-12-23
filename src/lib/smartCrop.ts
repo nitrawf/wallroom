@@ -17,10 +17,33 @@ export const ASPECT_RATIO_BOUNDS: Record<AspectRatioId, AspectRatioBounds> = {
   "9:19.5": { minRatio: 0.34, maxRatio: 0.77, orientation: "portrait" },
 };
 
+function buildWikimediaThumbUrl(
+  rawUrl: string | undefined,
+  targetWidth: 960 | 1920
+): string | null {
+  if (!rawUrl) return null;
+  const cleanUrl = rawUrl.split("?")[0];
+  // Already a /thumb/ URL — swap width step cleanly
+  if (/^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/thumb\/.+\/\d+px-[^/]+$/i.test(cleanUrl)) {
+    return cleanUrl.replace(/\/(\d+)px-([^/]+)$/i, `/${targetWidth}px-$2`);
+  }
+  // Raw /commons/a/ab/Filename.(jpg|jpeg|png|webp) -> official cached /thumb/ step
+  const rawMatch =
+    /^https:\/\/upload\.wikimedia\.org\/wikipedia\/commons\/([0-9a-f]\/[0-9a-f]{2})\/([^/?#]+\.(?:jpe?g|png|webp))$/i.exec(
+      cleanUrl
+    );
+  if (rawMatch) {
+    const [, hashPath, filename] = rawMatch;
+    return `https://upload.wikimedia.org/wikipedia/commons/thumb/${hashPath}/${filename}/${targetWidth}px-${filename}`;
+  }
+  return null;
+}
+
 /**
  * Wallhaven's `/lg/` thumbnails are always hard-cropped to 432x243 (16:9 landscape),
  * which destroys ~90% of a portrait wallpaper when rendered inside a vertical mobile card.
  * `/orig/` thumbnails preserve the wallpaper's true uncropped aspect ratio.
+ * For Wikimedia raw 20MB+ files, uses Wikimedia's official 960px cached thumbnail tier.
  */
 export function normalizeDisplayThumbUrl(
   thumbUrl: string | undefined,
@@ -33,6 +56,9 @@ export function normalizeDisplayThumbUrl(
 ): string | undefined {
   if (!thumbUrl) return thumbUrl;
   const prov = (opts.provider || "").toLowerCase();
+  if (prov === "wikimedia") {
+    return buildWikimediaThumbUrl(thumbUrl, 960) || thumbUrl;
+  }
   if (prov !== "wallhaven") return thumbUrl;
 
   const w = opts.width ?? 0;
@@ -49,6 +75,61 @@ export function normalizeDisplayThumbUrl(
     /^(https:\/\/th\.wallhaven\.cc\/)(?:lg|small)(\/[^/]+\/[^/]+)$/i,
     "$1orig$2"
   );
+}
+
+/**
+ * Returns a crisp high-resolution direct-CDN display URL (1920px–4K) for large showcase
+ * surfaces (HeroSpotlight & 2x2 Bento featured cards) with ZERO `/api/proxy` usage.
+ * Prefers fast CDN-resized 1920px tiers for massive archival hosts (Wikimedia/NASA/Pexels/Unsplash)
+ * and native full CDN URLs for direct wallpaper hosts (Wallhaven/ESA/Blender Artists/Konachan/Cleveland).
+ */
+export function getHighResShowcaseUrl(opts: {
+  provider?: ProviderId | string;
+  url: string;
+  thumbUrl?: string;
+  width?: number;
+}): string {
+  const prov = (opts.provider || "").toLowerCase();
+  const url = opts.url;
+  const thumb = opts.thumbUrl || "";
+
+  if (prov === "wikimedia") {
+    const targetW: 960 | 1920 = opts.width && opts.width < 1200 ? 960 : 1920;
+    return (
+      buildWikimediaThumbUrl(thumb, targetW) ||
+      buildWikimediaThumbUrl(url, targetW) ||
+      url
+    );
+  }
+
+  if (prov === "nasa") {
+    if (thumb && /~(?:thumb|small|medium)\.jpg$/i.test(thumb)) {
+      return thumb.replace(/~(?:thumb|small|medium)\.jpg$/i, "~large.jpg");
+    }
+    return url;
+  }
+
+  if (prov === "pexels") {
+    if (thumb && /[?&]w=\d+/i.test(thumb)) {
+      return thumb.replace(/([?&]w=)\d+/i, "$11920");
+    }
+    return url;
+  }
+
+  if (prov === "unsplash") {
+    if (thumb && /[?&]w=\d+/i.test(thumb)) {
+      return thumb.replace(/([?&]w=)\d+/i, "$11920");
+    }
+    return url;
+  }
+
+  if (prov === "esa") {
+    // ESA/ESO candidate `url` is `/large/<id>.jpg` (~2048px-4K direct CDN JPEG)
+    return url || thumb;
+  }
+
+  // Wallhaven, Blender Artists, Konachan, Cleveland, Pixabay, Flickr: direct high-res CDN URL
+  return url || thumb;
 }
 
 export interface CropRect {

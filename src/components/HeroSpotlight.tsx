@@ -17,7 +17,7 @@ import {
   isFinePointer,
 } from "@/components/WallpaperCard";
 import { classifyResolutionTier } from "@/lib/resolution";
-import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
+import { getHighResShowcaseUrl, normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type { AspectRatioId } from "@/lib/types";
 
 export interface HeroSpotlightProps {
@@ -81,7 +81,7 @@ function formatHeroDisplayTitle(candidate: CuratedCardItem["candidate"]): string
 function getHeroSources(
   item: CuratedCardItem,
   aspectRatio: AspectRatioId
-): { displaySrc: string; fallbackSrc: string; thumbSrc: string } {
+): { hiResSrc: string; fallbackFullSrc: string; thumbSrc: string } {
   const { candidate, report } = item;
   const imgW = report?.width ?? candidate.width ?? 0;
   const imgH = report?.height ?? candidate.height ?? 0;
@@ -93,9 +93,20 @@ function getHeroSources(
       aspectRatio,
     }) || candidate.url;
 
-  const displaySrc = item.objectUrl || item.previewUrl || safeThumb;
+  const hiResSrc =
+    item.objectUrl ||
+    getHighResShowcaseUrl({
+      provider: candidate.provider,
+      url: candidate.url,
+      thumbUrl: safeThumb,
+      width: imgW,
+    });
   const thumbSrc = item.previewUrl || safeThumb;
-  return { displaySrc, fallbackSrc: safeThumb, thumbSrc };
+  return {
+    hiResSrc,
+    fallbackFullSrc: candidate.url,
+    thumbSrc,
+  };
 }
 
 export const HeroSpotlight = React.memo(function HeroSpotlight({
@@ -112,9 +123,10 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
   const [selectedUid, setSelectedUid] = React.useState<string | null>(
     () => items[0]?.candidate.uid ?? null
   );
-  const [failedDisplayUids, setFailedDisplayUids] = React.useState<
-    Record<string, boolean>
-  >({});
+  // Progressive sharp-image state per hero UID:
+  // - hiResStage: 0 = try hiResSrc, 1 = try fallbackFullSrc, 2 = keep thumb only
+  const [hiResLoaded, setHiResLoaded] = React.useState<Record<string, boolean>>({});
+  const [hiResStage, setHiResStage] = React.useState<Record<string, number>>({});
 
   const activeIdx = React.useMemo(() => {
     if (items.length === 0) return 0;
@@ -354,15 +366,20 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
         }}
         className="wr-card-tilt group relative z-10 aspect-[16/10] w-full min-w-0 cursor-pointer select-none overflow-hidden rounded-[18px] bg-[var(--card-bg)] shadow-[0_30px_84px_-20px_rgba(0,0,0,0.62),0_12px_32px_-12px_rgba(0,0,0,0.38)] ring-1 ring-inset ring-[var(--border-visible)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:aspect-[21/9] sm:rounded-[22px] lg:max-h-[500px]"
       >
-        {/* Crossfading Cinema Wallpaper Layers */}
+        {/* Crossfading Cinema Wallpaper Layers (instant thumb base + progressive razor-sharp 2K/4K overlay) */}
         {items.map((slideItem, idx) => {
           const isSlideActive = idx === activeIdx;
           const uid = slideItem.candidate.uid;
-          const { displaySrc, fallbackSrc } = getHeroSources(
+          const { hiResSrc, fallbackFullSrc, thumbSrc } = getHeroSources(
             slideItem,
             aspectRatio
           );
-          const resolvedSrc = failedDisplayUids[uid] ? fallbackSrc : displaySrc;
+          const stage = hiResStage[uid] ?? 0;
+          const activeSharpSrc =
+            stage === 0 ? hiResSrc : stage === 1 ? fallbackFullSrc : null;
+          const showSharp =
+            Boolean(activeSharpSrc) && activeSharpSrc !== thumbSrc && stage < 2;
+          const isSharpReady = Boolean(hiResLoaded[uid]);
 
           return (
             <div
@@ -374,19 +391,56 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                   : "pointer-events-none z-[1] scale-[1.025] opacity-0"
               }`}
             >
+              {/* Instant lightweight base layer so there is never an empty flash */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={resolvedSrc}
+                src={thumbSrc}
                 alt={isSlideActive ? slideItem.candidate.title : ""}
                 loading={idx === 0 ? "eager" : "lazy"}
                 decoding="async"
-                onError={() => {
-                  if (!failedDisplayUids[uid] && fallbackSrc !== displaySrc) {
-                    setFailedDisplayUids((prev) => ({ ...prev, [uid]: true }));
-                  }
-                }}
                 className="h-full w-full select-none object-cover object-center transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.02]"
               />
+
+              {/* Progressive razor-sharp 2K/4K CDN layer (0 proxy bytes, preloaded across all 4 slides) */}
+              {showSharp && activeSharpSrc && (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  ref={(el) => {
+                    if (el && el.complete && el.naturalWidth > 0 && !hiResLoaded[uid]) {
+                      setHiResLoaded((prev) =>
+                        prev[uid] ? prev : { ...prev, [uid]: true }
+                      );
+                    }
+                  }}
+                  src={activeSharpSrc}
+                  alt=""
+                  aria-hidden="true"
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  fetchPriority={isSlideActive ? "high" : "low"}
+                  onLoad={(e) => {
+                    if (e.currentTarget.naturalWidth > 0) {
+                      setHiResLoaded((prev) =>
+                        prev[uid] ? prev : { ...prev, [uid]: true }
+                      );
+                    }
+                  }}
+                  onError={() => {
+                    setHiResStage((prev) => {
+                      const curr = prev[uid] ?? 0;
+                      const next =
+                        curr === 0 && fallbackFullSrc && fallbackFullSrc !== hiResSrc
+                          ? 1
+                          : 2;
+                      return { ...prev, [uid]: next };
+                    });
+                  }}
+                  className={`absolute inset-0 h-full w-full select-none object-cover object-center transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.02] ${
+                    isSharpReady ? "opacity-100" : "opacity-0"
+                  }`}
+                />
+              )}
             </div>
           );
         })}

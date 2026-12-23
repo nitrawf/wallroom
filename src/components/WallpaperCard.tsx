@@ -4,7 +4,7 @@ import React from "react";
 import { Bookmark, Compass, Download, Loader2, X } from "lucide-react";
 import type { CuratedCardItem } from "@/components/WallpaperLightbox";
 import { classifyResolutionTier } from "@/lib/resolution";
-import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
+import { getHighResShowcaseUrl, normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type { AspectRatioId, ProviderId } from "@/lib/types";
 
 export interface WallpaperCardProps {
@@ -274,6 +274,17 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   const [previewFailed, setPreviewFailed] = React.useState(false);
   const imgSrc = previewFailed && item.previewUrl ? fallbackSrc : primarySrc;
   const [imgLoaded, setImgLoaded] = React.useState(false);
+  const featuredHiResSrc = featured
+    ? item.objectUrl ||
+      getHighResShowcaseUrl({
+        provider: candidate.provider,
+        url: candidate.url,
+        thumbUrl: safeThumbUrl,
+        width: imgW,
+      })
+    : null;
+  const [featuredHiResLoaded, setFeaturedHiResLoaded] = React.useState(false);
+  const [featuredHiResFailed, setFeaturedHiResFailed] = React.useState(false);
   const imgRef = React.useRef<HTMLImageElement | null>(null);
   const tiltRef = React.useRef<HTMLDivElement | null>(null);
   const isHoveredRef = React.useRef(false);
@@ -296,7 +307,9 @@ export const WallpaperCard = React.memo(function WallpaperCard({
 
   React.useEffect(() => {
     setPreviewFailed(false);
-  }, [item.previewUrl, candidate.uid]);
+    setFeaturedHiResLoaded(false);
+    setFeaturedHiResFailed(false);
+  }, [item.previewUrl, candidate.uid, featuredHiResSrc]);
 
   React.useEffect(() => {
     const img = imgRef.current;
@@ -442,6 +455,35 @@ export const WallpaperCard = React.memo(function WallpaperCard({
               imgLoaded ? "opacity-100" : "opacity-0"
             }`}
           />
+
+          {/* Progressive crisp 2K/4K upgrade for large 2x2 Bento featured cards (0 proxy bytes) */}
+          {featured &&
+            featuredHiResSrc &&
+            featuredHiResSrc !== imgSrc &&
+            !featuredHiResFailed && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                ref={(el) => {
+                  if (el && el.complete && el.naturalWidth > 0 && !featuredHiResLoaded) {
+                    setFeaturedHiResLoaded(true);
+                  }
+                }}
+                src={featuredHiResSrc}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                decoding="async"
+                onLoad={(e) => {
+                  if (e.currentTarget.naturalWidth > 0) {
+                    setFeaturedHiResLoaded(true);
+                  }
+                }}
+                onError={() => setFeaturedHiResFailed(true)}
+                className={`absolute inset-0 h-full w-full select-none object-cover ${objectPositionClass} transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.04] motion-reduce:sm:group-hover:scale-100 ${
+                  featuredHiResLoaded ? "opacity-100" : "opacity-0"
+                }`}
+              />
+            )}
 
           {/* Cursor-tracking specular glass sheen (zero React re-renders) */}
           <div
