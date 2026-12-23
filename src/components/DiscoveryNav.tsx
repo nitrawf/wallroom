@@ -8,13 +8,20 @@ import React, {
   useState,
 } from "react";
 import {
+  Aperture,
   ArrowLeft,
+  Box,
   Check,
   ChevronDown,
+  Contrast,
   Monitor,
+  MoonStar,
+  Palette,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   CURATED_COLOR_SWATCHES,
@@ -50,6 +57,145 @@ const EMPTY_INDICATOR: SlidingIndicator = {
   visible: false,
   animate: false,
 };
+
+interface TabChromaticStyle {
+  icon: LucideIcon;
+  iconColorVar: string;
+  lineVar: string;
+  haloVar: string;
+  glowVar: string;
+}
+
+const TAB_CHROMATIC_META: Record<InterestTabId, TabChromaticStyle> = {
+  "for-you": {
+    icon: Sparkles,
+    iconColorVar: "var(--tab-for-you-icon)",
+    lineVar: "var(--tab-for-you-line)",
+    haloVar: "var(--tab-for-you-halo)",
+    glowVar: "var(--tab-for-you-glow)",
+  },
+  photo: {
+    icon: Aperture,
+    iconColorVar: "var(--tab-photo-icon)",
+    lineVar: "var(--tab-photo-line)",
+    haloVar: "var(--tab-photo-halo)",
+    glowVar: "var(--tab-photo-glow)",
+  },
+  anime: {
+    icon: MoonStar,
+    iconColorVar: "var(--tab-anime-icon)",
+    lineVar: "var(--tab-anime-line)",
+    haloVar: "var(--tab-anime-halo)",
+    glowVar: "var(--tab-anime-glow)",
+  },
+  art: {
+    icon: Palette,
+    iconColorVar: "var(--tab-art-icon)",
+    lineVar: "var(--tab-art-line)",
+    haloVar: "var(--tab-art-halo)",
+    glowVar: "var(--tab-art-glow)",
+  },
+  digital: {
+    icon: Box,
+    iconColorVar: "var(--tab-digital-icon)",
+    lineVar: "var(--tab-digital-line)",
+    haloVar: "var(--tab-digital-halo)",
+    glowVar: "var(--tab-digital-glow)",
+  },
+  oled: {
+    icon: Contrast,
+    iconColorVar: "var(--tab-oled-icon)",
+    lineVar: "var(--tab-oled-line)",
+    haloVar: "var(--tab-oled-halo)",
+    glowVar: "var(--tab-oled-glow)",
+  },
+};
+
+interface MoodDotSpec {
+  color: string;
+  isOled?: boolean;
+}
+
+const MOOD_DOT_PALETTE: Record<string, MoodDotSpec> = {
+  // For You
+  "for-you-quiet-fog": { color: "#94B4C6" },
+  "for-you-after-rain": { color: "#7E6BF2" },
+  "for-you-twilight-skies": { color: "#8E7BFF" },
+  "for-you-museum-quiet": { color: "#C8A878" },
+  "for-you-obsidian-form": { color: "#E4E4E7", isOled: true },
+  "for-you-deep-cosmos": { color: "#4A8BFF" },
+  "for-you-warm-paper": { color: "#DFC49C" },
+
+  // Photography
+  "photo-nordic-mist": { color: "#8FB3C7" },
+  "photo-brutalist-concrete": { color: "#8E939C" },
+  "photo-midnight-tokyo": { color: "#A855F7" },
+  "photo-desert-sculptures": { color: "#D99B5E" },
+  "photo-deep-forest": { color: "#3B825D" },
+  "photo-aerial-ocean": { color: "#2B9EB3" },
+  "photo-webb-cosmos": { color: "#4F8BFF" },
+  "photo-silver-monochrome": { color: "#C4C6CC" },
+
+  // Anime
+  "anime-shinkai-skies": { color: "#5BB5F9" },
+  "anime-starlit-moescape": { color: "#6E6FF2" },
+  "anime-rainy-windows": { color: "#6E95B8" },
+  "anime-painted-countryside": { color: "#65B36E" },
+  "anime-neo-tokyo-night": { color: "#E056C1" },
+  "anime-sakura-seasons": { color: "#F48FB1" },
+  "anime-golden-hour": { color: "#F2A74B" },
+  "anime-quiet-winter": { color: "#B8DCF5" },
+
+  // Fine Art
+  "art-impressionist-light": { color: "#B8A4D6" },
+  "art-edo-woodblocks": { color: "#3C6E9C" },
+  "art-stormy-seascapes": { color: "#4B7A8C" },
+  "art-dutch-golden-skies": { color: "#C89B54" },
+  "art-painted-nocturnes": { color: "#4D6A9E" },
+  "art-ink-wash": { color: "#8B8A86" },
+  "art-watercolor-studies": { color: "#E09D92" },
+
+  // Digital & 3D
+  "digital-sculpted-glass": { color: "#67D4F5" },
+  "digital-minimalist-horizons": { color: "#D98494" },
+  "digital-scifi-megastructures": { color: "#5BA3BA" },
+  "digital-bauhaus-geometry": { color: "#DE5846" },
+  "digital-retro-synthwave": { color: "#C84CF0" },
+  "digital-painted-worlds": { color: "#4AA69B" },
+  "digital-soft-gradients": { color: "#A98CFA" },
+
+  // OLED Black (pure obsidian core with luminous mood-matched rim)
+  "oled-pure-minimal": { color: "#E4E4E7", isOled: true },
+  "oled-deep-space-void": { color: "#5B9BFF", isOled: true },
+  "oled-obsidian-3d": { color: "#7DD3FC", isOled: true },
+  "oled-noir-architecture": { color: "#A1A1AA", isOled: true },
+  "oled-anime-shadows": { color: "#D896FF", isOled: true },
+  "oled-dark-botanicals": { color: "#4ADE80", isOled: true },
+  "oled-night-peaks": { color: "#93C5FD", isOled: true },
+};
+
+function getMoodDotSpec(col: CuratedCollection): MoodDotSpec {
+  const mapped = MOOD_DOT_PALETTE[col.id];
+  if (mapped) return mapped;
+  if (col.tab === "oled" || col.recipe.tone === "oled") {
+    return { color: "#D4D4D8", isOled: true };
+  }
+  if (col.recipe.colorHex && col.recipe.colorHex !== "#000000") {
+    return { color: col.recipe.colorHex };
+  }
+  switch (col.tab) {
+    case "photo":
+      return { color: "#4FD8C8" };
+    case "anime":
+      return { color: "#F48FB1" };
+    case "art":
+      return { color: "#D4B281" };
+    case "digital":
+      return { color: "#38BDF8" };
+    default:
+      return { color: "#8FA8FF" };
+  }
+}
 
 function buildStripMaskStyle(
   overflowLeft: boolean,
@@ -227,6 +373,8 @@ export function DiscoveryNav({
   const tabsInitializedRef = useRef(false);
   const moodInitializedRef = useRef(false);
 
+  const activeTabMeta = TAB_CHROMATIC_META[activeTab];
+
   // Measure Row 1 sliding glass pill geometry
   const measureTabsIndicator = useCallback(() => {
     const strip = tabsStripRef.current;
@@ -333,7 +481,7 @@ export function DiscoveryNav({
     }
   }, [activeCollectionId, viewMode]);
 
-  // Keep active subcategory visible when switching primary interest tab (supports per-tab subcategory memory)
+  // Keep active subcategory visible when switching primary interest tab
   useEffect(() => {
     const strip = moodStripRef.current;
     if (!strip) return;
@@ -423,7 +571,6 @@ export function DiscoveryNav({
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      // Only handle outside-click for desktop popovers; mobile sheets use their own backdrop
       if (typeof window !== "undefined" && window.innerWidth < 640) return;
       const node = e.target as Node;
       if (controlsWrapRef.current && !controlsWrapRef.current.contains(node)) {
@@ -498,7 +645,7 @@ export function DiscoveryNav({
       <div className="space-y-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+            <span className="text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase">
               Aspect Ratio
             </span>
             <button
@@ -507,7 +654,7 @@ export function DiscoveryNav({
                 onMatchMyScreen();
                 setOpenMenu(null);
               }}
-              className={`wr-press inline-flex items-center gap-1.5 rounded-[5px] px-2 text-[12px] text-[var(--accent-brass)] hover:bg-[var(--bg-surface-hover)] ${
+              className={`wr-press inline-flex items-center gap-1.5 rounded-full px-2.5 text-[12px] text-[var(--accent-brass)] hover:bg-[var(--bg-chip)] ${
                 isMobile ? "min-h-[36px]" : "py-1"
               }`}
             >
@@ -528,10 +675,10 @@ export function DiscoveryNav({
                     onChangeAspectRatio(opt.id);
                     if (isMobile) setOpenMenu(null);
                   }}
-                  className={`wr-press flex items-center justify-between rounded-[6px] border px-3 text-left text-[12.5px] ${tapHeight} ${
+                  className={`wr-press flex items-center justify-between rounded-[9px] border px-3 text-left text-[12.5px] ${tapHeight} ${
                     active
-                      ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      ? "wr-glass-active-pill font-medium text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-chip)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <span className="font-mono-tabular">{opt.short}</span>
@@ -545,7 +692,7 @@ export function DiscoveryNav({
         </div>
 
         <div className="space-y-2">
-          <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          <span className="block text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase">
             Minimum Resolution
           </span>
           <div className="grid grid-cols-2 gap-1.5">
@@ -561,10 +708,10 @@ export function DiscoveryNav({
                     onChangeMinResolution(tier);
                     if (isMobile) setOpenMenu(null);
                   }}
-                  className={`wr-press flex items-center justify-between rounded-[6px] border px-3 text-[12.5px] ${tapHeight} ${
+                  className={`wr-press flex items-center justify-between rounded-[9px] border px-3 text-left text-[12.5px] ${tapHeight} ${
                     active
-                      ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      ? "wr-glass-active-pill font-medium text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-chip)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <span className="font-mono-tabular">{labels.primary}</span>
@@ -589,7 +736,7 @@ export function DiscoveryNav({
         {/* Tone */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+            <span className="text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase">
               Tone
             </span>
             {toneOverride !== null && (
@@ -614,16 +761,15 @@ export function DiscoveryNav({
                     if (toneOverride === opt.id) {
                       onChangeTone(null);
                     } else if (toneOverride === null && opt.id === effectiveTone) {
-                      // Clicking the mood's already-active default tone is a clean no-op
                       return;
                     } else {
                       onChangeTone(opt.id);
                     }
                   }}
-                  className={`wr-press rounded-[6px] border px-2 text-center text-[12px] ${tapHeight} ${
+                  className={`wr-press rounded-[8px] border px-2 text-center text-[12px] ${tapHeight} ${
                     active
-                      ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      ? "wr-glass-active-pill font-medium text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-chip)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {opt.label}
@@ -636,7 +782,7 @@ export function DiscoveryNav({
         {/* 8 Color Swatches */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+            <span className="text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase">
               Color
             </span>
             {colorOverride && (
@@ -661,12 +807,12 @@ export function DiscoveryNav({
                   aria-pressed={active}
                   title={swatch.label}
                   onClick={() => onChangeColor(active ? "" : swatch.hex)}
-                  className={`wr-press transition-transform duration-150 flex items-center justify-center rounded-full hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
+                  className={`wr-press flex items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
                     isMobile ? "h-10 w-10" : "h-7 w-7"
                   }`}
                 >
                   <span
-                    className={`rounded-full transition-shadow ${
+                    className={`rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.22)] transition-shadow ${
                       isMobile ? "h-6 w-6" : "h-5 w-5"
                     } ${
                       active
@@ -685,7 +831,7 @@ export function DiscoveryNav({
         <div className="space-y-1.5">
           <label
             htmlFor={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
-            className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase"
+            className="block text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase"
           >
             Source
           </label>
@@ -693,7 +839,7 @@ export function DiscoveryNav({
             id={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
             value={sourceFilter}
             onChange={(e) => onChangeSource(e.target.value as ProviderId | "all")}
-            className={`w-full rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent-brass)] focus:outline-none ${
+            className={`w-full rounded-[9px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent-brass)] focus:outline-none ${
               isMobile ? "h-[44px]" : "h-9"
             }`}
           >
@@ -743,7 +889,7 @@ export function DiscoveryNav({
 
         {/* Purity */}
         <div className="space-y-2">
-          <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          <span className="block text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase">
             Purity
           </span>
           <div className="grid grid-cols-2 gap-1.5">
@@ -751,10 +897,10 @@ export function DiscoveryNav({
               type="button"
               aria-pressed={!allowSketchy}
               onClick={() => onToggleSketchy(false)}
-              className={`wr-press rounded-[6px] border px-3 text-[12px] ${tapHeight} ${
+              className={`wr-press rounded-[8px] border px-3 text-[12px] ${tapHeight} ${
                 !allowSketchy
-                  ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                  ? "wr-glass-active-pill font-medium text-[var(--ink-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-chip)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
               }`}
             >
               SFW
@@ -763,10 +909,10 @@ export function DiscoveryNav({
               type="button"
               aria-pressed={allowSketchy}
               onClick={() => onToggleSketchy(true)}
-              className={`wr-press rounded-[6px] border px-3 text-[12px] ${tapHeight} ${
+              className={`wr-press rounded-[8px] border px-3 text-[12px] ${tapHeight} ${
                 allowSketchy
-                  ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                  ? "wr-glass-active-pill font-medium text-[var(--ink-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-chip)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
               }`}
             >
               Relaxed
@@ -781,7 +927,7 @@ export function DiscoveryNav({
             role="switch"
             aria-checked={strictVerify}
             onClick={() => onToggleStrictVerify(!strictVerify)}
-            className={`wr-press flex w-full items-center justify-between gap-3 rounded-[6px] px-1 text-left ${
+            className={`wr-press flex w-full items-center justify-between gap-3 rounded-[8px] px-1 text-left ${
               isMobile ? "min-h-[44px]" : "py-1"
             }`}
           >
@@ -866,39 +1012,52 @@ export function DiscoveryNav({
 
   return (
     <>
-      <div className="relative z-20 w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md transition-colors duration-200">
-        <div className="mx-auto w-full max-w-[1600px] px-4 sm:px-6 lg:px-10">
-          {/* Row 1 (44px desktop / 40px mobile): 6 Interest Tabs with Spring-Gliding Glass Pill + 3 Quiet Controls */}
-          <div className="flex h-10 items-center justify-between gap-2 sm:h-[44px] sm:gap-4">
-            {/* Interest Tabs with CSS mask-image overflow fade */}
+      <div className="relative z-20 w-full shrink-0 border-b border-[var(--border-subtle)] bg-transparent pt-1 pb-1 transition-colors duration-200 sm:pt-1.5 sm:pb-1.5">
+        <div className="mx-auto w-full max-w-[1600px] px-3.5 sm:px-6 lg:px-10">
+          {/* Row 1 (44px desktop / 42px mobile): Sculptural Category Tabs with Micro-Icons & Chromatic Liquid-Glass Pill + Utility Cluster */}
+          <div className="flex h-[42px] items-center justify-between gap-2 sm:h-[46px] sm:gap-4">
+            {/* Category Tabs with CSS mask-image overflow fade */}
             <div className="relative min-w-0 flex-1" style={tabsMaskStyle}>
               <nav
                 ref={tabsStripRef}
                 aria-label="Discovery interests"
-                className="scrollbar-none relative flex h-10 snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-4 sm:h-[44px] sm:gap-1.5 sm:pr-0"
+                className="scrollbar-none relative flex h-[42px] snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-4 sm:h-[46px] sm:gap-1.5 sm:pr-0"
               >
-                {/* Sliding luminous glass pill */}
+                {/* Spring-gliding liquid-glass active pill with morphing category-matched chromatic radial halo & glow underline */}
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-0 z-0 rounded-[7px]"
+                  className="wr-glass-active-pill pointer-events-none absolute left-0 z-0 overflow-hidden rounded-[11px]"
                   style={{
                     top: tabsIndicator.top,
                     height: tabsIndicator.height,
                     width: tabsIndicator.width,
                     transform: `translate3d(${tabsIndicator.left}px, 0, 0)`,
                     opacity: tabsIndicator.visible ? 1 : 0,
-                    background: "var(--pill-active-bg)",
-                    border: "1px solid var(--pill-active-border)",
-                    boxShadow: "var(--pill-active-shadow)",
                     transition: tabsIndicator.animate
-                      ? "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), width 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
+                      ? "transform 340ms cubic-bezier(0.22, 1, 0.36, 1), width 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
                       : "opacity 200ms ease",
                   }}
-                />
+                >
+                  {/* Soft bottom-centered category chromatic radial halo */}
+                  <span
+                    className="pointer-events-none absolute inset-0 rounded-[inherit] transition-[background] duration-300"
+                    style={{ background: activeTabMeta.haloVar }}
+                  />
+                  {/* Luminous category-matched chromatic glow underline */}
+                  <span
+                    className="pointer-events-none absolute inset-x-2.5 bottom-[1px] h-[2px] rounded-full transition-[background,box-shadow] duration-300"
+                    style={{
+                      background: activeTabMeta.lineVar,
+                      boxShadow: activeTabMeta.glowVar,
+                    }}
+                  />
+                </span>
 
                 {INTEREST_TABS.map((tab) => {
                   const isActive =
                     viewMode === "collection" && activeTab === tab.id;
+                  const meta = TAB_CHROMATIC_META[tab.id];
+                  const TabIcon = meta.icon;
                   return (
                     <button
                       key={tab.id}
@@ -912,25 +1071,33 @@ export function DiscoveryNav({
                         setOpenMenu(null);
                         onSelectTab(tab.id);
                       }}
-                      className={`wr-press relative z-10 shrink-0 snap-start whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[13.5px] sm:px-3 sm:py-1.5 sm:text-[14px] ${
+                      className={`wr-press group relative z-10 inline-flex shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-[11px] px-2.5 py-1.5 text-[13px] sm:gap-2 sm:px-3.5 sm:py-1.5 sm:text-[13.5px] ${
                         isActive
                           ? "font-medium text-[var(--ink-primary)]"
                           : "font-normal text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
-                      {tab.label}
+                      <TabIcon
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 transition-colors duration-200"
+                        strokeWidth={isActive ? 2 : 1.7}
+                        style={{
+                          color: isActive ? meta.iconColorVar : undefined,
+                        }}
+                      />
+                      <span>{tab.label}</span>
                     </button>
                   );
                 })}
               </nav>
             </div>
 
-            {/* Right-aligned 3 Quiet Triggers: Display, Filters, Shuffle */}
+            {/* Right Utility Cluster: Glass Display & Filters Pills + Tactile Brass-Accent Shuffle Pill */}
             <div
               ref={controlsWrapRef}
-              className="relative flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] pl-2 sm:gap-1.5 sm:border-l-0 sm:pl-0"
+              className="relative flex shrink-0 items-center gap-1.5 pl-1 sm:gap-2 sm:pl-0"
             >
-              {/* 1. Display Trigger */}
+              {/* 1. Display Glass Pill */}
               <div className="relative">
                 <button
                   type="button"
@@ -941,15 +1108,15 @@ export function DiscoveryNav({
                   onClick={() =>
                     setOpenMenu((prev) => (prev === "display" ? null : "display"))
                   }
-                  className={`wr-press wr-press-sm inline-flex h-8 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] sm:px-2.5 ${
+                  className={`wr-press wr-press-sm inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] sm:h-[33px] sm:px-3 sm:text-[12.5px] ${
                     openMenu === "display"
-                      ? "bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                      ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                      : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+                  <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.65} />
                   <span className="hidden md:inline">Display</span>
-                  <span className="font-mono-tabular hidden text-[11.5px] text-[var(--ink-muted)] sm:inline">
+                  <span className="font-mono-tabular hidden text-[11px] text-[var(--ink-muted)] sm:inline">
                     {displaySummary}
                   </span>
                   <ChevronDown
@@ -964,14 +1131,14 @@ export function DiscoveryNav({
                   <div
                     role="dialog"
                     aria-label="Display settings"
-                    className="wr-popover-enter absolute top-full right-0 z-40 mt-2 hidden w-[290px] rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 shadow-[var(--popover-shadow)] backdrop-blur-xl sm:block"
+                    className="wr-popover-enter wr-glass-dock absolute top-full right-0 z-40 mt-2 hidden w-[296px] rounded-[15px] p-4 shadow-[var(--popover-shadow)] sm:block"
                   >
                     {renderDisplayPanelBody(false)}
                   </div>
                 )}
               </div>
 
-              {/* 2. Filters Trigger (6px brass dot when non-default) */}
+              {/* 2. Filters Glass Pill (6px luminous brass dot when non-default) */}
               <div className="relative">
                 <button
                   type="button"
@@ -982,21 +1149,21 @@ export function DiscoveryNav({
                   onClick={() =>
                     setOpenMenu((prev) => (prev === "filters" ? null : "filters"))
                   }
-                  className={`wr-press wr-press-sm relative inline-flex h-8 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] sm:px-2.5 ${
+                  className={`wr-press wr-press-sm relative inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] sm:h-[33px] sm:px-3 sm:text-[12.5px] ${
                     openMenu === "filters"
-                      ? "bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                      ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                      : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <SlidersHorizontal
                     className="h-3.5 w-3.5 shrink-0"
-                    strokeWidth={1.6}
+                    strokeWidth={1.65}
                   />
                   <span className="hidden sm:inline">Filters</span>
                   {hasNonDefaultFilters && (
                     <span
                       aria-label="Active filters"
-                      className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
+                      className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)] shadow-[0_0_7px_var(--accent-brass)]"
                     />
                   )}
                 </button>
@@ -1006,18 +1173,14 @@ export function DiscoveryNav({
                   <div
                     role="dialog"
                     aria-label="Gallery filters"
-                    className="wr-popover-enter absolute top-full right-0 z-40 mt-2 hidden w-[328px] rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 shadow-[var(--popover-shadow)] backdrop-blur-xl sm:block"
+                    className="wr-popover-enter wr-glass-dock absolute top-full right-0 z-40 mt-2 hidden w-[334px] rounded-[15px] p-4 shadow-[var(--popover-shadow)] sm:block"
                   >
                     {renderFiltersPanelBody(false)}
                   </div>
                 )}
               </div>
 
-              {/* 3. Dedicated Tactile Shuffle Fresh-Deal Control */}
-              <span
-                aria-hidden="true"
-                className="hidden h-4 w-px shrink-0 bg-[var(--border-subtle)] sm:block"
-              />
+              {/* 3. Dedicated Unmistakable Tactile Brass-Accent Shuffle Pill */}
               <button
                 type="button"
                 onClick={handleShuffleClick}
@@ -1025,7 +1188,7 @@ export function DiscoveryNav({
                 aria-label="Shuffle fresh wallpapers"
                 aria-busy={shuffling || undefined}
                 title="Shuffle fresh wallpapers (R)"
-                className="wr-press wr-press-sm group inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--pill-active-border)] bg-[var(--pill-active-bg)] text-[12.5px] font-medium text-[var(--ink-primary)] shadow-[var(--pill-active-shadow)] backdrop-blur-md hover:border-[var(--accent-brass)]/55 hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] disabled:cursor-wait disabled:opacity-60 sm:w-auto sm:px-3"
+                className="wr-press wr-press-sm wr-glass-active-pill group inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-brass)]/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] disabled:cursor-wait disabled:opacity-60 sm:h-[33px] sm:w-auto sm:px-3.5"
               >
                 <span
                   className={`inline-flex shrink-0 ${
@@ -1034,10 +1197,10 @@ export function DiscoveryNav({
                 >
                   <Shuffle
                     key={effectiveSpinKey}
-                    className={`h-3.5 w-3.5 text-[var(--accent-brass)] transition-colors group-hover:text-[var(--ink-primary)] ${
+                    className={`h-3.5 w-3.5 text-[var(--accent-brass)] transition-transform duration-200 group-hover:scale-105 ${
                       effectiveSpinKey > 0 ? "wr-spin-once" : ""
                     }`}
-                    strokeWidth={1.85}
+                    strokeWidth={1.9}
                   />
                 </span>
                 <span className="hidden sm:inline">Shuffle</span>
@@ -1045,9 +1208,9 @@ export function DiscoveryNav({
             </div>
           </div>
 
-          {/* Row 2 (40px desktop / 38px mobile): Single-Row Subcategory & Mood Strip with Spring-Gliding Pill */}
+          {/* Row 2 (38px mobile / 40px desktop): Subcategory & Mood Pills with 6px Atmospheric Color-Mood Dots */}
           <div
-            className="relative flex h-[38px] items-center sm:h-10"
+            className="relative flex h-[38px] items-center sm:h-[40px]"
             style={moodMaskStyle}
           >
             <div
@@ -1056,19 +1219,16 @@ export function DiscoveryNav({
               aria-label="Moods & subcategories"
               className="scrollbar-none relative flex h-full w-full snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-8 sm:gap-1.5"
             >
-              {/* Sliding frosted subcategory pill */}
+              {/* Spring-gliding frosted liquid-glass subcategory capsule */}
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute left-0 z-0 rounded-[6px]"
+                className="wr-glass-active-pill pointer-events-none absolute left-0 z-0 rounded-full"
                 style={{
                   top: moodIndicator.top,
                   height: moodIndicator.height,
                   width: moodIndicator.width,
                   transform: `translate3d(${moodIndicator.left}px, 0, 0)`,
                   opacity: moodIndicator.visible ? 1 : 0,
-                  background: "var(--pill-active-bg)",
-                  border: "1px solid var(--pill-active-border)",
-                  boxShadow: "var(--pill-active-shadow)",
                   transition: moodIndicator.animate
                     ? "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), width 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
                     : "opacity 200ms ease",
@@ -1079,6 +1239,7 @@ export function DiscoveryNav({
                 const isSelected =
                   viewMode === "collection" && activeCollectionId === col.id;
                 const isDefaultPill = Boolean(col.isCategoryAll || col.isYourMix);
+                const dot = isDefaultPill ? null : getMoodDotSpec(col);
                 const pillTitle =
                   isSelected && !isDefaultPill
                     ? `${col.subtitle} (click again for ${defaultPillLabel})`
@@ -1095,13 +1256,34 @@ export function DiscoveryNav({
                     aria-selected={isSelected}
                     title={pillTitle}
                     onClick={() => onSelectCollection(col)}
-                    className={`wr-press relative z-10 shrink-0 snap-start whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12.5px] sm:px-3 sm:text-[13px] ${
+                    className={`wr-press relative z-10 inline-flex shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12.5px] sm:px-3 sm:text-[12.5px] ${
                       isSelected
                         ? "font-medium text-[var(--ink-primary)]"
                         : "font-normal text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
-                    {col.label}
+                    {dot && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full transition-transform duration-200"
+                        style={
+                          dot.isOled
+                            ? {
+                                backgroundColor: "#060609",
+                                boxShadow: isSelected
+                                  ? `0 0 0 1.35px ${dot.color}, 0 0 8px ${dot.color}88`
+                                  : `0 0 0 1.25px ${dot.color}`,
+                              }
+                            : {
+                                backgroundColor: dot.color,
+                                boxShadow: isSelected
+                                  ? `0 0 8px ${dot.color}99, inset 0 0 0 0.5px rgba(255,255,255,0.28)`
+                                  : "inset 0 0 0 0.5px rgba(255,255,255,0.2)",
+                              }
+                        }
+                      />
+                    )}
+                    <span>{col.label}</span>
                   </button>
                 );
               })}
@@ -1110,7 +1292,7 @@ export function DiscoveryNav({
 
           {/* Conditional Row 3 (0px when inactive): Are.na Back-Breadcrumb + Baymard Removable Filter Chips */}
           {showConditionalRow && (
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1.5 pb-1.5 text-[12.5px]">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1.5 pb-1 text-[12.5px]">
               {/* Left: Are.na Breadcrumb */}
               {breadcrumbCurrentLabel ? (
                 <div className="flex min-w-0 flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
@@ -1143,7 +1325,7 @@ export function DiscoveryNav({
                       type="button"
                       onClick={onBreadcrumbBack}
                       aria-label="Clear view"
-                      className="wr-press wr-press-sm inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
+                      className="wr-press wr-press-sm inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -1162,7 +1344,7 @@ export function DiscoveryNav({
                       type="button"
                       onClick={chip.onRemove}
                       aria-label={`Remove ${chip.label} filter`}
-                      className="wr-press inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[12px] text-[var(--ink-primary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)]"
+                      className="wr-press wr-glass-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] text-[var(--ink-primary)]"
                     >
                       {chip.swatchHex && (
                         <span
@@ -1189,7 +1371,7 @@ export function DiscoveryNav({
           )}
         </div>
 
-        {/* 1.5px Gemini-Inspired Curation Progress Hairline flush along bottom */}
+        {/* 1.5px Gemini-Gradient Curation Verification Progress Hairline flush along bottom */}
         <div
           aria-hidden={!isCurating}
           role={isCurating ? "progressbar" : undefined}
@@ -1225,10 +1407,10 @@ export function DiscoveryNav({
           }
         >
           <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-[3px]"
+            className="absolute inset-0 bg-black/50 backdrop-blur-[4px]"
             onClick={() => setOpenMenu(null)}
           />
-          <div className="wr-popover-enter relative max-h-[82vh] w-full overflow-y-auto rounded-t-[14px] border-t border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-7 shadow-[var(--popover-shadow)]">
+          <div className="wr-popover-enter wr-glass-dock relative max-h-[82vh] w-full overflow-y-auto rounded-t-[18px] border-x-0 border-b-0 px-4 pt-3 pb-7 shadow-[var(--popover-shadow)]">
             <div
               aria-hidden="true"
               className="mx-auto mb-3 h-1 w-9 rounded-full bg-[var(--border-visible)]"
@@ -1241,7 +1423,7 @@ export function DiscoveryNav({
                 type="button"
                 aria-label="Close panel"
                 onClick={() => setOpenMenu(null)}
-                className="wr-press wr-press-sm flex h-10 w-10 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                className="wr-press wr-press-sm flex h-10 w-10 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>

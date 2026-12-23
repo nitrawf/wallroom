@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Loader2, RotateCcw, X } from "lucide-react";
+import { AlertCircle, ArrowUp, Loader2, RotateCcw, Shuffle, X } from "lucide-react";
 import {
   DiscoveryNav,
   type ActiveFilterChip,
 } from "@/components/DiscoveryNav";
+import { HeroSpotlight } from "@/components/HeroSpotlight";
 import {
   WallpaperCard,
   aspectCardClass,
@@ -108,6 +109,7 @@ import type {
   DiscoverResponse,
   DiscoveryCandidate,
   ExplicitFeedbackReason,
+  LearningRankingAdjustment,
   MediaProfile,
   MediaProfileFilter,
   PinnedRecord,
@@ -236,6 +238,9 @@ const INITIAL_VERIFY_BATCH = 14;
 const SCROLL_VERIFY_BATCH = 10;
 const INITIAL_METADATA_REVEAL = 24;
 const SCROLL_METADATA_REVEAL = 18;
+const HEAD_START_DIRECT_COUNT = 6;
+const HEAD_START_EARLY_PASS_TARGET = 4;
+const HEAD_START_TIMEOUT_MS = 950;
 const INITIAL_FEED_LIMIT = 42;
 const APPEND_FEED_LIMIT = 36;
 const MAX_AUTO_PREFETCH_WAVES = 1;
@@ -660,6 +665,9 @@ export function CuratorView({
   const [isHydratingBatch, setIsHydratingBatch] = useState(false);
   const [waveVersion, setWaveVersion] = useState(0);
   const [hoveredAccentHex, setHoveredAccentHex] = useState<string | null>(null);
+  const [heroAccentHex, setHeroAccentHex] = useState<string | null>(null);
+  const [showScrollDock, setShowScrollDock] = useState(false);
+  const [dockShuffleSpin, setDockShuffleSpin] = useState(false);
   const [shuffleSignal, setShuffleSignal] = useState(0);
 
   // Stable refs for async workers & observers
@@ -1054,6 +1062,7 @@ export function CuratorView({
     if (
       viewModeRef.current !== "collection" ||
       loadingRef.current ||
+      hydratingCountRef.current > 0 ||
       cardsRef.current.length === 0
     ) {
       return;
@@ -1501,8 +1510,7 @@ export function CuratorView({
       if (!signal || signal.aborted) return 0;
 
       const queuedSet = new Set(pendingQueueRef.current);
-      const directUnqueued: Array<{ uid: string; score: number }> = [];
-      const metadataUnqueued: Array<{ uid: string; cand: DiscoveryCandidate; score: number }> = [];
+      const metadataUnqueued: Array<{ idx: number; uid: string; cand: DiscoveryCandidate }> = [];
 
       for (let i = 0; i < cardsRef.current.length; i++) {
         const c = cardsRef.current[i];
@@ -1512,18 +1520,10 @@ export function CuratorView({
         if (isEntryBlocked(blocklistRef.current, { uid, dhash: c.report?.dhash })) {
           continue;
         }
-        const score = scoreQueuedCandidate(c.candidate, i);
-        if (isDirectCorsUrl(c.candidate.url)) {
-          directUnqueued.push({ uid, score });
-        } else {
-          metadataUnqueued.push({ uid, cand: c.candidate, score });
-        }
+        metadataUnqueued.push({ idx: i, uid, cand: c.candidate });
       }
 
-      if (directUnqueued.length === 0 && metadataUnqueued.length === 0) return 0;
-
-      directUnqueued.sort((a, b) => b.score - a.score);
-      metadataUnqueued.sort((a, b) => b.score - a.score);
+      if (metadataUnqueued.length === 0) return 0;
 
       const metaRevealCap = Math.max(batchSize, SCROLL_METADATA_REVEAL);
       const updatesByUid = new Map<string, Partial<CuratedCardItem>>();
@@ -1562,19 +1562,8 @@ export function CuratorView({
         }
       }
 
-      const pickedDirect = directUnqueued.slice(0, batchSize).map((item) => item.uid);
-      for (const uid of pickedDirect) {
-        pendingQueueRef.current.push(uid);
-        waveUidsRef.current.add(uid);
-      }
-      if (pickedDirect.length > 0) {
-        prioritizePendingQueue();
-      }
       setWaveVersion((v) => v + 1);
-      if (pickedDirect.length > 0) {
-        pumpQueue();
-      }
-      return revealedMetaCount + pickedDirect.length;
+      return revealedMetaCount;
     },
     [
       persistCollectionSnapshot,
@@ -1586,9 +1575,11 @@ export function CuratorView({
 
   // Batch hydrate freshly loaded candidates against L1b IndexedDB audit_cache (0 bytes!):
   // - L1b cache hits reveal immediately with full verified QualityReports.
-  // - Non-CORS candidates (Wallhaven, Konachan, Cleveland) reveal via server-side metadata curation
-  //   with ZERO `/api/proxy` calls during background browse (on-demand 1:1 verify available in Lightbox).
-  // - Direct-CORS candidates (Wikimedia, NASA, Unsplash, Pexels) auto-audit 1:1 directly from upstream CDNs.
+  // - On initial load (`!isAppend`) when both non-CORS metadata candidates and direct-CORS
+  //   candidates coexist, give the first 6 direct-CORS candidates a brief (<=950ms, early-exit at >=4)
+  //   parallel CDN head-start so the Hero + first rows reveal together in true server-interleaved
+  //   multi-provider order (0 Wallhaven front-loading, 0 Vercel `/api/proxy` burn, 0 layout jump).
+  // - Remaining direct-CORS candidates continue verifying quietly in the background and append monotonically.
   const hydrateAndQueueBatch = useCallback(
     async (
       candidates: DiscoveryCandidate[],
@@ -1625,122 +1616,510 @@ export function CuratorView({
 
         if (signal.aborted || searchGenRef.current !== gen) return;
 
-        const updatesByUid = new Map<string, Partial<CuratedCardItem>>();
-        const uncachedDirect: Array<{ uid: string; score: number }> = [];
         const metadataRevealTarget = isAppend
           ? SCROLL_METADATA_REVEAL
           : INITIAL_METADATA_REVEAL;
-        let l1bPassedCount = 0;
-        let metadataRevealedCount = 0;
 
-        // Deterministic sequential pass preserves exact original candidate order & duplicate checks
+        const preRejectedByUid = new Map<string, Partial<CuratedCardItem>>();
+        const l1bEntriesByIdx = new Map<
+          number,
+          {
+            cand: DiscoveryCandidate;
+            cachedReport: QualityReport;
+            learningAdj: LearningRankingAdjustment;
+          }
+        >();
+        const metadataCandidatesByIdx = new Map<number, DiscoveryCandidate>();
+        const uncachedDirect: Array<{
+          idx: number;
+          uid: string;
+          cand: DiscoveryCandidate;
+          score: number;
+        }> = [];
+
+        // Pass 1: Partition candidates while preserving exact original server-interleaved indices.
+        // All server-vetted providers (ESA, NASA, Wikimedia, Blender Artists, Pexels, Unsplash,
+        // Pixabay, Flickr, Wallhaven, Konachan, Cleveland) reveal together in exact server
+        // round-robin order so no single provider front-loads Screen 1, while direct-CORS hosts
+        // auto-verify at 1:1 on Lightbox open (0 Vercel `/api/proxy` burn, 0 background stalls).
         for (let idx = 0; idx < evaluatedHits.length; idx++) {
           const { cand, cachedReport, learningAdj } = evaluatedHits[idx];
           const uid = cand.uid;
-          if (!cachedReport || !learningAdj) {
-            if (isDirectCorsUrl(cand.url)) {
-              uncachedDirect.push({
-                uid,
-                score: scoreQueuedCandidate(cand, idx),
-              });
-              continue;
-            }
 
-            // Non-CORS hosts (`wallhaven`, `konachan`, `cleveland`): pre-screen metadata and
-            // reveal smoothly without auto-proxying full-res files through Vercel `/api/proxy`.
-            const preCheck = checkMetadataPreScreen(cand, vp);
-            if (!preCheck.ok) {
-              updatesByUid.set(uid, {
-                status: "rejected",
-                rejectReason: preCheck.reason || "Did not match selected screen",
-              });
-              continue;
-            }
-
-            if (metadataRevealedCount < metadataRevealTarget) {
-              if (!revealedOrderRef.current.has(uid)) {
-                revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
-              }
-              updatesByUid.set(uid, {
-                curatedByMetadata: true,
-                rejectReason: undefined,
-              });
-              metadataRevealedCount++;
-            }
+          if (cachedReport && learningAdj) {
+            l1bEntriesByIdx.set(idx, { cand, cachedReport, learningAdj });
             continue;
           }
 
-          waveUidsRef.current.add(uid);
-
-          if (isEntryBlocked(blocklistRef.current, { uid, dhash: cachedReport.dhash })) {
-            updatesByUid.set(uid, {
+          const preCheck = checkMetadataPreScreen(cand, vp);
+          if (!preCheck.ok) {
+            preRejectedByUid.set(uid, {
               status: "rejected",
-              report: cachedReport,
-              rejectReason: "Matches a previously hidden wallpaper",
+              rejectReason: preCheck.reason || "Did not match selected screen",
             });
             continue;
           }
 
-          if (cachedReport.dhash && cachedReport.dhash !== "0000000000000000") {
-            const dup = seenDhashesRef.current.find(
-              (e) => e.uid !== uid && hammingDistance(e.dhash, cachedReport.dhash) <= 8
-            );
-            if (dup) {
+          if (metadataCandidatesByIdx.size < metadataRevealTarget) {
+            metadataCandidatesByIdx.set(idx, cand);
+          }
+        }
+
+        // Pass 2: On initial load with mixed non-CORS + direct-CORS candidates, launch the first 6
+        // direct-CORS candidates in parallel and wait up to 950ms (early-exit at >=4 verified) so
+        // the initial reveal preserves true server-interleaved multi-provider order.
+        type HeadStartOutcome =
+          | {
+              kind: "evaluated";
+              cand: DiscoveryCandidate;
+              report: QualityReport;
+              learningAdj: LearningRankingAdjustment;
+              blob: Blob;
+              previewBlob?: Blob;
+            }
+          | { kind: "error"; reason: string };
+
+        const headStartOutcomeByIdx = new Map<number, HeadStartOutcome>();
+        const shouldRunHeadStart =
+          !isAppend &&
+          vp.strict &&
+          metadataCandidatesByIdx.size > 0 &&
+          uncachedDirect.length > 0;
+
+        const headStartBatch = shouldRunHeadStart
+          ? uncachedDirect.slice(0, HEAD_START_DIRECT_COUNT)
+          : [];
+        const headStartUidSet = new Set(headStartBatch.map((item) => item.uid));
+
+        if (headStartBatch.length > 0) {
+          let headStartCommitted = false;
+          let headStartPassedCount = 0;
+          let headStartSettledCount = 0;
+          const barrierCheck: { fn: (() => void) | null } = { fn: null };
+
+          for (const item of headStartBatch) {
+            const { idx, uid, cand } = item;
+            inFlightSetRef.current.add(uid);
+            waveUidsRef.current.add(uid);
+            activeWorkersRef.current += 1;
+
+            void (async () => {
+              try {
+                const blob = await fetchCandidateBlob(cand.url, signal);
+                if (signal.aborted || searchGenRef.current !== gen) return;
+
+                const minDims = getCandidateMinDims(
+                  cand,
+                  vp.minResolution,
+                  vp.aspectRatio
+                );
+                const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
+                const targetProf: MediaProfile =
+                  vp.mediaProfile !== "auto"
+                    ? vp.mediaProfile
+                    : cand.provenance?.detectedProfile ?? resolvedProfileRef.current;
+                const learnedThresholds =
+                  await getLearnedThresholdsForProfile(targetProf);
+                if (signal.aborted || searchGenRef.current !== gen) return;
+
+                const { report, previewBlob } = await auditBlobWithPreviewInWorker(
+                  blob,
+                  {
+                    tone: vp.tone,
+                    strict: vp.strict,
+                    mediaProfile: vp.mediaProfile,
+                    query: vp.query,
+                    provenance: cand.provenance,
+                    minWidth: minDims.minWidth,
+                    minHeight: minDims.minHeight,
+                    minRatio: ratioBounds.minRatio,
+                    maxRatio: ratioBounds.maxRatio,
+                    learnedThresholds,
+                  }
+                );
+                if (signal.aborted || searchGenRef.current !== gen) return;
+
+                const mlPrefs = loadMlPrefs();
+                if (mlPrefs.aiVisionEnabled && !report.rejected) {
+                  try {
+                    const mlAi = await classifyBlobWithMl(blob, {
+                      modelMode: mlPrefs.modelMode,
+                    });
+                    if (signal.aborted || searchGenRef.current !== gen) return;
+                    report.mlAi = mlAi;
+                    const mlVerdict = evaluateMlAiVerdict(mlAi, {
+                      hasVerifiedCameraExif: Boolean(
+                        report.forensics?.camera || cand.provenance?.camera
+                      ),
+                      isPreAiEra: Boolean(
+                        report.forensics?.isPreAiExif ||
+                          cand.provenance?.isPreAiEra
+                      ),
+                    });
+                    if (mlVerdict.autoReject) {
+                      report.rejected = true;
+                      report.verdict = "rejected";
+                      report.rejectedByGate = "ml_ai";
+                      report.rejectReason =
+                        mlVerdict.note || "ML Vision detected likely AI generation";
+                    } else if (mlVerdict.caution && report.verdict !== "rejected") {
+                      report.verdict = "caution";
+                      if (mlVerdict.note) {
+                        report.hygieneNotes = [
+                          ...(report.hygieneNotes || []),
+                          mlVerdict.note,
+                        ];
+                      }
+                    }
+                  } catch {
+                    // Non-fatal: keep heuristic/forensic verdict if ML worker fails
+                  }
+                }
+
+                if (!isContextDependentRejection(report)) {
+                  void saveCachedAuditReport(cand.uid, report);
+                }
+
+                if (headStartCommitted) {
+                  await applyQualityReportToCard(
+                    uid,
+                    cand,
+                    report,
+                    gen,
+                    vp,
+                    blob,
+                    previewBlob
+                  );
+                  return;
+                }
+
+                const learningAdj = await evaluateCandidateWithLearning(
+                  cand,
+                  report
+                );
+                if (signal.aborted || searchGenRef.current !== gen) return;
+
+                if (headStartCommitted) {
+                  await applyQualityReportToCard(
+                    uid,
+                    cand,
+                    report,
+                    gen,
+                    vp,
+                    blob,
+                    previewBlob
+                  );
+                  return;
+                }
+
+                headStartOutcomeByIdx.set(idx, {
+                  kind: "evaluated",
+                  cand,
+                  report,
+                  learningAdj,
+                  blob,
+                  previewBlob,
+                });
+
+                const constraint = checkCachedReportAgainstConstraints(report, {
+                  minWidth: minDims.minWidth,
+                  minHeight: minDims.minHeight,
+                  minRatio: ratioBounds.minRatio,
+                  maxRatio: ratioBounds.maxRatio,
+                  tone: vp.tone,
+                });
+                const isBlockedNow = isEntryBlocked(blocklistRef.current, {
+                  uid: cand.uid,
+                  dhash: report.dhash,
+                });
+                if (constraint.ok && !learningAdj.entityAutoReject && !isBlockedNow) {
+                  headStartPassedCount += 1;
+                }
+              } catch (err) {
+                if (signal.aborted || searchGenRef.current !== gen) return;
+                const msg =
+                  err instanceof Error ? err.message : "Could not verify image";
+                if (headStartCommitted) {
+                  updateCardByUid(uid, (c) => ({
+                    ...c,
+                    status: "error",
+                    rejectReason: msg,
+                  }));
+                  if (viewModeRef.current === "collection" && !loadingRef.current) {
+                    persistCollectionSnapshot();
+                  }
+                } else {
+                  headStartOutcomeByIdx.set(idx, { kind: "error", reason: msg });
+                }
+              } finally {
+                headStartSettledCount += 1;
+                barrierCheck.fn?.();
+                if (searchGenRef.current === gen) {
+                  inFlightSetRef.current.delete(uid);
+                  activeWorkersRef.current = Math.max(
+                    0,
+                    activeWorkersRef.current - 1
+                  );
+                  if (headStartCommitted) {
+                    pumpQueue();
+                  }
+                }
+              }
+            })();
+          }
+
+          // Bounded head-start race (max 950ms, early exit at >=4 passed or all settled, abort-safe)
+          await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              window.clearTimeout(timerId);
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            };
+            const onAbort = () => finish();
+            const timerId = window.setTimeout(finish, HEAD_START_TIMEOUT_MS);
+            signal.addEventListener("abort", onAbort, { once: true });
+            const check = () => {
+              if (
+                headStartPassedCount >= HEAD_START_EARLY_PASS_TARGET ||
+                headStartSettledCount >= headStartBatch.length
+              ) {
+                finish();
+              }
+            };
+            barrierCheck.fn = check;
+            check();
+          });
+
+          headStartCommitted = true;
+          barrierCheck.fn = null;
+
+          if (signal.aborted || searchGenRef.current !== gen) return;
+        }
+
+        // Pass 3: Single deterministic sequential commit in exact server-interleaved candidate order
+        const updatesByUid = new Map<string, Partial<CuratedCardItem>>(
+          preRejectedByUid
+        );
+        let l1bPassedCount = 0;
+        let headStartBlobsStored = 0;
+
+        for (let idx = 0; idx < evaluatedHits.length; idx++) {
+          const { cand } = evaluatedHits[idx];
+          const uid = cand.uid;
+
+          const l1b = l1bEntriesByIdx.get(idx);
+          if (l1b) {
+            const { cachedReport, learningAdj } = l1b;
+            waveUidsRef.current.add(uid);
+
+            if (
+              isEntryBlocked(blocklistRef.current, {
+                uid,
+                dhash: cachedReport.dhash,
+              })
+            ) {
               updatesByUid.set(uid, {
                 status: "rejected",
                 report: cachedReport,
-                rejectReason: "Near-duplicate of another result",
+                rejectReason: "Matches a previously hidden wallpaper",
               });
               continue;
             }
-          }
 
-          const minDims = getCandidateMinDims(cand, vp.minResolution, vp.aspectRatio);
-          const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
-          const constraint = checkCachedReportAgainstConstraints(cachedReport, {
-            minWidth: minDims.minWidth,
-            minHeight: minDims.minHeight,
-            minRatio: ratioBounds.minRatio,
-            maxRatio: ratioBounds.maxRatio,
-            tone: vp.tone,
-          });
+            if (
+              cachedReport.dhash &&
+              cachedReport.dhash !== "0000000000000000"
+            ) {
+              const dup = seenDhashesRef.current.find(
+                (e) =>
+                  e.uid !== uid && hammingDistance(e.dhash, cachedReport.dhash) <= 8
+              );
+              if (dup) {
+                updatesByUid.set(uid, {
+                  status: "rejected",
+                  report: cachedReport,
+                  rejectReason: "Near-duplicate of another result",
+                });
+                continue;
+              }
+            }
 
-          if (!constraint.ok || learningAdj.entityAutoReject) {
+            const minDims = getCandidateMinDims(
+              cand,
+              vp.minResolution,
+              vp.aspectRatio
+            );
+            const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
+            const constraint = checkCachedReportAgainstConstraints(cachedReport, {
+              minWidth: minDims.minWidth,
+              minHeight: minDims.minHeight,
+              minRatio: ratioBounds.minRatio,
+              maxRatio: ratioBounds.maxRatio,
+              tone: vp.tone,
+            });
+
+            if (!constraint.ok || learningAdj.entityAutoReject) {
+              updatesByUid.set(uid, {
+                status: "rejected",
+                report: cachedReport,
+                learningAdj,
+                rejectReason: learningAdj.entityAutoReject
+                  ? learningAdj.entityCautionNote ||
+                    "Blocked by learned uploader reputation"
+                  : constraint.reason || "Did not pass quality verification",
+              });
+              continue;
+            }
+
+            if (
+              cachedReport.dhash &&
+              cachedReport.dhash !== "0000000000000000"
+            ) {
+              seenDhashesRef.current.push({ uid, dhash: cachedReport.dhash });
+            }
+
+            if (!revealedOrderRef.current.has(uid)) {
+              revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+            }
+
+            const nextStatus =
+              cachedReport.verdict === "caution" ||
+              Boolean(learningAdj.entityCautionNote)
+                ? "caution"
+                : "verified";
+
             updatesByUid.set(uid, {
-              status: "rejected",
+              status: nextStatus,
               report: cachedReport,
               learningAdj,
-              rejectReason: learningAdj.entityAutoReject
-                ? learningAdj.entityCautionNote ||
-                  "Blocked by learned uploader reputation"
-                : constraint.reason || "Did not pass quality verification",
+              rejectReason: undefined,
+            });
+            l1bPassedCount++;
+            continue;
+          }
+
+          const headStartOutcome = headStartOutcomeByIdx.get(idx);
+          if (headStartOutcome) {
+            if (headStartOutcome.kind === "error") {
+              updatesByUid.set(uid, {
+                status: "error",
+                rejectReason: headStartOutcome.reason,
+              });
+              continue;
+            }
+
+            const { report, learningAdj, blob, previewBlob } = headStartOutcome;
+            if (
+              isEntryBlocked(blocklistRef.current, { uid, dhash: report.dhash })
+            ) {
+              updatesByUid.set(uid, {
+                status: "rejected",
+                report,
+                rejectReason: "Matches a previously hidden wallpaper",
+              });
+              continue;
+            }
+
+            if (report.dhash && report.dhash !== "0000000000000000") {
+              const dup = seenDhashesRef.current.find(
+                (e) => e.uid !== uid && hammingDistance(e.dhash, report.dhash) <= 8
+              );
+              if (dup) {
+                updatesByUid.set(uid, {
+                  status: "rejected",
+                  report,
+                  rejectReason: "Near-duplicate of another result",
+                });
+                continue;
+              }
+            }
+
+            const minDims = getCandidateMinDims(
+              cand,
+              vp.minResolution,
+              vp.aspectRatio
+            );
+            const ratioBounds = ASPECT_RATIO_BOUNDS[vp.aspectRatio];
+            const constraint = checkCachedReportAgainstConstraints(report, {
+              minWidth: minDims.minWidth,
+              minHeight: minDims.minHeight,
+              minRatio: ratioBounds.minRatio,
+              maxRatio: ratioBounds.maxRatio,
+              tone: vp.tone,
+            });
+
+            if (!constraint.ok || learningAdj.entityAutoReject) {
+              updatesByUid.set(uid, {
+                status: "rejected",
+                report,
+                learningAdj,
+                rejectReason: learningAdj.entityAutoReject
+                  ? learningAdj.entityCautionNote ||
+                    "Blocked by learned uploader reputation"
+                  : constraint.reason || "Did not pass quality verification",
+              });
+              continue;
+            }
+
+            if (report.dhash && report.dhash !== "0000000000000000") {
+              seenDhashesRef.current.push({ uid, dhash: report.dhash });
+            }
+
+            // Cache top head-start full-res blobs cleanly within the 5-entry LRU cap (zero premature eviction)
+            let objectUrl: string | undefined;
+            if (headStartBlobsStored < MAX_BLOB_LRU) {
+              objectUrl = putBlobInLru(uid, blob);
+              headStartBlobsStored++;
+            }
+            const previewUrl = previewBlob
+              ? putPreviewInLru(uid, previewBlob)
+              : undefined;
+
+            if (!revealedOrderRef.current.has(uid)) {
+              revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+            }
+
+            const nextStatus =
+              report.verdict === "caution" ||
+              Boolean(learningAdj.entityCautionNote)
+                ? "caution"
+                : "verified";
+
+            updatesByUid.set(uid, {
+              status: nextStatus,
+              report,
+              learningAdj,
+              ...(objectUrl ? { objectUrl } : {}),
+              ...(previewUrl ? { previewUrl } : {}),
+              rejectReason: undefined,
             });
             continue;
           }
 
-          if (cachedReport.dhash && cachedReport.dhash !== "0000000000000000") {
-            seenDhashesRef.current.push({ uid, dhash: cachedReport.dhash });
+          if (headStartUidSet.has(uid)) {
+            // Still auditing in background past 950ms; will append monotonically when done
+            updatesByUid.set(uid, {
+              status: "verifying",
+              rejectReason: undefined,
+            });
+            continue;
           }
 
-          if (!revealedOrderRef.current.has(uid)) {
-            revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+          if (metadataCandidatesByIdx.has(idx)) {
+            if (!revealedOrderRef.current.has(uid)) {
+              revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
+            }
+            updatesByUid.set(uid, {
+              curatedByMetadata: true,
+              rejectReason: undefined,
+            });
           }
-
-          const nextStatus =
-            cachedReport.verdict === "caution" || Boolean(learningAdj.entityCautionNote)
-              ? "caution"
-              : "verified";
-
-          updatesByUid.set(uid, {
-            status: nextStatus,
-            report: cachedReport,
-            learningAdj,
-            rejectReason: undefined,
-          });
-          l1bPassedCount++;
         }
 
-        // Single atomic commit of all L1b-hydrated & metadata-curated cards in exact candidate order
+        // Single atomic commit of all L1b-hydrated, head-start verified & metadata-curated cards in exact interleaved order
         if (updatesByUid.size > 0) {
           const applyMap = (list: CuratedCardItem[]) =>
             list.map((c) => {
@@ -1751,14 +2130,27 @@ export function CuratorView({
           setCards(applyMap);
         }
 
-        const directBatchTarget = isAppend ? SCROLL_VERIFY_BATCH : INITIAL_VERIFY_BATCH;
-        const neededDirect = Math.max(0, directBatchTarget - l1bPassedCount);
+        const remainingDirect = uncachedDirect.filter(
+          (item) => !headStartUidSet.has(item.uid)
+        );
+        const directBatchTarget = isAppend
+          ? SCROLL_VERIFY_BATCH
+          : INITIAL_VERIFY_BATCH;
+        const neededDirect = Math.max(
+          0,
+          directBatchTarget - l1bPassedCount - headStartBatch.length
+        );
 
-        uncachedDirect.sort((a, b) => b.score - a.score);
-        const initialSlice = uncachedDirect.slice(0, neededDirect).map((x) => x.uid);
+        remainingDirect.sort((a, b) => b.score - a.score);
+        const initialSlice = remainingDirect
+          .slice(0, neededDirect)
+          .map((x) => x.uid);
 
         for (const uid of initialSlice) {
-          if (!pendingQueueRef.current.includes(uid) && !inFlightSetRef.current.has(uid)) {
+          if (
+            !pendingQueueRef.current.includes(uid) &&
+            !inFlightSetRef.current.has(uid)
+          ) {
             pendingQueueRef.current.push(uid);
           }
           waveUidsRef.current.add(uid);
@@ -1788,10 +2180,14 @@ export function CuratorView({
       }
     },
     [
+      applyQualityReportToCard,
       persistCollectionSnapshot,
       prioritizePendingQueue,
       pumpQueue,
+      putBlobInLru,
+      putPreviewInLru,
       scoreQueuedCandidate,
+      updateCardByUid,
     ]
   );
 
@@ -2404,8 +2800,13 @@ export function CuratorView({
           setCards(freshItems);
         }
 
-        // Persist the loaded / appended collection view immediately (updated again once hydration finishes)
-        if (opts.mode === "collection" && cardsRef.current.length > 0) {
+        // Persist the loaded / appended collection view immediately when strict hydration won't run
+        // (when strict=true, hydrateAndQueueBatch persists once the interleaved initial wave commits)
+        if (
+          opts.mode === "collection" &&
+          cardsRef.current.length > 0 &&
+          (!opts.strict || mergedCandidates.length === 0)
+        ) {
           const feedSnapshotKey = buildViewSnapshotKey({
             collectionId: opts.collectionId,
             aspectRatio: opts.aspect,
@@ -4465,7 +4866,7 @@ export function CuratorView({
       if (
         strictVerify &&
         item.status === "pending" &&
-        !item.curatedByMetadata &&
+        !item.report &&
         isDirectCorsUrl(item.candidate.url)
       ) {
         enqueueUid(item.candidate.uid, true);
@@ -4571,9 +4972,25 @@ export function CuratorView({
     onRecentSearchesChange?.(loadRecentSearches());
   }, [onRecentSearchesChange]);
 
-  // Clear card hover accent when switching tabs, moods, or view modes
+  // Clear card & hero accents and scroll dock state when switching tabs, moods, or view modes
   useEffect(() => {
     setHoveredAccentHex(null);
+    setHeroAccentHex(null);
+  }, [activeTab, activeCollectionId, viewMode]);
+
+  // Passive scroll listener for the floating bottom-right Quick Dock (scrollTop > 520)
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const syncDock = () => {
+      const next = container.scrollTop > 520;
+      setShowScrollDock((prev) => (prev === next ? prev : next));
+    };
+    syncDock();
+    container.addEventListener("scroll", syncDock, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", syncDock);
+    };
   }, [activeTab, activeCollectionId, viewMode]);
 
   // Dedicated 'R' keyboard shortcut to trigger Shuffle fresh deal (no conflict with existing shortcuts)
@@ -4614,6 +5031,88 @@ export function CuratorView({
 
   const auroraPalette = CATEGORY_AURORA_PALETTES[activeTab];
   const isBentoAspect = aspectRatio === "16:9" || aspectRatio === "16:10";
+  const showHeroSkeleton = aspectRatio !== "9:19.5" && viewMode === "collection";
+
+  // Select up to 4 diverse showcase items from the top 10 visible cards for the Cinema Hero Theater
+  // and exclude them cleanly from the gallery grid below (zero duplicates, zero slide-switch grid jump).
+  const { showHeroSpotlight, heroItems, gridCards } = useMemo(() => {
+    const canShowHero =
+      viewMode === "collection" &&
+      aspectRatio !== "9:19.5" &&
+      visibleCards.length >= 4;
+
+    if (!canShowHero) {
+      return {
+        showHeroSpotlight: false,
+        heroItems: [] as CuratedCardItem[],
+        gridCards: visibleCards,
+      };
+    }
+
+    const targetHeroCount = visibleCards.length >= 8 ? 4 : 1;
+    const pool = visibleCards.slice(0, Math.min(10, visibleCards.length));
+    const picked: CuratedCardItem[] = [];
+    const seenProviders = new Set<ProviderId>();
+    const seenUids = new Set<string>();
+
+    // Pass 1: prefer distinct providers among the top 10 so Hero Theater showcases multi-source curation
+    for (const item of pool) {
+      if (picked.length >= targetHeroCount) break;
+      if (!seenProviders.has(item.candidate.provider)) {
+        seenProviders.add(item.candidate.provider);
+        seenUids.add(item.candidate.uid);
+        picked.push(item);
+      }
+    }
+
+    // Pass 2: fill any remaining slots up to targetHeroCount in top-of-feed order
+    for (const item of pool) {
+      if (picked.length >= targetHeroCount) break;
+      if (!seenUids.has(item.candidate.uid)) {
+        seenUids.add(item.candidate.uid);
+        picked.push(item);
+      }
+    }
+
+    // Prefer a crisp high-resolution hero as default slide 0 when available
+    if (picked.length > 1) {
+      const isCrispHero = (it: CuratedCardItem) =>
+        Boolean(it.objectUrl || it.previewUrl) ||
+        it.candidate.provider !== "wallhaven";
+      if (!isCrispHero(picked[0])) {
+        const crispIdx = picked.findIndex(isCrispHero);
+        if (crispIdx > 0) {
+          const [crisp] = picked.splice(crispIdx, 1);
+          picked.unshift(crisp);
+        }
+      }
+    }
+
+    const heroUidSet = new Set(picked.map((it) => it.candidate.uid));
+    const remaining = visibleCards.filter(
+      (it) => !heroUidSet.has(it.candidate.uid)
+    );
+
+    return {
+      showHeroSpotlight: true,
+      heroItems: picked,
+      gridCards: remaining,
+    };
+  }, [aspectRatio, viewMode, visibleCards]);
+
+  const handleDockShuffle = useCallback(() => {
+    if (loading || loadingMore || shuffling) return;
+    setDockShuffleSpin(true);
+    window.setTimeout(() => setDockShuffleSpin(false), 480);
+    if (Date.now() - lastShuffleAtRef.current >= SHUFFLE_DEBOUNCE_MS) {
+      setShuffleSignal((s) => s + 1);
+    }
+    handleShuffle();
+  }, [handleShuffle, loading, loadingMore, shuffling]);
+
+  const handleScrollToTop = useCallback(() => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
   return (
     <div
@@ -4640,7 +5139,12 @@ export function CuratorView({
         />
         <div
           className="wr-aurora-orb wr-aurora-orb-3"
-          style={{ backgroundColor: hoveredAccentHex ?? auroraPalette[2] }}
+          style={{
+            backgroundColor:
+              hoveredAccentHex ??
+              (showHeroSpotlight ? heroAccentHex : null) ??
+              auroraPalette[2],
+          }}
         />
       </div>
 
@@ -4766,161 +5270,137 @@ export function CuratorView({
           </div>
         )}
 
-        {/* Subtle Unboxed Whisper Curation Status Row Above Row 1 */}
+        {/* Ultra-Clean Minimal Glass Status Pill Above Gallery */}
         {loading ? (
           <div
             role="status"
             aria-live="polite"
-            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[var(--ink-secondary)] sm:h-6"
+            className="mb-3 flex min-h-7 items-center justify-between gap-3"
           >
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="wr-glass-pill inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]">
               <span
                 aria-hidden="true"
                 className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
               />
-              <span className="truncate">Finding high-resolution candidates…</span>
+              <span>Curating…</span>
             </div>
           </div>
         ) : strictVerify && isAuditing ? (
           <div
             role="status"
             aria-live="polite"
-            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[var(--ink-secondary)] sm:h-6"
+            className="mb-3 flex min-h-7 items-center justify-between gap-3"
           >
             <div
               title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
-              className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
+              className="wr-glass-pill inline-flex max-w-full items-center gap-2 rounded-full px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]"
             >
-              <span className="inline-flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
-                />
-                <span className="sm:hidden">Verifying at 1:1</span>
-                <span className="hidden sm:inline">
-                  Checking wallpapers at 1:1 for sharpness &amp; authenticity
-                </span>
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
+              />
+              <span className="shrink-0 font-medium text-[var(--ink-primary)]">
+                1:1 Live
               </span>
               <span aria-hidden="true" className="text-[var(--ink-faint)]">
                 ·
               </span>
-              <span className="font-mono-tabular text-[var(--ink-primary)]">
+              <span className="font-mono-tabular shrink-0 text-[var(--ink-primary)]">
                 {visibleCards.length} ready
               </span>
-              {rejectedCards.length > 0 && (
+              {waveTarget > 0 && (
                 <>
                   <span aria-hidden="true" className="text-[var(--ink-faint)]">
                     ·
                   </span>
-                  <span className="font-mono-tabular text-[var(--ink-muted)]">
-                    {rejectedCards.length} filtered out
+                  <span className="font-mono-tabular shrink-0 text-[var(--ink-muted)]">
+                    {auditedInWave}/{waveTarget}
                   </span>
                 </>
               )}
             </div>
-            {waveTarget > 0 && (
-              <span className="font-mono-tabular shrink-0 text-[11.5px] text-[var(--ink-muted)]">
-                {auditedInWave} / {waveTarget}
-              </span>
-            )}
           </div>
         ) : visibleCards.length > 0 ? (
-          <div className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[var(--ink-muted)] sm:h-6">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <span
+          <div className="mb-3 flex min-h-7 items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
                 title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
-                className="cursor-default"
+                className="wr-glass-pill inline-flex cursor-default items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]"
               >
-                {strictVerify ? (
-                  <>
-                    <span className="font-mono-tabular text-[var(--ink-secondary)]">
-                      {visibleCards.length}
-                    </span>{" "}
-                    verified
-                  </>
-                ) : (
-                  <>
-                    Showing{" "}
-                    <span className="font-mono-tabular text-[var(--ink-secondary)]">
-                      {visibleCards.length}
-                    </span>
-                  </>
-                )}
-              </span>
+                <span className="font-mono-tabular font-medium text-[var(--ink-primary)]">
+                  {visibleCards.length}
+                </span>
+                <span>curated</span>
+              </div>
               {rejectedCards.length > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-[var(--ink-faint)]">
-                    ·
-                  </span>
-                  <span className="font-mono-tabular">
-                    {rejectedCards.length} filtered out
-                  </span>
-                  <span aria-hidden="true" className="text-[var(--ink-faint)]">
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    aria-expanded={showSkippedDrawer}
-                    onClick={() => setShowSkippedDrawer((v) => !v)}
-                    className="text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                  >
-                    {showSkippedDrawer ? "Hide review" : "Review"}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  aria-expanded={showSkippedDrawer}
+                  onClick={() => setShowSkippedDrawer((v) => !v)}
+                  className="text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  {showSkippedDrawer
+                    ? "Hide skipped"
+                    : `Review skipped (${rejectedCards.length})`}
+                </button>
               )}
             </div>
             {loadingMore && (
-              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)]">
+              <div className="wr-glass-pill inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]">
                 <span
                   aria-hidden="true"
                   className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
                 />
                 <span>Finding more…</span>
-              </span>
+              </div>
             )}
           </div>
         ) : null}
 
-        {/* Initial Calm Frosted Glass Placeholders (fetching API or initial 1:1 wave before first reveal) */}
+        {/* Initial Prismatic Liquid-Glass Shimmer Skeletons (Hero + Grid) */}
         {loading || (strictVerify && isAuditing && visibleCards.length === 0) ? (
-          <div
-            aria-label="Preparing verified wallpapers"
-            className={`grid w-full min-w-0 grid-flow-dense ${
-              aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
-            } ${gridColsClass(aspectRatio)}`}
-          >
-            {Array.from({ length: aspectRatio === "21:9" ? 6 : 9 }).map((_, idx) => {
-              const isHeroSkeleton = idx === 0 && isBentoAspect;
-              return (
-                <div
-                  key={idx}
-                  className={`relative min-w-0 animate-pulse overflow-hidden bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] motion-reduce:animate-none ${
-                    isHeroSkeleton
-                      ? "rounded-[10px] sm:col-span-2 lg:col-span-2 lg:row-span-2"
-                      : "rounded-[8px]"
-                  }`}
-                >
+          <div aria-label="Preparing verified wallpapers" className="w-full min-w-0">
+            {showHeroSkeleton && (
+              <div
+                aria-hidden="true"
+                className="wr-shimmer relative mb-5 aspect-[16/10] w-full overflow-hidden rounded-[18px] bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] sm:mb-7 sm:aspect-[21/9] sm:rounded-[22px] lg:max-h-[500px]"
+              />
+            )}
+            <div
+              className={`grid w-full min-w-0 grid-flow-dense ${
+                aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
+              } ${gridColsClass(aspectRatio)}`}
+            >
+              {Array.from({ length: aspectRatio === "21:9" ? 6 : 9 }).map((_, idx) => {
+                const isBentoSkeleton =
+                  !showHeroSkeleton && idx === 0 && isBentoAspect;
+                return (
                   <div
-                    className={
-                      isHeroSkeleton
-                        ? `h-full ${aspectCardClass(aspectRatio)} lg:aspect-auto lg:h-full`
-                        : aspectCardClass(aspectRatio)
-                    }
+                    key={idx}
+                    className={`wr-shimmer relative min-w-0 overflow-hidden bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] ${
+                      isBentoSkeleton
+                        ? "rounded-[14px] sm:col-span-2 lg:col-span-2 lg:row-span-2"
+                        : "rounded-[12px]"
+                    }`}
                   >
-                    {isHeroSkeleton && (
-                      <div
-                        aria-hidden="true"
-                        className={`hidden w-full lg:block ${aspectCardClass(aspectRatio)}`}
-                      />
-                    )}
                     <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-[var(--border-subtle)] to-transparent opacity-60"
-                    />
+                      className={
+                        isBentoSkeleton
+                          ? `h-full ${aspectCardClass(aspectRatio)} lg:aspect-auto lg:h-full`
+                          : aspectCardClass(aspectRatio)
+                      }
+                    >
+                      {isBentoSkeleton && (
+                        <div
+                          aria-hidden="true"
+                          className={`hidden w-full lg:block ${aspectCardClass(aspectRatio)}`}
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         ) : !isAuditing && visibleCards.length === 0 ? (
           error ? (
@@ -4991,13 +5471,28 @@ export function CuratorView({
           })()
         ) : (
           <>
-            {/* Zero-Chrome Aspect-Locked Bento Gallery Grid (Verified-First Monotonic Streaming) */}
+            {/* Flagship Cinema Spotlight Hero Theater (Living Spatial Ambient Bleed) */}
+            {showHeroSpotlight && heroItems.length > 0 && (
+              <HeroSpotlight
+                items={heroItems}
+                aspectRatio={aspectRatio}
+                pinnedUids={pinnedUids}
+                downloadingUid={downloadingUid}
+                getCardRef={getCardRefCallback}
+                onActiveAccent={setHeroAccentHex}
+                onOpen={openCardLightbox}
+                onSave={handleSaveCard}
+                onDownload={handleDownloadFromCard}
+              />
+            )}
+
+            {/* Zero-Chrome Architectural Bento Gallery Grid (Museum Spotlight Hover Dimming) */}
             <div
-              className={`grid w-full min-w-0 grid-flow-dense ${
+              className={`wr-gallery-grid grid w-full min-w-0 grid-flow-dense ${
                 aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
               } ${gridColsClass(aspectRatio)}`}
             >
-              {visibleCards.map((item, idx) => (
+              {gridCards.map((item, idx) => (
                 <WallpaperCard
                   key={item.candidate.uid}
                   item={item}
@@ -5005,7 +5500,13 @@ export function CuratorView({
                   isPinned={pinnedUids.has(item.candidate.uid)}
                   isDownloading={downloadingUid === item.candidate.uid}
                   eager={idx < 6}
-                  featured={idx === 0 && isBentoAspect && visibleCards.length >= 3}
+                  featured={
+                    isBentoAspect &&
+                    (showHeroSpotlight
+                      ? (idx === 3 && gridCards.length >= 6) ||
+                        (idx === 11 && gridCards.length >= 14)
+                      : idx === 0 && gridCards.length >= 3)
+                  }
                   index={idx}
                   onHoverAccent={setHoveredAccentHex}
                   cardRef={getCardRefCallback(item.candidate.uid)}
@@ -5017,7 +5518,7 @@ export function CuratorView({
                 />
               ))}
 
-              {/* Up to 3 quiet glass trailing placeholder frames while active 1:1 wave streams in */}
+              {/* Up to 3 prismatic liquid-glass trailing shimmer frames while active 1:1 wave streams in */}
               {strictVerify &&
                 isAuditing &&
                 Array.from({
@@ -5032,14 +5533,9 @@ export function CuratorView({
                   <div
                     key={`trailing-ph-${idx}`}
                     aria-hidden="true"
-                    className="relative min-w-0 animate-pulse overflow-hidden rounded-[8px] bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] motion-reduce:animate-none"
+                    className="wr-shimmer relative min-w-0 overflow-hidden rounded-[12px] bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)]"
                   >
-                    <div className={aspectCardClass(aspectRatio)}>
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-[var(--border-subtle)] to-transparent opacity-60"
-                      />
-                    </div>
+                    <div className={aspectCardClass(aspectRatio)} />
                   </div>
                 ))}
             </div>
@@ -5126,6 +5622,43 @@ export function CuratorView({
         )}
       </main>
 
+      {/* Floating Bottom-Right Quick Dock on Scroll (Shuffle + Back to Top) */}
+      <div
+        aria-hidden={!showScrollDock || Boolean(lightboxItem) || visibleCards.length === 0}
+        className={`wr-glass-pill fixed right-5 bottom-5 z-30 flex items-center gap-1 rounded-full p-1.5 shadow-[0_14px_38px_rgba(0,0,0,0.42)] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          showScrollDock && !lightboxItem && visibleCards.length > 0
+            ? "pointer-events-auto translate-y-0 opacity-100"
+            : "pointer-events-none translate-y-3 opacity-0"
+        }`}
+      >
+        <button
+          type="button"
+          tabIndex={showScrollDock && !lightboxItem ? 0 : -1}
+          disabled={loading || loadingMore || shuffling}
+          aria-label="Shuffle wallpapers"
+          title="Shuffle (R)"
+          onClick={handleDockShuffle}
+          className="wr-press-sm flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-[transform,background-color,color] duration-150 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]"
+        >
+          <Shuffle
+            className={`h-4 w-4 ${dockShuffleSpin || shuffling ? "wr-spin-once" : ""}`}
+          />
+        </button>
+
+        <span aria-hidden="true" className="h-4 w-px bg-[var(--border-subtle)]" />
+
+        <button
+          type="button"
+          tabIndex={showScrollDock && !lightboxItem ? 0 : -1}
+          aria-label="Back to top"
+          title="Back to top"
+          onClick={handleScrollToTop}
+          className="wr-press-sm flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-[transform,background-color,color] duration-150 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]"
+        >
+          <ArrowUp className="h-4 w-4" />
+        </button>
+      </div>
+
       {/* Full-Screen Viewing Room Lightbox */}
       {lightboxItem && (
         <WallpaperLightbox
@@ -5145,7 +5678,7 @@ export function CuratorView({
               if (
                 strictVerify &&
                 prevItem.status === "pending" &&
-                !prevItem.curatedByMetadata &&
+                !prevItem.report &&
                 isDirectCorsUrl(prevItem.candidate.url)
               ) {
                 enqueueUid(prevItem.candidate.uid, true);
@@ -5162,7 +5695,7 @@ export function CuratorView({
               if (
                 strictVerify &&
                 nextItem.status === "pending" &&
-                !nextItem.curatedByMetadata &&
+                !nextItem.report &&
                 isDirectCorsUrl(nextItem.candidate.url)
               ) {
                 enqueueUid(nextItem.candidate.uid, true);

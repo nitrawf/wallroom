@@ -85,7 +85,7 @@ export const CURATED_COLOR_SWATCHES: readonly CuratedColorSwatch[] = [
 ] as const;
 
 // ---------------------------------------------------------------------------
-// Complete Provider-Verified Curated Mood Catalog (Zero-Key Sources Only)
+// Complete Provider-Verified Curated Mood Catalog (Unsplash Strictly Excluded)
 // ---------------------------------------------------------------------------
 
 export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
@@ -100,7 +100,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "misty mountains",
       profile: "photo",
       tone: "dark",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -112,7 +112,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "misty mountains",
       profile: "photo",
       tone: "dark",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -124,7 +124,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "tokyo night rain",
       profile: "photo",
       tone: "dark",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -161,7 +161,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "digital",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels"],
     },
   },
   {
@@ -186,7 +186,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "modern architecture",
       profile: "photo",
       tone: "light",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
 
@@ -201,7 +201,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "",
       profile: "photo",
       tone: "any",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr", "esa"],
     },
   },
   {
@@ -213,7 +213,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "misty mountains",
       profile: "photo",
       tone: "dark",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -225,7 +225,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "concrete architecture",
       profile: "photo",
       tone: "any",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -237,7 +237,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "tokyo night street",
       profile: "photo",
       tone: "dark",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -249,7 +249,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "desert dunes",
       profile: "photo",
       tone: "any",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -261,7 +261,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "misty forest",
       profile: "photo",
       tone: "dark",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -273,7 +273,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "aerial ocean",
       profile: "photo",
       tone: "any",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
   {
@@ -298,7 +298,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "photo",
       tone: "dark",
       colorHex: "#000000",
-      sources: ["wallhaven", "wikimedia"],
+      sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"],
     },
   },
 
@@ -523,7 +523,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "",
       profile: "digital",
       tone: "any",
-      sources: ["wallhaven", "blenderartists"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -535,7 +535,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "3d abstract",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven", "blenderartists"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -547,7 +547,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "minimalism landscape",
       profile: "digital",
       tone: "any",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -559,7 +559,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "sci-fi architecture",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven", "blenderartists"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -571,7 +571,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "minimalism geometric",
       profile: "digital",
       tone: "any",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -583,7 +583,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "synthwave landscape",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -595,7 +595,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "digital art landscape",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven", "blenderartists"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
   {
@@ -607,7 +607,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "minimalism gradient",
       profile: "digital",
       tone: "any",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
     },
   },
 
@@ -623,7 +623,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "digital",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels", "esa"],
     },
   },
   {
@@ -636,7 +636,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "digital",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels"],
     },
   },
   {
@@ -662,7 +662,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "digital",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists", "pexels"],
     },
   },
   {
@@ -675,7 +675,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "photo",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "pexels", "wikimedia"],
     },
   },
   {
@@ -688,7 +688,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "anime",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "konachan"],
     },
   },
   {
@@ -701,7 +701,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "photo",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "pexels", "wikimedia"],
     },
   },
   {
@@ -714,7 +714,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       profile: "photo",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "pexels", "wikimedia"],
     },
   },
 ] as const;

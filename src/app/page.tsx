@@ -1021,7 +1021,10 @@ export default function WallroomPage() {
   }, [activeItem, harmonize, showToast, theme.id, theme.palette]);
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <div className="relative flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      {/* Matte studio film-grain overlay preventing 8-bit gradient banding */}
+      <div aria-hidden="true" className="wr-grain-overlay" />
+
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -1202,7 +1205,7 @@ export default function WallroomPage() {
           <div
             key={toast.id}
             role="status"
-            className="wr-popover-enter pointer-events-auto flex max-w-[94vw] flex-wrap items-center gap-2 rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)] shadow-[var(--popover-shadow)] backdrop-blur-md"
+            className="wr-popover-enter wr-glass-dock pointer-events-auto flex max-w-[94vw] flex-wrap items-center gap-2 rounded-[14px] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)] shadow-[var(--popover-shadow)]"
           >
             <span className="text-[var(--ink-primary)]">{toast.message}</span>
             {toast.reasonUpgrades && (

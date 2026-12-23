@@ -226,7 +226,7 @@ function createFakeStorage(): Storage {
 describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
   const VALID_PROFILES = new Set<MediaProfile>(["photo", "anime", "art", "digital"]);
   const VALID_TONES = new Set<ToneFilter>(["any", "dark", "oled", "light"]);
-  const ZERO_KEY_PROVIDERS = new Set<ProviderId>([
+  const CURATED_ALLOWED_PROVIDERS = new Set<ProviderId>([
     "wallhaven",
     "wikimedia",
     "nasa",
@@ -234,6 +234,9 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
     "blenderartists",
     "cleveland",
     "konachan",
+    "pexels",
+    "pixabay",
+    "flickr",
   ]);
 
   it("defines all 6 interest tabs in exact order without an Auto browse tab", () => {
@@ -266,7 +269,7 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
     expect(getInterestTabLabel("oled")).toBe("OLED Black");
   });
 
-  it("contains all curated collections per tab with valid profiles, unique IDs, and ZERO keyed sources", () => {
+  it("contains all curated collections per tab with valid profiles, unique IDs, multi-provider diversity, and ZERO Unsplash burn", () => {
     const expectedCounts: Record<InterestTabId, number> = {
       "for-you": 8, // Your Mix + 7 flagships
       photo: 9, // All + 8 moods
@@ -313,19 +316,63 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
       }
       expect(col.recipe.sources.length).toBeGreaterThan(0);
 
-      // Strict zero-key invariant: NEVER burn Unsplash, Pexels, Pixabay, or Flickr on curated browse tabs
+      // Hard curated policy: NEVER burn Unsplash's 50 req/hr demo quota on curated browse tabs;
+      // allow zero-key providers + optional curated-safe providers (Pexels, Pixabay, Flickr).
       for (const src of col.recipe.sources) {
         expect(src).not.toBe("unsplash");
-        expect(src).not.toBe("pexels");
-        expect(src).not.toBe("pixabay");
-        expect(src).not.toBe("flickr");
-        expect(ZERO_KEY_PROVIDERS.has(src)).toBe(true);
+        expect(CURATED_ALLOWED_PROVIDERS.has(src)).toBe(true);
       }
 
       if (col.recipe.colorHex) {
         expect(col.recipe.colorHex).toMatch(/^#[0-9a-f]{6}$/);
       }
     }
+
+    // Multi-provider diversity guarantees across every curated tab
+    expect(getCollectionById("photo-all")?.recipe.sources).toEqual(
+      expect.arrayContaining(["wallhaven", "wikimedia", "pexels", "pixabay", "flickr", "esa"]),
+    );
+    for (const id of [
+      "photo-nordic-mist",
+      "photo-brutalist-concrete",
+      "photo-midnight-tokyo",
+      "photo-desert-sculptures",
+      "photo-deep-forest",
+      "photo-aerial-ocean",
+      "photo-silver-monochrome",
+      "for-you-mix",
+      "for-you-quiet-fog",
+      "for-you-after-rain",
+      "for-you-warm-paper",
+    ]) {
+      expect(getCollectionById(id)?.recipe.sources).toEqual(
+        expect.arrayContaining(["wallhaven", "wikimedia", "pexels", "pixabay", "flickr"]),
+      );
+    }
+    expect(getCollectionById("for-you-obsidian-form")?.recipe.sources).toEqual(
+      expect.arrayContaining(["wallhaven", "blenderartists", "pexels"]),
+    );
+    for (const col of getCollectionsForTab("digital")) {
+      expect(col.recipe.sources).toEqual(
+        expect.arrayContaining(["wallhaven", "blenderartists", "pexels", "pixabay"]),
+      );
+    }
+    expect(getCollectionById("oled-all")?.recipe.sources).toEqual(
+      expect.arrayContaining(["wallhaven", "blenderartists", "pexels", "esa"]),
+    );
+    for (const id of ["oled-pure-minimal", "oled-obsidian-3d"]) {
+      expect(getCollectionById(id)?.recipe.sources).toEqual(
+        expect.arrayContaining(["wallhaven", "blenderartists", "pexels"]),
+      );
+    }
+    for (const id of ["oled-noir-architecture", "oled-dark-botanicals", "oled-night-peaks"]) {
+      expect(getCollectionById(id)?.recipe.sources).toEqual(
+        expect.arrayContaining(["wallhaven", "pexels", "wikimedia"]),
+      );
+    }
+    expect(getCollectionById("oled-anime-shadows")?.recipe.sources).toEqual(
+      expect.arrayContaining(["wallhaven", "konachan"]),
+    );
 
     // All OLED Black tab collections enforce pure #000000 OLED tone
     for (const col of getCollectionsForTab("oled")) {

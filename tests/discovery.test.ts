@@ -5043,9 +5043,8 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
   });
 
   it("collectPixabayCandidates filters resolution/aspect/AI, falls back from editors_choice when < 4 hits, handles digital/oled params, and respects 429 cooldown", async () => {
-    // Missing key or empty query -> []
+    // Missing key -> []
     expect(await collectPixabayCandidates({ query: "mountains" }, "")).toEqual([]);
-    expect(await collectPixabayCandidates({ query: "" }, "pxb-key")).toEqual([]);
 
     const requestedUrls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -5158,7 +5157,6 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
 
   it("collectFlickrCandidates resolves url_o/url_k, enforces dimensions/aspect/AI checks, maps CC licenses, and detects pre-AI years", async () => {
     expect(await collectFlickrCandidates({ query: "mountains" }, "")).toEqual([]);
-    expect(await collectFlickrCandidates({ query: "" }, "flk-key")).toEqual([]);
 
     const requestedUrls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -5386,5 +5384,481 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
       if (prevFlickr === undefined) delete process.env.FLICKR_API_KEY;
       else process.env.FLICKR_API_KEY = prevFlickr;
     }
+  });
+});
+
+describe("Multi-provider curated diversity, empty-query optional routing & fair round-robin", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+  });
+
+  it("invokes Pexels (and ESA/Pixabay/Flickr when keyed) on empty-query curated All tabs with profile/tone fallback queries while keeping Unsplash at 0 calls", async () => {
+    const prevPexels = process.env.PEXELS_API_KEY;
+    const prevUnsplash = process.env.UNSPLASH_ACCESS_KEY;
+    const prevPixabay = process.env.PIXABAY_API_KEY;
+    const prevFlickr = process.env.FLICKR_API_KEY;
+
+    process.env.PEXELS_API_KEY = "test-pexels-curated-key";
+    process.env.UNSPLASH_ACCESS_KEY = "test-unsplash-curated-key";
+    delete process.env.PIXABAY_API_KEY;
+    delete process.env.FLICKR_API_KEY;
+
+    const pexelsQueries: Array<{ q: string; color: string | null }> = [];
+    let unsplashCalls = 0;
+    let esaCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("api.unsplash.com")) {
+        unsplashCalls++;
+        return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      }
+      if (url.includes("api.pexels.com/v1/search")) {
+        const sp = new URL(url).searchParams;
+        pexelsQueries.push({ q: sp.get("query") ?? "", color: sp.get("color") });
+        return new Response(
+          JSON.stringify({
+            photos: [
+              {
+                id: 9001 + pexelsQueries.length,
+                width: 4000,
+                height: 2250,
+                alt: "Crisp alpine valley vista",
+                photographer: "Elena Lens",
+                photographer_url: "https://www.pexels.com/@elena-lens",
+                url: "https://www.pexels.com/photo/alpine-9001/",
+                src: {
+                  original: `https://images.pexels.com/photos/${9001 + pexelsQueries.length}/pexels.jpeg`,
+                  large: `https://images.pexels.com/photos/${9001 + pexelsQueries.length}/pexels-lg.jpeg`,
+                },
+              },
+              {
+                id: 9101 + pexelsQueries.length,
+                width: 4000,
+                height: 2250,
+                alt: "Minimal dusk horizon",
+                photographer: "Soren Frame",
+                src: {
+                  original: `https://images.pexels.com/photos/${9101 + pexelsQueries.length}/pexels2.jpeg`,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: Array.from({ length: 6 }, (_, i) => ({
+              id: `whcur${i}`,
+              path: `https://w.wallhaven.cc/full/cu/wallhaven-whcur${i}.jpg`,
+              url: `https://wallhaven.cc/w/whcur${i}`,
+              category: "general",
+              file_size: 3_600_000,
+              favorites: 1800 - i * 40,
+              colors: ["#000000", "#111111"],
+              resolution: "3840x2160",
+              dimension_x: 3840,
+              dimension_y: 2160,
+              thumbs: {
+                large: `https://th.wallhaven.cc/lg/cu/whcur${i}.jpg`,
+                original: `https://th.wallhaven.cc/orig/cu/whcur${i}.jpg`,
+              },
+            })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "7001": {
+                  title: "File:Nordic_Fjord_Dawn.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/7/70/Nordic_Fjord_Dawn.jpg",
+                      width: 4200,
+                      height: 2362,
+                      size: 5_200_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Artist: { value: "Freja Nord" },
+                        LicenseShortName: { value: "CC BY-SA 4.0" },
+                        Categories: { value: "Featured pictures of landscapes" },
+                      },
+                      metadata: [
+                        { name: "Make", value: "NIKON" },
+                        { name: "Model", value: "Z7" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("esawebb.org") || url.includes("esahubble.org") || url.includes("eso.org")) {
+        esaCalls++;
+        const agency = url.includes("esawebb.org")
+          ? "esawebb"
+          : url.includes("esahubble.org")
+            ? "esahubble"
+            : "eso";
+        const id = agency === "esawebb" ? "weic2699a" : agency === "esahubble" ? "heic2699a" : "eso2699a";
+        const linkBase =
+          agency === "esawebb"
+            ? "https://esawebb.org/images"
+            : agency === "esahubble"
+              ? "https://esahubble.org/images"
+              : "https://www.eso.org/public/images";
+        return new Response(
+          `<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel>
+              <item>
+                <title>Deep Starfield Nebula ${agency}</title>
+                <link>${linkBase}/${id}/</link>
+                <description>Deep space telescope mosaic view.</description>
+                <pubDate>Mon, 01 Jun 2026 12:00:00 GMT</pubDate>
+              </item>
+            </channel></rss>`,
+          { status: 200, headers: { "content-type": "application/xml" } },
+        );
+      }
+      if (url.includes("blenderartists.org/c/artwork/finished-projects/18/l/top.json")) {
+        return new Response(
+          JSON.stringify({
+            topic_list: {
+              topics: [
+                {
+                  id: 190001,
+                  title: "Obsidian Glass Torus",
+                  slug: "obsidian-glass-torus",
+                  like_count: 320,
+                  created_at: "2026-01-10T12:00:00.000Z",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/t/190001.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 190001,
+            title: "Obsidian Glass Torus",
+            slug: "obsidian-glass-torus",
+            like_count: 320,
+            post_stream: {
+              posts: [
+                {
+                  username: "torus_3d",
+                  name: "Torus Artist",
+                  created_at: "2026-01-10T12:00:00.000Z",
+                  cooked: `<a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/t/t/t/torus_4k.jpeg"><span class="informations">3840×2160 3.0 MB</span></a>`,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      // 1. photo-all (query: "", intent: "curated"): Pexels + ESA + Wikimedia + Wallhaven run;
+      // unconfigured Pixabay & Flickr stay completely silent (0 warnings)!
+      const photoAll = await discoverWallpapers({
+        query: "",
+        mediaProfile: "photo",
+        tone: "any",
+        intent: "curated",
+        sources: ["wallhaven", "wikimedia", "pexels", "pixabay", "flickr", "esa"],
+        strictAiFilter: false,
+        limit: 12,
+      });
+      expect(photoAll.enabledProviders).toEqual(
+        expect.arrayContaining(["wallhaven", "wikimedia", "pexels", "esa"]),
+      );
+      expect(photoAll.warnings).toEqual([]);
+      expect(esaCalls).toBeGreaterThanOrEqual(3);
+      expect(pexelsQueries[0]).toEqual({ q: "landscape photography nature", color: null });
+      // Multi-provider round-robin puts non-Wallhaven providers right in the top 4 slots
+      const top4PhotoProviders = new Set(photoAll.candidates.slice(0, 4).map((c) => c.provider));
+      expect(top4PhotoProviders.size).toBeGreaterThanOrEqual(3);
+      expect(top4PhotoProviders.has("pexels")).toBe(true);
+      expect(top4PhotoProviders.has("wikimedia")).toBe(true);
+
+      // 2. digital-all (query: "", intent: "curated"): Pexels runs with digital fallback query;
+      // Blender Artists & Pexels appear in top 4 alongside Wallhaven; unconfigured Pixabay stays silent
+      clearDiscoveryCache();
+      const digitalAll = await discoverWallpapers({
+        query: "",
+        mediaProfile: "digital",
+        tone: "any",
+        intent: "curated",
+        sources: ["wallhaven", "blenderartists", "pexels", "pixabay"],
+        strictAiFilter: false,
+        limit: 12,
+      });
+      expect(digitalAll.enabledProviders).toEqual(
+        expect.arrayContaining(["wallhaven", "blenderartists", "pexels"]),
+      );
+      expect(digitalAll.warnings).toEqual([]);
+      expect(pexelsQueries[1]).toEqual({ q: "abstract 3d geometric", color: null });
+      const top4DigitalProviders = new Set(digitalAll.candidates.slice(0, 4).map((c) => c.provider));
+      expect(top4DigitalProviders.has("pexels")).toBe(true);
+      expect(top4DigitalProviders.has("blenderartists")).toBe(true);
+
+      // 3. oled-all (query: "", intent: "curated", tone: "oled", colorHex: "#000000"):
+      // Pexels runs with dark black minimal + #000000; ESA + Blender Artists + Pexels mix in top 4
+      clearDiscoveryCache();
+      const oledAll = await discoverWallpapers({
+        query: "",
+        mediaProfile: "digital",
+        tone: "oled",
+        colorHex: "#000000",
+        intent: "curated",
+        sources: ["wallhaven", "blenderartists", "pexels", "esa"],
+        strictAiFilter: false,
+        limit: 12,
+      });
+      expect(oledAll.enabledProviders).toEqual(
+        expect.arrayContaining(["wallhaven", "blenderartists", "pexels", "esa"]),
+      );
+      expect(oledAll.warnings).toEqual([]);
+      expect(pexelsQueries[2]).toEqual({ q: "dark black minimal", color: "#000000" });
+      const top4OledProviders = new Set(oledAll.candidates.slice(0, 4).map((c) => c.provider));
+      expect(top4OledProviders.size).toBeGreaterThanOrEqual(3);
+      expect(top4OledProviders.has("pexels")).toBe(true);
+      expect(top4OledProviders.has("blenderartists")).toBe(true);
+
+      // 4. Unsplash MUST still make 0 calls on intent="curated" (even if explicitly listed)
+      clearDiscoveryCache();
+      const curatedWithUnsplash = await discoverWallpapers({
+        query: "",
+        mediaProfile: "photo",
+        intent: "curated",
+        sources: ["wallhaven", "pexels", "unsplash"],
+        strictAiFilter: false,
+        limit: 8,
+      });
+      expect(unsplashCalls).toBe(0);
+      expect(curatedWithUnsplash.enabledProviders).not.toContain("unsplash");
+    } finally {
+      if (prevPexels === undefined) delete process.env.PEXELS_API_KEY;
+      else process.env.PEXELS_API_KEY = prevPexels;
+      if (prevUnsplash === undefined) delete process.env.UNSPLASH_ACCESS_KEY;
+      else process.env.UNSPLASH_ACCESS_KEY = prevUnsplash;
+      if (prevPixabay === undefined) delete process.env.PIXABAY_API_KEY;
+      else process.env.PIXABAY_API_KEY = prevPixabay;
+      if (prevFlickr === undefined) delete process.env.FLICKR_API_KEY;
+      else process.env.FLICKR_API_KEY = prevFlickr;
+    }
+  });
+
+  it("supports empty-query fallback for Pixabay & Flickr when keyed, suppresses missing-key warnings on multi-source curated feeds, and preserves warnings on explicit single-provider selection", async () => {
+    const prevPexels = process.env.PEXELS_API_KEY;
+    const prevPixabay = process.env.PIXABAY_API_KEY;
+    const prevFlickr = process.env.FLICKR_API_KEY;
+    delete process.env.PEXELS_API_KEY;
+    delete process.env.PIXABAY_API_KEY;
+    delete process.env.FLICKR_API_KEY;
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "whw001",
+                path: "https://w.wallhaven.cc/full/wh/wallhaven-whw001.jpg",
+                url: "https://wallhaven.cc/w/whw001",
+                category: "general",
+                file_size: 3_000_000,
+                favorites: 200,
+                colors: ["#111111"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("pixabay.com/api/")) {
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                id: 5001,
+                pageURL: "https://pixabay.com/photos/nordic-5001/",
+                tags: "mountains, nature, fog",
+                imageURL: "https://cdn.pixabay.com/photo/2026/01/01/nordic-5001.jpg",
+                imageWidth: 3840,
+                imageHeight: 2160,
+                likes: 120,
+                user: "nordic_pxb",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("api.flickr.com") || url.includes("www.flickr.com/services/rest")) {
+        return new Response(
+          JSON.stringify({
+            stat: "ok",
+            photos: {
+              photo: [
+                {
+                  id: "61001",
+                  owner: "12345@N01",
+                  ownername: "Lens Craft",
+                  title: "Alpine Horizon",
+                  license: "9",
+                  tags: "alpine landscape",
+                  url_o: "https://live.staticflickr.com/65535/61001_o.jpg",
+                  width_o: 4000,
+                  height_o: 2250,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      // 1. Multi-source curated with all optional keys unset -> 0 missing-key warnings
+      const curatedMulti = await discoverWallpapers({
+        query: "misty mountains",
+        mediaProfile: "photo",
+        intent: "curated",
+        sources: ["wallhaven", "pexels", "pixabay", "flickr"],
+        strictAiFilter: false,
+        limit: 8,
+      });
+      expect(curatedMulti.warnings).toEqual([]);
+      expect(curatedMulti.enabledProviders).toEqual(["wallhaven"]);
+
+      // 2. Explicit single-provider selection with missing key -> emits clear skipped warning
+      clearDiscoveryCache();
+      const onlyPixabay = await discoverWallpapers({
+        query: "misty mountains",
+        intent: "curated",
+        sources: ["pixabay"],
+        limit: 8,
+      });
+      expect(onlyPixabay.warnings).toContain("Pixabay skipped: PIXABAY_API_KEY is not configured.");
+
+      clearDiscoveryCache();
+      const onlyFlickr = await discoverWallpapers({
+        query: "misty mountains",
+        intent: "search",
+        sources: ["flickr"],
+        limit: 8,
+      });
+      expect(onlyFlickr.warnings).toContain("Flickr skipped: FLICKR_API_KEY is not configured.");
+
+      clearDiscoveryCache();
+      const onlyPexels = await discoverWallpapers({
+        query: "",
+        intent: "curated",
+        sources: ["pexels"],
+        limit: 8,
+      });
+      expect(onlyPexels.warnings).toContain("Pexels skipped: PEXELS_API_KEY is not configured.");
+
+      // 3. When PIXABAY_API_KEY & FLICKR_API_KEY ARE configured, empty-query curated All runs both with fallback queries
+      clearDiscoveryCache();
+      process.env.PIXABAY_API_KEY = "test-pxb-empty";
+      process.env.FLICKR_API_KEY = "test-flk-empty";
+      requestedUrls.length = 0;
+
+      const keyedAll = await discoverWallpapers({
+        query: "",
+        mediaProfile: "photo",
+        intent: "curated",
+        sources: ["wallhaven", "pixabay", "flickr"],
+        strictAiFilter: false,
+        limit: 12,
+      });
+      expect(keyedAll.warnings).toEqual([]);
+      expect(keyedAll.enabledProviders).toEqual(
+        expect.arrayContaining(["wallhaven", "pixabay", "flickr"]),
+      );
+      expect(keyedAll.candidates.some((c) => c.provider === "pixabay")).toBe(true);
+      expect(keyedAll.candidates.some((c) => c.provider === "flickr")).toBe(true);
+
+      const pxbUrl = requestedUrls.find((u) => u.includes("pixabay.com/api/"));
+      const flkUrl = requestedUrls.find((u) => u.includes("flickr.com/services/rest"));
+      expect(new URL(pxbUrl!).searchParams.get("q")).toBe("landscape photography nature");
+      expect(new URL(flkUrl!).searchParams.get("text")).toBe("landscape photography nature");
+    } finally {
+      if (prevPexels === undefined) delete process.env.PEXELS_API_KEY;
+      else process.env.PEXELS_API_KEY = prevPexels;
+      if (prevPixabay === undefined) delete process.env.PIXABAY_API_KEY;
+      else process.env.PIXABAY_API_KEY = prevPixabay;
+      if (prevFlickr === undefined) delete process.env.FLICKR_API_KEY;
+      else process.env.FLICKR_API_KEY = prevFlickr;
+    }
+  });
+
+  it("interleaveRoundRobin prevents Wallhaven from dumping 8 consecutive items ahead of valid secondary buckets", () => {
+    const mk = (
+      uid: string,
+      provider: DiscoveryCandidate["provider"],
+      preScore: number,
+    ): DiscoveryCandidate => ({
+      uid,
+      title: uid,
+      filename: `${uid}.jpg`,
+      url: `https://w.wallhaven.cc/full/rr/${uid}.jpg`,
+      thumbUrl: `https://th.wallhaven.cc/lg/rr/${uid}.jpg`,
+      provider,
+      resolutionHint: "3840x2160",
+      preScore,
+    });
+
+    // Wallhaven has 8 high-scoring items (96..89), Wikimedia has solid valid items lagging by > 16 pts (76..74)
+    const wh = Array.from({ length: 8 }, (_, i) => mk(`wh-${i + 1}`, "wallhaven", 96 - i));
+    const wm = [mk("wm-1", "wikimedia", 76), mk("wm-2", "wikimedia", 75), mk("wm-3", "wikimedia", 74)];
+
+    const mixed = interleaveRoundRobin([wh, wm], { limit: 10 });
+    // Anti-starvation grants Wikimedia a turn in the top 4 slots instead of dumping all 8 Wallhaven items first
+    expect(mixed.slice(0, 4).some((c) => c.provider === "wikimedia")).toBe(true);
+    expect(mixed.slice(0, 4).map((c) => c.uid)).toEqual(["wh-1", "wh-2", "wh-3", "wm-1"]);
+
+    // When buckets are within score lag (e.g. Wallhaven 94, Pexels 87, BlenderArtists 86, ESA 84),
+    // true 1-per-provider round-robin puts all 4 providers in slots 1..4
+    const fourWay = interleaveRoundRobin(
+      [
+        [mk("wh-a", "wallhaven", 94), mk("wh-b", "wallhaven", 93)],
+        [mk("px-a", "pexels", 87), mk("px-b", "pexels", 86)],
+        [mk("ba-a", "blenderartists", 86), mk("ba-b", "blenderartists", 85)],
+        [mk("esa-a", "esa", 84), mk("esa-b", "esa", 83)],
+      ],
+      { limit: 8 },
+    );
+    expect(fourWay.slice(0, 4).map((c) => c.provider)).toEqual([
+      "wallhaven",
+      "pexels",
+      "blenderartists",
+      "esa",
+    ]);
   });
 });

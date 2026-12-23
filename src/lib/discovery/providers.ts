@@ -4297,6 +4297,23 @@ interface PixabaySearchResponse {
   hits?: PixabayHit[];
 }
 
+function resolveOptionalProviderQuery(
+  payload: DiscoverQueryPayload,
+  resolvedProfile: MediaProfile,
+): string {
+  const customQ = (payload.query ?? "").trim();
+  if (customQ) return customQ;
+  const optQ = (payload.optionalQuery ?? "").trim();
+  if (optQ) return optQ;
+  if (payload.tone === "oled") {
+    return "dark black minimal";
+  }
+  if (resolvedProfile === "digital") {
+    return "abstract 3d geometric";
+  }
+  return "landscape photography nature";
+}
+
 export async function collectPixabayCandidates(
   payload: DiscoverQueryPayload,
   apiKey?: string,
@@ -4305,9 +4322,7 @@ export async function collectPixabayCandidates(
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
   const key = (apiKey ?? process.env.PIXABAY_API_KEY ?? "").trim();
-  const customQ = (payload.query ?? "").trim();
-  const query = customQ || (payload.optionalQuery ?? "").trim();
-  if (!key || !query) {
+  if (!key) {
     return [];
   }
 
@@ -4318,6 +4333,7 @@ export async function collectPixabayCandidates(
   const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const page = normalizePage(payload.page);
   const resolvedProfile = resolveMediaProfile(payload);
+  const query = resolveOptionalProviderQuery(payload, resolvedProfile);
   const strictAi = payload.strictAiFilter !== false;
   const isPortrait = aspect.orientation === "portrait";
   const wantsOled =
@@ -4554,15 +4570,14 @@ export async function collectFlickrCandidates(
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
   const key = (apiKey ?? process.env.FLICKR_API_KEY ?? "").trim();
-  const customQ = (payload.query ?? "").trim();
-  const query = customQ || (payload.optionalQuery ?? "").trim();
-  if (!key || !query) {
+  if (!key) {
     return [];
   }
 
   const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const page = normalizePage(payload.page);
   const resolvedProfile = resolveMediaProfile(payload);
+  const query = resolveOptionalProviderQuery(payload, resolvedProfile);
   const strictAi = payload.strictAiFilter !== false;
   const isPortrait = aspect.orientation === "portrait";
 
@@ -4738,9 +4753,7 @@ export async function collectPexelsCandidates(
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
   const key = (apiKey ?? process.env.PEXELS_API_KEY ?? "").trim();
-  const customQ = (payload.query ?? "").trim();
-  const query = customQ || (payload.optionalQuery ?? "").trim();
-  if (!key || !query) {
+  if (!key) {
     return [];
   }
 
@@ -4751,6 +4764,7 @@ export async function collectPexelsCandidates(
   const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
   const page = normalizePage(payload.page);
   const resolvedProfile = resolveMediaProfile(payload);
+  const query = resolveOptionalProviderQuery(payload, resolvedProfile);
   const strictAi = payload.strictAiFilter !== false;
   const isPortrait = aspect.orientation === "portrait";
   const explicitColorHex = normalizeHex6(payload.colorHex);
@@ -4764,6 +4778,8 @@ export async function collectPexelsCandidates(
   });
   if (explicitColorHex) {
     params.set("color", `#${explicitColorHex}`);
+  } else if (payload.tone === "oled") {
+    params.set("color", "black");
   }
   const url = `https://api.pexels.com/v1/search?${params.toString()}`;
   const metaRes = await fetchJsonWithMeta<PexelsSearchResponse>(url, {
@@ -5048,7 +5064,12 @@ export async function collectUnsplashCandidates(
 
 export function interleaveRoundRobin(
   buckets: DiscoveryCandidate[][],
-  opts: { limit: number; excludeUids?: Set<string>; maxScoreLag?: number },
+  opts: {
+    limit: number;
+    excludeUids?: Set<string>;
+    maxScoreLag?: number;
+    maxStarveRounds?: number;
+  },
 ): DiscoveryCandidate[] {
   const limit = Math.max(0, opts.limit);
   if (limit === 0 || buckets.length === 0) {
@@ -5057,10 +5078,13 @@ export function interleaveRoundRobin(
 
   const excludeUids = opts.excludeUids ?? new Set<string>();
   const maxScoreLag = opts.maxScoreLag ?? 16;
+  const maxStarveRounds = opts.maxStarveRounds ?? 2;
+  const minStarveScore = 60;
   const out: DiscoveryCandidate[] = [];
   const seenUids = new Set<string>();
   const seenUrls = new Set<string>();
   const cursors = buckets.map(() => 0);
+  const roundsSkipped = buckets.map(() => 0);
 
   const peekValid = (bIdx: number): DiscoveryCandidate | null => {
     const bucket = buckets[bIdx];
@@ -5095,10 +5119,15 @@ export function interleaveRoundRobin(
     for (let bIdx = 0; bIdx < buckets.length && out.length < limit; bIdx++) {
       const cand = peekValid(bIdx);
       if (!cand) continue;
-      if (topNextScore - cand.preScore > maxScoreLag) {
+      const withinLag = topNextScore - cand.preScore <= maxScoreLag;
+      const starvedValid =
+        roundsSkipped[bIdx] >= maxStarveRounds && cand.preScore >= minStarveScore;
+      if (!withinLag && !starvedValid) {
+        roundsSkipped[bIdx]++;
         continue;
       }
       cursors[bIdx]++;
+      roundsSkipped[bIdx] = 0;
       seenUids.add(cand.uid);
       seenUrls.add(cand.url);
       out.push(cand);
@@ -5406,11 +5435,14 @@ export async function discoverWallpapers(
       const isExplicitEsaOnly =
         explicitSources && payload.sources!.length === 1 && payload.sources![0] === "esa";
       const hasNasaFallbackQuery = Boolean((payload.nasaQuery ?? "").trim());
-      const shouldRunEsa = isExplicitEsaOnly
-        ? true
-        : userQuery
-          ? isSpaceQuery(userQuery)
-          : hasNasaFallbackQuery;
+      const isCuratedBroadPhotoOrOled =
+        effectiveIntent === "curated" &&
+        !userQuery &&
+        (resolvedMediaProfile === "photo" || payload.tone === "oled");
+      const shouldRunEsa =
+        isExplicitEsaOnly ||
+        (userQuery ? isSpaceQuery(userQuery) : hasNasaFallbackQuery) ||
+        isCuratedBroadPhotoOrOled;
 
       if (shouldRunEsa) {
         tasks.push({
@@ -5441,17 +5473,25 @@ export async function discoverWallpapers(
       });
     }
 
+    const isExplicitSingleSource = explicitSources && requested.size === 1;
+
     if (requested.has("pexels")) {
       if (pexelsKey) {
-        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
-        if (hasOptQ && !isPexelsInCooldown()) {
+        if (!isPexelsInCooldown()) {
           tasks.push({
             provider: "pexels",
             stats: createEmptyStats(),
-            run: (sig, st) => collectPexelsCandidates(payload, pexelsKey, perProviderCap, sig, st),
+            run: (sig, st) =>
+              collectPexelsCandidates(
+                payload,
+                pexelsKey,
+                isSingleProvider ? singleProviderCap : perProviderCap,
+                sig,
+                st,
+              ),
           });
         }
-      } else if (explicitSources) {
+      } else if (isExplicitSingleSource) {
         warnings.push("Pexels skipped: PEXELS_API_KEY is not configured.");
       }
     }
@@ -5477,31 +5517,40 @@ export async function discoverWallpapers(
 
     if (requested.has("pixabay")) {
       if (pixabayKey) {
-        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
-        if (hasOptQ && !isPixabayInCooldown()) {
+        if (!isPixabayInCooldown()) {
           tasks.push({
             provider: "pixabay",
             stats: createEmptyStats(),
             run: (sig, st) =>
-              collectPixabayCandidates(payload, pixabayKey, perProviderCap, sig, st),
+              collectPixabayCandidates(
+                payload,
+                pixabayKey,
+                isSingleProvider ? singleProviderCap : perProviderCap,
+                sig,
+                st,
+              ),
           });
         }
-      } else if (explicitSources) {
+      } else if (isExplicitSingleSource) {
         warnings.push("Pixabay skipped: PIXABAY_API_KEY is not configured.");
       }
     }
 
     if (requested.has("flickr")) {
       if (flickrKey) {
-        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
-        if (hasOptQ) {
-          tasks.push({
-            provider: "flickr",
-            stats: createEmptyStats(),
-            run: (sig, st) => collectFlickrCandidates(payload, flickrKey, perProviderCap, sig, st),
-          });
-        }
-      } else if (explicitSources) {
+        tasks.push({
+          provider: "flickr",
+          stats: createEmptyStats(),
+          run: (sig, st) =>
+            collectFlickrCandidates(
+              payload,
+              flickrKey,
+              isSingleProvider ? singleProviderCap : perProviderCap,
+              sig,
+              st,
+            ),
+        });
+      } else if (isExplicitSingleSource) {
         warnings.push("Flickr skipped: FLICKR_API_KEY is not configured.");
       }
     }

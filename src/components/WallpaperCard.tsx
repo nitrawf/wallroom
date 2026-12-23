@@ -3,6 +3,7 @@
 import React from "react";
 import { Bookmark, Compass, Download, Loader2, X } from "lucide-react";
 import type { CuratedCardItem } from "@/components/WallpaperLightbox";
+import { classifyResolutionTier } from "@/lib/resolution";
 import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type { AspectRatioId, ProviderId } from "@/lib/types";
 
@@ -23,7 +24,7 @@ export interface WallpaperCardProps {
   onHide: (item: CuratedCardItem) => void;
 }
 
-const PROVIDER_DISPLAY_NAMES: Record<ProviderId, string> = {
+export const PROVIDER_DISPLAY_NAMES: Record<ProviderId, string> = {
   wallhaven: "Wallhaven",
   wikimedia: "Wikimedia",
   nasa: "NASA",
@@ -152,7 +153,7 @@ export function formatCameraLabel(raw: string): string {
   return s.replace(/\s+/g, " ").trim() || trimmed;
 }
 
-function formatDimensions(
+export function formatDimensions(
   width?: number,
   height?: number,
   fallbackHint?: string
@@ -166,27 +167,6 @@ function formatDimensions(
     return fallbackHint;
   }
   return "";
-}
-
-function formatShortProvenance(item: CuratedCardItem): string {
-  const { candidate, report } = item;
-  const rawCamera = report?.forensics?.camera || candidate.provenance?.camera;
-  const shortCam = rawCamera ? formatCameraLabel(rawCamera) : "";
-  const author = candidate.attribution?.trim() || "";
-  const providerName = PROVIDER_DISPLAY_NAMES[candidate.provider] || candidate.provider;
-
-  if (candidate.provider === "wallhaven" || candidate.provider === "konachan") {
-    const uploader = candidate.provenance?.uploader?.trim() || author;
-    if (uploader) {
-      return shortCam ? `Uploaded by ${uploader} · ${shortCam}` : `Uploaded by ${uploader}`;
-    }
-    return shortCam || providerName;
-  }
-
-  if (author) {
-    return shortCam ? `${author} · ${shortCam}` : author;
-  }
-  return shortCam || providerName;
 }
 
 function normalizeHex(raw: string | undefined | null): string | null {
@@ -206,7 +186,7 @@ function normalizeHex(raw: string | undefined | null): string | null {
   return `#${cleaned.toLowerCase()}`;
 }
 
-function extractCardPalette(
+export function extractCardPalette(
   reportHexes?: string[],
   candidateHexes?: string[]
 ): { swatches: string[]; glowHex: string | null } {
@@ -257,7 +237,7 @@ function extractCardPalette(
   return { swatches, glowHex: bestHex };
 }
 
-function isFinePointer(): boolean {
+export function isFinePointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return false;
   }
@@ -295,6 +275,7 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   const imgSrc = previewFailed && item.previewUrl ? fallbackSrc : primarySrc;
   const [imgLoaded, setImgLoaded] = React.useState(false);
   const imgRef = React.useRef<HTMLImageElement | null>(null);
+  const tiltRef = React.useRef<HTMLDivElement | null>(null);
   const isHoveredRef = React.useRef(false);
   const onHoverAccentRef = React.useRef(onHoverAccent);
   onHoverAccentRef.current = onHoverAccent;
@@ -347,40 +328,54 @@ export const WallpaperCard = React.memo(function WallpaperCard({
       ? "object-[50%_28%]"
       : "object-center";
 
-  const dimsText = formatDimensions(
-    report?.width ?? candidate.width,
-    report?.height ?? candidate.height,
-    candidate.resolutionHint
-  );
-  const provenanceText = formatShortProvenance(item);
+  const resTier = classifyResolutionTier(imgW, imgH);
+  const providerName =
+    PROVIDER_DISPLAY_NAMES[candidate.provider] || candidate.provider;
 
-  const radiusClass = featured ? "rounded-[10px]" : "rounded-[8px]";
+  const radiusClass = featured ? "rounded-[14px]" : "rounded-[12px]";
 
-  const cardStyle = React.useMemo(() => {
-    const style: React.CSSProperties & { "--card-glow"?: string } = {
+  const enterStyle = React.useMemo(() => {
+    const delayMs = Math.min(Math.max(0, index ?? 0), 10) * 35;
+    return {
+      "--enter-delay": `${delayMs}ms`,
+    } as React.CSSProperties;
+  }, [index]);
+
+  const tiltStyle = React.useMemo(() => {
+    return {
       "--card-glow": glowHex ?? "var(--gemini-b)",
-    };
-    if (typeof index === "number") {
-      style.animationDelay = `${Math.min(Math.max(0, index), 12) * 28}ms`;
-    }
-    return style;
-  }, [glowHex, index]);
+      "--rx": "0deg",
+      "--ry": "0deg",
+    } as React.CSSProperties;
+  }, [glowHex]);
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
-    if (!isFinePointer()) return;
-    const el = e.currentTarget;
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== "mouse" && !isFinePointer()) return;
+    const el = tiltRef.current;
+    if (!el) return;
     const rect = el.getBoundingClientRect();
-    el.style.setProperty("--mx", `${(e.clientX - rect.left).toFixed(1)}px`);
-    el.style.setProperty("--my", `${(e.clientY - rect.top).toFixed(1)}px`);
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const nx = Math.max(-1, Math.min(1, (x / Math.max(1, rect.width)) * 2 - 1));
+    const ny = Math.max(-1, Math.min(1, (y / Math.max(1, rect.height)) * 2 - 1));
+    el.style.setProperty("--mx", `${x.toFixed(1)}px`);
+    el.style.setProperty("--my", `${y.toFixed(1)}px`);
+    el.style.setProperty("--rx", `${(-ny * 2.1).toFixed(2)}deg`);
+    el.style.setProperty("--ry", `${(nx * 2.1).toFixed(2)}deg`);
   };
 
-  const handleMouseEnter = () => {
-    if (!isFinePointer()) return;
+  const handlePointerEnter = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== "mouse" && !isFinePointer()) return;
     isHoveredRef.current = true;
     onHoverAccent?.(glowHex);
   };
 
-  const handleMouseLeave = () => {
+  const handlePointerLeave = () => {
+    const el = tiltRef.current;
+    if (el) {
+      el.style.setProperty("--rx", "0deg");
+      el.style.setProperty("--ry", "0deg");
+    }
     if (!isHoveredRef.current) return;
     isHoveredRef.current = false;
     onHoverAccent?.(null);
@@ -393,11 +388,11 @@ export const WallpaperCard = React.memo(function WallpaperCard({
       tabIndex={0}
       role="button"
       aria-label={`Inspect ${candidate.title}`}
-      style={cardStyle}
+      style={enterStyle}
       onClick={() => onOpen(item)}
-      onMouseMove={handleMouseMove}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      onPointerMove={handlePointerMove}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
@@ -405,167 +400,175 @@ export const WallpaperCard = React.memo(function WallpaperCard({
           onOpen(item);
         }
       }}
-      className={`wr-gallery-fade-in motion-reduce:animate-none group relative min-w-0 w-full cursor-pointer overflow-hidden ${radiusClass} ${
+      className={`wr-card-enter motion-reduce:animate-none group relative min-w-0 w-full cursor-pointer ${radiusClass} ${
         featured ? "sm:col-span-2 lg:col-span-2 lg:row-span-2" : ""
-      } bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:ring-[var(--card-hover-ring)] sm:hover:shadow-[0_20px_54px_-12px_rgba(0,0,0,0.48),0_0_32px_-8px_var(--card-glow)] active:scale-[0.985] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80`}
+      } sm:hover:z-10 active:scale-[0.985] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80`}
     >
       <div
-        className={`relative w-full overflow-hidden bg-[var(--card-bg)] ${
-          featured
-            ? `h-full ${aspectCardClass(aspectRatio)} lg:aspect-auto lg:h-full`
-            : aspectCardClass(aspectRatio)
-        }`}
+        ref={tiltRef}
+        style={tiltStyle}
+        className={`wr-card-tilt relative h-full w-full overflow-hidden ${radiusClass} bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] sm:group-hover:ring-[var(--card-hover-ring)] sm:group-hover:shadow-[0_24px_60px_-14px_rgba(0,0,0,0.54),0_0_40px_-6px_var(--card-glow)]`}
       >
-        {featured && (
+        <div
+          className={`relative w-full overflow-hidden bg-[var(--card-bg)] ${
+            featured
+              ? `h-full ${aspectCardClass(aspectRatio)} lg:aspect-auto lg:h-full`
+              : aspectCardClass(aspectRatio)
+          }`}
+        >
+          {featured && (
+            <div
+              aria-hidden="true"
+              className={`hidden w-full lg:block ${aspectCardClass(aspectRatio)}`}
+            />
+          )}
+
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={imgRef}
+            src={imgSrc}
+            alt={candidate.title}
+            loading={eager ? "eager" : "lazy"}
+            decoding="async"
+            onLoad={() => setImgLoaded(true)}
+            onError={() => {
+              if (!previewFailed && item.previewUrl && fallbackSrc && fallbackSrc !== imgSrc) {
+                setPreviewFailed(true);
+              } else {
+                setImgLoaded(true);
+              }
+            }}
+            className={`absolute inset-0 h-full w-full select-none object-cover ${objectPositionClass} transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.04] motion-reduce:sm:group-hover:scale-100 ${
+              imgLoaded ? "opacity-100" : "opacity-0"
+            }`}
+          />
+
+          {/* Cursor-tracking specular glass sheen (zero React re-renders) */}
           <div
             aria-hidden="true"
-            className={`hidden w-full lg:block ${aspectCardClass(aspectRatio)}`}
+            className="wr-card-sheen pointer-events-none absolute inset-0 z-[5] opacity-0 transition-opacity duration-300 sm:group-hover:opacity-100"
           />
-        )}
 
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          ref={imgRef}
-          src={imgSrc}
-          alt={candidate.title}
-          loading={eager ? "eager" : "lazy"}
-          decoding="async"
-          onLoad={() => setImgLoaded(true)}
-          onError={() => {
-            if (!previewFailed && item.previewUrl && fallbackSrc && fallbackSrc !== imgSrc) {
-              setPreviewFailed(true);
-            } else {
-              setImgLoaded(true);
-            }
-          }}
-          className={`absolute inset-0 h-full w-full select-none object-cover ${objectPositionClass} transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.045] motion-reduce:sm:group-hover:scale-100 ${
-            imgLoaded ? "opacity-100" : "opacity-0"
-          }`}
-        />
+          {/* Crisp specular top-edge highlight + hairline inner print edge */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 z-[6] ${radiusClass} ring-1 ring-inset ring-[var(--card-ring)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]`}
+          />
 
-        {/* Cursor-tracking specular glass sheen (zero React re-renders) */}
-        <div
-          aria-hidden="true"
-          className="wr-card-sheen pointer-events-none absolute inset-0 z-[5] opacity-0 transition-opacity duration-300 sm:group-hover:opacity-100"
-        />
+          {/* Luminous artwork-colored hover rim */}
+          <div
+            aria-hidden="true"
+            style={{
+              boxShadow:
+                "inset 0 1px 0 rgba(255,255,255,0.28), inset 0 0 0 1px color-mix(in srgb, var(--card-glow) 46%, transparent)",
+            }}
+            className={`pointer-events-none absolute inset-0 z-[6] ${radiusClass} opacity-0 transition-opacity duration-300 sm:group-hover:opacity-100`}
+          />
 
-        {/* Hairline inner print edge — keeps pure-black OLED frames subtly separated in Dark & Light modes */}
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 z-[6] ${radiusClass} ring-1 ring-inset ring-[var(--card-ring)]`}
-        />
-
-        {/* Subtle artwork-tinted hover rim */}
-        <div
-          aria-hidden="true"
-          style={{
-            boxShadow:
-              "inset 0 0 0 1px color-mix(in srgb, var(--card-glow) 38%, transparent)",
-          }}
-          className={`pointer-events-none absolute inset-0 z-[6] ${radiusClass} opacity-0 transition-opacity duration-300 sm:group-hover:opacity-100`}
-        />
-
-        {/* Isolated top-right hide trigger (hover/focus only on desktop; mobile stays 100% unobstructed) */}
-        <div
-          className="pointer-events-none absolute top-2.5 right-2.5 z-10 hidden opacity-0 transition-opacity duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:flex sm:group-hover:pointer-events-auto sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            aria-label="Not for me"
-            title="Not for me"
-            onClick={() => onHide(item)}
-            className="wr-press-sm flex h-[28px] w-[28px] items-center justify-center rounded-full border border-white/14 bg-[#0E0E12]/72 text-[#C2BDB4] backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 hover:border-white/30 hover:bg-[#0E0E12]/90 hover:text-[#F4F1EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+          {/* Top-left floating frosted micro-badge (resolution tier + provider, subtle hover reveal) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-2.5 left-2.5 z-10 hidden max-w-[calc(100%-20px)] -translate-y-1 items-center gap-1.5 rounded-full bg-black/52 px-2.5 py-1 text-[10.5px] leading-none text-[#F4F1EC] opacity-0 shadow-[0_8px_22px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.14)] ring-1 ring-white/15 backdrop-blur-md transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:flex sm:group-hover:translate-y-0 sm:group-hover:opacity-100 sm:group-focus-within:translate-y-0 sm:group-focus-within:opacity-100"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {/* Soft bottom vignette (dark scrim over photo ensures readability in both Light & Dark modes) */}
-        <div
-          className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 hidden items-end justify-between gap-2.5 bg-gradient-to-t from-[#0B0A0E]/88 via-[#0B0A0E]/34 to-transparent opacity-0 transition-opacity duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:flex sm:group-hover:pointer-events-auto sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100 ${
-            featured ? "px-4 pt-16 pb-3.5" : "px-3 pt-12 pb-2.5"
-          }`}
-        >
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <h3
-              className={`truncate font-sans font-medium leading-tight text-[#F4F1EC] ${
-                featured ? "text-[14.5px] lg:text-[15px]" : "text-[13px]"
-              }`}
-            >
-              {candidate.title}
-            </h3>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <p className="min-w-0 truncate text-[11px] leading-tight text-[#C2BDB4]">
-                {dimsText ? <span className="font-mono-tabular">{dimsText}</span> : null}
-                {dimsText && provenanceText ? " · " : null}
-                {provenanceText ? <span>{provenanceText}</span> : null}
-              </p>
-              {paletteDots.length > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="inline-flex shrink-0 items-center gap-[3px]"
-                >
-                  {paletteDots.map((hex) => (
-                    <span
-                      key={hex}
-                      className="h-2 w-2 rounded-full ring-1 ring-white/25 shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
+            {resTier && (
+              <>
+                <span className="font-mono-tabular shrink-0 font-semibold tracking-[0.02em] text-[#E6C792]">
+                  {resTier}
                 </span>
-              )}
-            </div>
+                <span className="shrink-0 text-white/35">·</span>
+              </>
+            )}
+            <span className="truncate font-medium text-[#F4F1EC]/95">
+              {providerName}
+            </span>
           </div>
 
+          {/* Floating Liquid-Glass Hover Action Dock (no muddy dark slab!) */}
           <div
-            className="flex shrink-0 items-center gap-1.5"
+            className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-10 hidden items-center justify-center sm:flex"
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              aria-label={isPinned ? "Remove from Saved" : "Save wallpaper"}
-              aria-pressed={isPinned}
-              title={isPinned ? "Remove from Saved" : "Save"}
-              onClick={() => onSave(item)}
-              className={`wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
-                savePop ? "wr-pop" : ""
-              } ${
-                isPinned
-                  ? "border-[#D4B281]/60 bg-[#0E0E12]/88 text-[#D4B281] hover:border-[#D4B281]/85"
-                  : "border-white/14 bg-[#0E0E12]/72 text-[#F4F1EC]/88 hover:border-white/30 hover:bg-[#0E0E12]/92 hover:text-[#F4F1EC]"
-              }`}
-            >
-              <Bookmark
-                className="h-3.5 w-3.5"
-                fill={isPinned ? "currentColor" : "none"}
-              />
-            </button>
-
-            <button
-              type="button"
-              disabled={isDownloading}
-              aria-label="Download full resolution"
-              title="Download"
-              onClick={() => onDownload(item)}
-              className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/14 bg-[#0E0E12]/72 text-[#F4F1EC]/88 backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 hover:border-white/30 hover:bg-[#0E0E12]/92 hover:text-[#F4F1EC] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
-            >
-              {isDownloading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
+            <div className="pointer-events-none flex max-w-full translate-y-2 items-center gap-1 rounded-full bg-black/52 px-2.5 py-1.5 opacity-0 shadow-[0_14px_34px_rgba(0,0,0,0.48),inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/15 backdrop-blur-md transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:pointer-events-auto sm:group-hover:translate-y-0 sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:translate-y-0 sm:group-focus-within:opacity-100">
+              {paletteDots.length > 0 && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className={`shrink-0 items-center gap-[4px] pl-0.5 pr-1 ${
+                      aspectRatio === "9:19.5" ? "hidden lg:inline-flex" : "inline-flex"
+                    }`}
+                  >
+                    {paletteDots.map((hex) => (
+                      <span
+                        key={hex}
+                        className="h-2.5 w-2.5 rounded-full ring-1 ring-white/30 shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`mx-0.5 h-3.5 w-px shrink-0 bg-white/15 ${
+                      aspectRatio === "9:19.5" ? "hidden lg:block" : "block"
+                    }`}
+                  />
+                </>
               )}
-            </button>
 
-            <button
-              type="button"
-              aria-label="More like this"
-              title="Similar"
-              onClick={() => onSimilar(item)}
-              className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/14 bg-[#0E0E12]/72 text-[#F4F1EC]/88 backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 hover:border-white/30 hover:bg-[#0E0E12]/92 hover:text-[#F4F1EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
-            >
-              <Compass className="h-3.5 w-3.5" />
-            </button>
+              <button
+                type="button"
+                aria-label={isPinned ? "Remove from Saved" : "Save wallpaper"}
+                aria-pressed={isPinned}
+                title={isPinned ? "Remove from Saved" : "Save"}
+                onClick={() => onSave(item)}
+                className={`wr-press-sm flex h-7 w-7 items-center justify-center rounded-full transition-[transform,background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
+                  savePop ? "wr-pop" : ""
+                } ${
+                  isPinned
+                    ? "bg-[#D4B281]/22 text-[#E8C998] hover:bg-[#D4B281]/32"
+                    : "text-[#F4F1EC]/88 hover:bg-white/14 hover:text-white"
+                }`}
+              >
+                <Bookmark
+                  className="h-3.5 w-3.5"
+                  fill={isPinned ? "currentColor" : "none"}
+                />
+              </button>
+
+              <button
+                type="button"
+                disabled={isDownloading}
+                aria-label="Download full resolution"
+                title="Download"
+                onClick={() => onDownload(item)}
+                className="wr-press-sm flex h-7 w-7 items-center justify-center rounded-full text-[#F4F1EC]/88 transition-[transform,background-color,color] duration-150 hover:bg-white/14 hover:text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              >
+                {isDownloading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-label="More like this"
+                title="Similar"
+                onClick={() => onSimilar(item)}
+                className="wr-press-sm flex h-7 w-7 items-center justify-center rounded-full text-[#F4F1EC]/88 transition-[transform,background-color,color] duration-150 hover:bg-white/14 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              >
+                <Compass className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                aria-label="Not for me"
+                title="Not for me"
+                onClick={() => onHide(item)}
+                className="wr-press-sm flex h-7 w-7 items-center justify-center rounded-full text-[#C8C3BA] transition-[transform,background-color,color] duration-150 hover:bg-white/14 hover:text-[#F4F1EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

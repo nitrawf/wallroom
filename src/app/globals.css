@@ -46,13 +46,77 @@
   --card-bg: #15151B;
   --card-ring: rgba(255, 255, 255, 0.07);
   --card-hover-ring: rgba(255, 255, 255, 0.24);
-  --pill-active-bg: rgba(255, 255, 255, 0.10);
-  --pill-active-border: rgba(255, 255, 255, 0.16);
-  --pill-active-shadow: 0 4px 18px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  --popover-shadow: 0 24px 64px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --pill-active-bg: rgba(255, 255, 255, 0.11);
+  --pill-active-border: rgba(255, 255, 255, 0.18);
+  --pill-active-shadow: 0 6px 22px -4px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --popover-shadow: 0 24px 64px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --scrollbar-thumb: #2D2C34;
   --scrollbar-thumb-hover: #42414D;
-  --aurora-opacity: 0.22;
+  --aurora-opacity: 0.32;
+  --grain-opacity: 0.028;
+  --hero-ambient-opacity: 0.46;
+
+  /* Liquid-Glass Studio Dock, Capsule & Prismatic Shimmer Tokens */
+  --dock-bg: rgba(17, 17, 23, 0.72);
+  --dock-bg-scrolled: rgba(13, 13, 18, 0.85);
+  --dock-border: rgba(255, 255, 255, 0.11);
+  --dock-border-scrolled: rgba(255, 255, 255, 0.16);
+  --dock-shadow:
+    0 12px 36px -10px rgba(0, 0, 0, 0.56),
+    0 2px 10px -2px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  --dock-shadow-scrolled:
+    0 20px 54px -12px rgba(0, 0, 0, 0.76),
+    0 6px 18px -4px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.21),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  --glass-pill-bg: rgba(255, 255, 255, 0.055);
+  --glass-pill-bg-hover: rgba(255, 255, 255, 0.105);
+  --glass-pill-border: rgba(255, 255, 255, 0.11);
+  --glass-pill-shadow:
+    0 4px 16px -4px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13);
+  --glass-active-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.155) 0%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  --glass-active-border: rgba(255, 255, 255, 0.20);
+  --glass-active-shadow:
+    0 6px 22px -4px rgba(0, 0, 0, 0.48),
+    0 1px 3px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  --shimmer-peak-a: rgba(147, 104, 255, 0.09);
+  --shimmer-peak-b: rgba(255, 255, 255, 0.14);
+  --shimmer-peak-c: rgba(78, 139, 255, 0.08);
+
+  /* Category Chromatic Pill Accents (Dark Studio) */
+  --tab-for-you-icon: #8FA8FF;
+  --tab-for-you-line: linear-gradient(90deg, transparent 0%, #4E8BFF 22%, #9B72FF 78%, transparent 100%);
+  --tab-for-you-halo: radial-gradient(85% 115% at 50% 100%, rgba(147, 104, 255, 0.34) 0%, rgba(78, 139, 255, 0.14) 54%, transparent 100%);
+  --tab-for-you-glow: 0 0 12px rgba(130, 114, 255, 0.68);
+  --tab-photo-icon: #4FD8C8;
+  --tab-photo-line: linear-gradient(90deg, transparent 0%, #2DD4BF 24%, #38BDF8 76%, transparent 100%);
+  --tab-photo-halo: radial-gradient(85% 115% at 50% 100%, rgba(45, 212, 191, 0.30) 0%, rgba(56, 189, 248, 0.13) 54%, transparent 100%);
+  --tab-photo-glow: 0 0 12px rgba(45, 212, 191, 0.62);
+  --tab-anime-icon: #F687B3;
+  --tab-anime-line: linear-gradient(90deg, transparent 0%, #F472B6 24%, #E879F9 76%, transparent 100%);
+  --tab-anime-halo: radial-gradient(85% 115% at 50% 100%, rgba(244, 114, 182, 0.32) 0%, rgba(232, 121, 249, 0.13) 54%, transparent 100%);
+  --tab-anime-glow: 0 0 12px rgba(244, 114, 182, 0.64);
+  --tab-art-icon: #E5B66E;
+  --tab-art-line: linear-gradient(90deg, transparent 0%, #E0A95C 22%, #D9845B 78%, transparent 100%);
+  --tab-art-halo: radial-gradient(85% 115% at 50% 100%, rgba(224, 169, 92, 0.30) 0%, rgba(217, 132, 91, 0.13) 54%, transparent 100%);
+  --tab-art-glow: 0 0 12px rgba(224, 169, 92, 0.60);
+  --tab-digital-icon: #38E1F8;
+  --tab-digital-line: linear-gradient(90deg, transparent 0%, #22D3EE 22%, #3B82F6 78%, transparent 100%);
+  --tab-digital-halo: radial-gradient(85% 115% at 50% 100%, rgba(34, 211, 238, 0.32) 0%, rgba(59, 130, 246, 0.14) 54%, transparent 100%);
+  --tab-digital-glow: 0 0 12px rgba(34, 211, 238, 0.66);
+  --tab-oled-icon: #F4F4F5;
+  --tab-oled-line: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.92) 28%, rgba(226, 232, 240, 0.96) 72%, transparent 100%);
+  --tab-oled-halo: radial-gradient(85% 115% at 50% 100%, rgba(255, 255, 255, 0.22) 0%, rgba(226, 232, 240, 0.08) 54%, transparent 100%);
+  --tab-oled-glow: 0 0 11px rgba(255, 255, 255, 0.56);
 
   /* Lightbox Spatial Ambient & Frosted Glass Inspector Rail */
   --lightbox-ambient-opacity: 0.78;
@@ -134,11 +198,75 @@
   --card-hover-ring: rgba(20, 19, 18, 0.22);
   --pill-active-bg: rgba(255, 255, 255, 0.94);
   --pill-active-border: rgba(20, 19, 18, 0.12);
-  --pill-active-shadow: 0 3px 14px rgba(20, 19, 18, 0.08), inset 0 1px 0 rgba(255, 255, 255, 1);
+  --pill-active-shadow: 0 4px 16px -4px rgba(20, 19, 18, 0.10), inset 0 1px 0 rgba(255, 255, 255, 1);
   --popover-shadow: 0 22px 60px rgba(20, 19, 18, 0.16), 0 0 0 1px rgba(20, 19, 18, 0.08);
   --scrollbar-thumb: #CFCBC3;
   --scrollbar-thumb-hover: #B5B0A6;
-  --aurora-opacity: 0.28;
+  --aurora-opacity: 0.36;
+  --grain-opacity: 0.020;
+  --hero-ambient-opacity: 0.34;
+
+  /* Liquid-Glass Porcelain Dock, Capsule & Prismatic Shimmer Tokens */
+  --dock-bg: rgba(252, 251, 248, 0.74);
+  --dock-bg-scrolled: rgba(255, 255, 255, 0.87);
+  --dock-border: rgba(20, 19, 18, 0.095);
+  --dock-border-scrolled: rgba(20, 19, 18, 0.145);
+  --dock-shadow:
+    0 12px 34px -12px rgba(20, 19, 18, 0.12),
+    0 2px 8px -2px rgba(20, 19, 18, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(20, 19, 18, 0.04);
+  --dock-shadow-scrolled:
+    0 20px 48px -12px rgba(20, 19, 18, 0.18),
+    0 4px 14px -4px rgba(20, 19, 18, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 rgba(20, 19, 18, 0.06);
+  --glass-pill-bg: rgba(255, 255, 255, 0.66);
+  --glass-pill-bg-hover: rgba(255, 255, 255, 0.92);
+  --glass-pill-border: rgba(20, 19, 18, 0.095);
+  --glass-pill-shadow:
+    0 3px 12px -4px rgba(20, 19, 18, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --glass-active-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.99) 0%,
+    rgba(247, 245, 240, 0.92) 100%
+  );
+  --glass-active-border: rgba(20, 19, 18, 0.12);
+  --glass-active-shadow:
+    0 5px 18px -4px rgba(20, 19, 18, 0.12),
+    0 1px 3px rgba(20, 19, 18, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 rgba(20, 19, 18, 0.04);
+  --shimmer-peak-a: rgba(139, 92, 246, 0.075);
+  --shimmer-peak-b: rgba(255, 255, 255, 0.72);
+  --shimmer-peak-c: rgba(59, 130, 246, 0.065);
+
+  /* Category Chromatic Pill Accents (Warm Porcelain Light) */
+  --tab-for-you-icon: #5B5CE6;
+  --tab-for-you-line: linear-gradient(90deg, transparent 0%, #3B82F6 22%, #7C3AED 78%, transparent 100%);
+  --tab-for-you-halo: radial-gradient(85% 115% at 50% 100%, rgba(124, 58, 237, 0.16) 0%, rgba(59, 130, 246, 0.08) 56%, transparent 100%);
+  --tab-for-you-glow: 0 0 10px rgba(99, 102, 241, 0.34);
+  --tab-photo-icon: #0D8A82;
+  --tab-photo-line: linear-gradient(90deg, transparent 0%, #0D9488 24%, #0284C7 76%, transparent 100%);
+  --tab-photo-halo: radial-gradient(85% 115% at 50% 100%, rgba(13, 148, 136, 0.15) 0%, rgba(2, 132, 199, 0.07) 56%, transparent 100%);
+  --tab-photo-glow: 0 0 10px rgba(13, 148, 136, 0.32);
+  --tab-anime-icon: #D6337C;
+  --tab-anime-line: linear-gradient(90deg, transparent 0%, #EC4899 24%, #C026D3 76%, transparent 100%);
+  --tab-anime-halo: radial-gradient(85% 115% at 50% 100%, rgba(236, 72, 153, 0.16) 0%, rgba(192, 38, 211, 0.07) 56%, transparent 100%);
+  --tab-anime-glow: 0 0 10px rgba(236, 72, 153, 0.32);
+  --tab-art-icon: #A9651E;
+  --tab-art-line: linear-gradient(90deg, transparent 0%, #C47D2B 22%, #B85A34 78%, transparent 100%);
+  --tab-art-halo: radial-gradient(85% 115% at 50% 100%, rgba(196, 125, 43, 0.16) 0%, rgba(184, 90, 52, 0.07) 56%, transparent 100%);
+  --tab-art-glow: 0 0 10px rgba(196, 125, 43, 0.32);
+  --tab-digital-icon: #0284C7;
+  --tab-digital-line: linear-gradient(90deg, transparent 0%, #06B6D4 22%, #2563EB 78%, transparent 100%);
+  --tab-digital-halo: radial-gradient(85% 115% at 50% 100%, rgba(6, 182, 212, 0.16) 0%, rgba(37, 99, 235, 0.08) 56%, transparent 100%);
+  --tab-digital-glow: 0 0 10px rgba(6, 182, 212, 0.34);
+  --tab-oled-icon: #18181B;
+  --tab-oled-line: linear-gradient(90deg, transparent 0%, rgba(24, 24, 27, 0.85) 28%, rgba(82, 82, 91, 0.85) 72%, transparent 100%);
+  --tab-oled-halo: radial-gradient(85% 115% at 50% 100%, rgba(24, 24, 27, 0.10) 0%, rgba(82, 82, 91, 0.04) 56%, transparent 100%);
+  --tab-oled-glow: 0 0 8px rgba(24, 24, 27, 0.24);
 
   /* Lightbox Spatial Ambient & Frosted Glass Inspector Rail */
   --lightbox-ambient-opacity: 0.88;
@@ -238,46 +366,235 @@
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
+  isolation: isolate;
   transition: opacity 600ms ease;
 }
 
 .wr-aurora-orb {
   position: absolute;
   border-radius: 9999px;
-  filter: blur(110px);
+  filter: blur(118px) saturate(1.22);
   opacity: var(--aurora-opacity);
+  mix-blend-mode: screen;
   will-change: transform, background-color, opacity;
   transition:
     background-color 900ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 600ms ease;
 }
 
+[data-theme="light"] .wr-aurora-orb {
+  mix-blend-mode: normal;
+  filter: blur(126px) saturate(1.18) brightness(1.06);
+}
+
 .wr-aurora-orb-1 {
-  top: -160px;
+  top: -175px;
   left: -8%;
-  width: 58vw;
-  max-width: 780px;
-  height: 420px;
+  width: 60vw;
+  max-width: 820px;
+  height: 450px;
   animation: auroraDriftA 22s ease-in-out infinite;
 }
 
 .wr-aurora-orb-2 {
-  top: -120px;
-  right: -6%;
-  width: 52vw;
-  max-width: 700px;
-  height: 390px;
+  top: -130px;
+  right: -7%;
+  width: 54vw;
+  max-width: 740px;
+  height: 410px;
   animation: auroraDriftB 26s ease-in-out infinite;
 }
 
 .wr-aurora-orb-3 {
-  top: 28vh;
-  left: 34%;
-  width: 44vw;
-  max-width: 620px;
-  height: 340px;
-  opacity: calc(var(--aurora-opacity) * 0.55);
+  top: 26vh;
+  left: 32%;
+  width: 46vw;
+  max-width: 650px;
+  height: 360px;
+  opacity: calc(var(--aurora-opacity) * 0.58);
   animation: auroraDriftA 30s ease-in-out infinite reverse;
+}
+
+/* =========================================================================
+   Atmospheric Matte Studio Film-Grain Overlay (Zero 8-Bit Gradient Banding)
+   ========================================================================= */
+
+.wr-grain-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--grain-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 220px 220px;
+}
+
+/* =========================================================================
+   Sculptural Liquid-Glass Studio Dock, Capsule & Active Sliding Pill
+   (-webkit-backdrop-filter always precedes backdrop-filter for LightningCSS)
+   ========================================================================= */
+
+@layer components {
+  .wr-glass-dock {
+    background: var(--dock-bg);
+    border: 1px solid var(--dock-border);
+    -webkit-backdrop-filter: blur(28px) saturate(1.65);
+    backdrop-filter: blur(28px) saturate(1.65);
+    box-shadow: var(--dock-shadow);
+    transition:
+      background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .wr-glass-dock[data-scrolled="true"] {
+    background: var(--dock-bg-scrolled);
+    border-color: var(--dock-border-scrolled);
+    box-shadow: var(--dock-shadow-scrolled);
+  }
+
+  .wr-glass-pill {
+    background: var(--glass-pill-bg);
+    border: 1px solid var(--glass-pill-border);
+    -webkit-backdrop-filter: blur(20px) saturate(1.55);
+    backdrop-filter: blur(20px) saturate(1.55);
+    box-shadow: var(--glass-pill-shadow);
+    transition:
+      background-color 180ms ease,
+      border-color 180ms ease,
+      box-shadow 200ms ease,
+      color 180ms ease,
+      transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  button.wr-glass-pill:hover,
+  a.wr-glass-pill:hover,
+  [role="button"].wr-glass-pill:hover {
+    background: var(--glass-pill-bg-hover);
+    border-color: var(--border-visible);
+  }
+
+  .wr-glass-active-pill {
+    background: var(--glass-active-bg);
+    border: 1px solid var(--glass-active-border);
+    -webkit-backdrop-filter: blur(18px) saturate(1.5);
+    backdrop-filter: blur(18px) saturate(1.5);
+    box-shadow: var(--glass-active-shadow);
+  }
+}
+
+/* =========================================================================
+   Prismatic Liquid Shimmer Skeletons
+   ========================================================================= */
+
+@keyframes wrShimmerSweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.wr-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--card-bg);
+}
+
+.wr-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 12%,
+    var(--shimmer-peak-a) 34%,
+    var(--shimmer-peak-b) 50%,
+    var(--shimmer-peak-c) 66%,
+    transparent 88%
+  );
+  transform: translate3d(-100%, 0, 0);
+  animation: wrShimmerSweep 1.85s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* =========================================================================
+   Card Micro-Tilt, Staggered Entrance, Museum Spotlight & Cinema Hero Glow
+   ========================================================================= */
+
+@keyframes wrCardEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0px);
+  }
+}
+
+.wr-card-enter {
+  animation: wrCardEnter 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: var(--enter-delay, 0ms);
+  animation-delay: min(var(--enter-delay, 0ms), 360ms);
+}
+
+.wr-gallery-grid article[data-uid] {
+  transition:
+    opacity 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wr-gallery-grid:has(article[data-uid]:hover) article[data-uid]:not(:hover) {
+    opacity: 0.88;
+    filter: saturate(0.92);
+  }
+}
+
+.wr-card-tilt {
+  transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition:
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 280ms ease,
+    opacity 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wr-card-tilt:hover,
+  .wr-gallery-grid article[data-uid].wr-card-tilt:hover {
+    transition:
+      transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 240ms ease,
+      opacity 240ms ease,
+      filter 240ms ease;
+  }
+}
+
+.wr-hero-ambient-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: var(--hero-ambient-opacity);
+  transform: scale(1.16) translate3d(0, 0, 0);
+  filter: blur(88px) saturate(1.65);
+  transition: opacity 750ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+  pointer-events: none;
+  user-select: none;
 }
 
 /* =========================================================================
@@ -740,12 +1057,28 @@ input[type="range"].wr-slider::-moz-range-thumb {
   .wr-aurora-orb-2,
   .wr-aurora-orb-3,
   .wr-gallery-fade-in,
+  .wr-card-enter,
   .wr-lightbox-enter,
   .wr-lightbox-image-enter,
   .wr-popover-enter,
   .wr-pop,
   .wr-spin-once {
     animation: none !important;
+  }
+
+  .wr-card-enter {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  .wr-card-tilt {
+    transform: none !important;
+  }
+
+  .wr-shimmer::after {
+    animation: none !important;
+    opacity: 0 !important;
   }
 
   .wr-ambient-incoming {
