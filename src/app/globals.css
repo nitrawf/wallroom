@@ -54,6 +54,23 @@
   --scrollbar-thumb-hover: #42414D;
   --aurora-opacity: 0.22;
 
+  /* Lightbox Spatial Ambient & Frosted Glass Inspector Rail */
+  --lightbox-ambient-opacity: 0.78;
+  --lightbox-ambient-brightness: 0.90;
+  --lightbox-ambient-saturation: 1.68;
+  --lightbox-rail-bg: rgba(15, 15, 20, 0.72);
+  --lightbox-rail-bg-neutral: rgba(15, 15, 20, 0.90);
+  --lightbox-rail-border: rgba(255, 255, 255, 0.12);
+  --lightbox-rail-highlight: rgba(255, 255, 255, 0.08);
+  --lightbox-rail-divider: rgba(255, 255, 255, 0.11);
+  --lightbox-rail-control-bg: rgba(255, 255, 255, 0.05);
+  --lightbox-rail-control-hover: rgba(255, 255, 255, 0.11);
+  --lightbox-rail-control-border: rgba(255, 255, 255, 0.12);
+  --lightbox-rail-control-border-hover: rgba(255, 255, 255, 0.24);
+  --lightbox-rail-ink-secondary: #C4C0B8;
+  --lightbox-rail-ink-muted: #9E9A92;
+  --lightbox-rail-backdrop: blur(40px) saturate(1.65);
+
   /* Legacy aliases for Darkroom & SavedView */
   --bg-void: var(--bg-canvas);
   --bg-deep: var(--bg-canvas);
@@ -122,6 +139,23 @@
   --scrollbar-thumb: #CFCBC3;
   --scrollbar-thumb-hover: #B5B0A6;
   --aurora-opacity: 0.28;
+
+  /* Lightbox Spatial Ambient & Frosted Glass Inspector Rail */
+  --lightbox-ambient-opacity: 0.88;
+  --lightbox-ambient-brightness: 1.08;
+  --lightbox-ambient-saturation: 1.75;
+  --lightbox-rail-bg: rgba(250, 249, 246, 0.80);
+  --lightbox-rail-bg-neutral: rgba(250, 249, 246, 0.95);
+  --lightbox-rail-border: rgba(0, 0, 0, 0.10);
+  --lightbox-rail-highlight: rgba(255, 255, 255, 0.68);
+  --lightbox-rail-divider: rgba(20, 19, 18, 0.10);
+  --lightbox-rail-control-bg: rgba(20, 19, 18, 0.045);
+  --lightbox-rail-control-hover: rgba(255, 255, 255, 0.72);
+  --lightbox-rail-control-border: rgba(20, 19, 18, 0.12);
+  --lightbox-rail-control-border-hover: rgba(20, 19, 18, 0.24);
+  --lightbox-rail-ink-secondary: #3E3B37;
+  --lightbox-rail-ink-muted: #55514B;
+  --lightbox-rail-backdrop: blur(40px) saturate(1.90) brightness(1.16);
 
   /* Legacy aliases */
   --bg-void: var(--bg-canvas);
@@ -489,6 +523,200 @@ input[type="range"].wr-slider::-moz-range-thumb {
   background: var(--scrollbar-thumb-hover);
 }
 
+/* =========================================================================
+   YouTube-Style Spatial Ambient Lightbox & Frosted Glass Inspector Rail
+   ========================================================================= */
+
+@keyframes wrAmbientFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wrAmbientFadeOut {
+  0% {
+    opacity: 1;
+  }
+  38% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes wrLightboxImageEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.984);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.wr-lightbox-ambient-canvas {
+  opacity: 0;
+  transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+
+.wr-lightbox-ambient-canvas[data-active="true"] {
+  opacity: 1;
+}
+
+.wr-lightbox-ambient-layer {
+  position: absolute;
+  inset: -48px;
+  width: calc(100% + 96px);
+  height: calc(100% + 96px);
+  pointer-events: none;
+  will-change: opacity;
+}
+
+.wr-lightbox-ambient-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: var(--lightbox-ambient-opacity);
+  transform: scale(1.22) translate3d(0, 0, 0);
+  filter: blur(92px) saturate(var(--lightbox-ambient-saturation))
+    brightness(var(--lightbox-ambient-brightness)) contrast(1.06);
+  user-select: none;
+}
+
+.wr-ambient-incoming {
+  animation: wrAmbientFadeIn 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wr-ambient-outgoing {
+  animation: wrAmbientFadeOut 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.wr-lightbox-ambient-vignette {
+  background:
+    radial-gradient(
+      ellipse 88% 82% at 44% 50%,
+      rgba(7, 7, 9, 0.06) 0%,
+      rgba(7, 7, 9, 0.20) 64%,
+      rgba(7, 7, 9, 0.48) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(7, 7, 9, 0.28) 0%,
+      transparent 16%,
+      transparent 84%,
+      rgba(7, 7, 9, 0.30) 100%
+    );
+}
+
+[data-theme="light"] .wr-lightbox-ambient-vignette {
+  background:
+    linear-gradient(
+      to right,
+      rgba(11, 11, 14, 0.36) 0%,
+      transparent 18%,
+      transparent calc(100% - 340px),
+      rgba(250, 248, 244, 0.22) calc(100% - 332px),
+      rgba(250, 248, 244, 0.28) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(11, 11, 14, 0.20) 0%,
+      transparent 15%,
+      transparent 85%,
+      rgba(11, 11, 14, 0.22) 100%
+    );
+}
+
+@media (max-width: 1023px) {
+  .wr-lightbox-ambient-vignette {
+    background:
+      radial-gradient(
+        ellipse 92% 72% at 50% 34%,
+        rgba(7, 7, 9, 0.06) 0%,
+        rgba(7, 7, 9, 0.22) 66%,
+        rgba(7, 7, 9, 0.48) 100%
+      ),
+      linear-gradient(
+        to bottom,
+        rgba(7, 7, 9, 0.30) 0%,
+        transparent 18%,
+        transparent 84%,
+        rgba(7, 7, 9, 0.30) 100%
+      );
+  }
+
+  [data-theme="light"] .wr-lightbox-ambient-vignette {
+    background:
+      linear-gradient(
+        to bottom,
+        rgba(11, 11, 14, 0.28) 0%,
+        transparent 18%,
+        transparent 50%,
+        rgba(250, 248, 244, 0.22) 56%,
+        rgba(250, 248, 244, 0.28) 100%
+      );
+  }
+}
+
+.wr-lightbox-image-enter {
+  animation: wrLightboxImageEnter 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.wr-lightbox-artwork-frame {
+  box-shadow:
+    0 32px 96px -16px rgba(0, 0, 0, 0.78),
+    0 12px 34px -8px rgba(0, 0, 0, 0.56),
+    0 0 0 1px rgba(255, 255, 255, 0.06);
+  transition: box-shadow 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wr-lightbox-artwork-frame[data-ambient="true"] {
+  box-shadow:
+    0 34px 96px -14px rgba(0, 0, 0, 0.68),
+    0 14px 36px -10px rgba(0, 0, 0, 0.52),
+    0 0 42px -12px rgba(255, 255, 255, 0.06);
+}
+
+.wr-lightbox-rail {
+  --ink-secondary: var(--lightbox-rail-ink-secondary);
+  --ink-muted: var(--lightbox-rail-ink-muted);
+  --border-subtle: var(--lightbox-rail-divider);
+  --border-visible: var(--lightbox-rail-control-border-hover);
+  background-color: var(--lightbox-rail-bg);
+  border-color: var(--lightbox-rail-border);
+  -webkit-backdrop-filter: var(--lightbox-rail-backdrop);
+  backdrop-filter: var(--lightbox-rail-backdrop);
+  box-shadow: inset 0 1px 0 var(--lightbox-rail-highlight);
+  transition:
+    background-color 480ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 320ms ease;
+}
+
+.wr-lightbox-rail[data-ambient="false"] {
+  background-color: var(--lightbox-rail-bg-neutral);
+}
+
+@media (min-width: 1024px) {
+  .wr-lightbox-rail {
+    box-shadow: inset 1px 0 0 var(--lightbox-rail-highlight);
+  }
+}
+
+[data-theme="light"] .wr-lightbox-rail {
+  --accent-brass: #7A5622;
+  --accent-brass-dim: rgba(122, 86, 34, 0.14);
+  --ok: #1B613A;
+  --ok-dim: rgba(27, 97, 58, 0.13);
+  --danger: #A63026;
+  --danger-dim: rgba(166, 48, 38, 0.12);
+}
+
 /* Precision light-table subtle calibration grid for empty darkroom stage */
 .wr-darkroom-grid {
   background-color: var(--bg-stage);
@@ -513,10 +741,21 @@ input[type="range"].wr-slider::-moz-range-thumb {
   .wr-aurora-orb-3,
   .wr-gallery-fade-in,
   .wr-lightbox-enter,
+  .wr-lightbox-image-enter,
   .wr-popover-enter,
   .wr-pop,
   .wr-spin-once {
     animation: none !important;
+  }
+
+  .wr-ambient-incoming {
+    animation: none !important;
+    opacity: 1 !important;
+  }
+
+  .wr-ambient-outgoing {
+    animation: none !important;
+    opacity: 0 !important;
   }
 
   .wr-brass-indeterminate {

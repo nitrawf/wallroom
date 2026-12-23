@@ -129,6 +129,7 @@ export interface DiscoveryNavProps {
   onSelectCollection: (collection: CuratedCollection) => void;
   onShuffle: () => void;
   shuffling?: boolean;
+  shuffleSignal?: number;
 
   // Quiet bottom hairline curation progress
   isCurating?: boolean;
@@ -199,11 +200,13 @@ export function DiscoveryNav({
   onSelectCollection,
   onShuffle,
   shuffling = false,
+  shuffleSignal = 0,
   isCurating = false,
   curatingProgress,
 }: DiscoveryNavProps) {
   const [openMenu, setOpenMenu] = useState<"display" | "filters" | null>(null);
   const [spinKey, setSpinKey] = useState(0);
+  const effectiveSpinKey = spinKey + shuffleSignal;
 
   const [moodOverflowLeft, setMoodOverflowLeft] = useState(false);
   const [moodOverflowRight, setMoodOverflowRight] = useState(false);
@@ -330,12 +333,24 @@ export function DiscoveryNav({
     }
   }, [activeCollectionId, viewMode]);
 
-  // Reset Row 2 horizontal scroll when switching primary interest tab
+  // Keep active subcategory visible when switching primary interest tab (supports per-tab subcategory memory)
   useEffect(() => {
-    if (moodStripRef.current) {
-      moodStripRef.current.scrollLeft = 0;
+    const strip = moodStripRef.current;
+    if (!strip) return;
+    const activeBtn = moodBtnRefs.current.get(activeCollectionId);
+    if (!activeBtn) {
+      strip.scrollLeft = 0;
+      return;
     }
-  }, [activeTab]);
+    const btnLeft = activeBtn.offsetLeft;
+    const btnRight = btnLeft + activeBtn.offsetWidth;
+    if (
+      btnLeft < strip.scrollLeft ||
+      btnRight > strip.scrollLeft + strip.clientWidth
+    ) {
+      strip.scrollLeft = Math.max(0, btnLeft - 16);
+    }
+  }, [activeTab, activeCollectionId]);
 
   // Keep Row 1 indicator synchronized across tab, viewMode, resize, and webfont load
   useIsomorphicLayoutEffect(() => {
@@ -998,26 +1013,31 @@ export function DiscoveryNav({
                 )}
               </div>
 
-              {/* 3. Kinetic Shuffle Quiet Trigger */}
+              {/* 3. Dedicated Tactile Shuffle Fresh-Deal Control */}
+              <span
+                aria-hidden="true"
+                className="hidden h-4 w-px shrink-0 bg-[var(--border-subtle)] sm:block"
+              />
               <button
                 type="button"
                 onClick={handleShuffleClick}
                 disabled={shuffling}
-                aria-label="Shuffle wallpapers"
-                title="Shuffle current view"
-                className="wr-press wr-press-sm inline-flex h-8 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] disabled:opacity-50 sm:px-2.5"
+                aria-label="Shuffle fresh wallpapers"
+                aria-busy={shuffling || undefined}
+                title="Shuffle fresh wallpapers (R)"
+                className="wr-press wr-press-sm group inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--pill-active-border)] bg-[var(--pill-active-bg)] text-[12.5px] font-medium text-[var(--ink-primary)] shadow-[var(--pill-active-shadow)] backdrop-blur-md hover:border-[var(--accent-brass)]/55 hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] disabled:cursor-wait disabled:opacity-60 sm:w-auto sm:px-3"
               >
                 <span
                   className={`inline-flex shrink-0 ${
-                    shuffling ? "animate-pulse" : ""
+                    shuffling ? "animate-pulse motion-reduce:animate-none" : ""
                   }`}
                 >
                   <Shuffle
-                    key={spinKey}
-                    className={`h-3.5 w-3.5 ${
-                      spinKey > 0 ? "wr-spin-once" : ""
+                    key={effectiveSpinKey}
+                    className={`h-3.5 w-3.5 text-[var(--accent-brass)] transition-colors group-hover:text-[var(--ink-primary)] ${
+                      effectiveSpinKey > 0 ? "wr-spin-once" : ""
                     }`}
-                    strokeWidth={1.6}
+                    strokeWidth={1.85}
                   />
                 </span>
                 <span className="hidden sm:inline">Shuffle</span>

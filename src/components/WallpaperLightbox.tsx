@@ -128,6 +128,38 @@ const UNSPLASH_HOME_URL =
   "https://unsplash.com/?utm_source=wallroom&utm_medium=referral";
 const PEXELS_HOME_URL = "https://www.pexels.com";
 const CMA_CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/";
+const LIGHTBOX_AMBIENT_STORAGE_KEY = "wallroom:lightbox_ambient_v1";
+
+function readAmbientPreference(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem(LIGHTBOX_AMBIENT_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw !== "0" && raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+function writeAmbientPreference(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      LIGHTBOX_AMBIENT_STORAGE_KEY,
+      enabled ? "true" : "false"
+    );
+  } catch {
+    // Ignore quota / private browsing errors
+  }
+}
+
+interface AmbientLayerState {
+  uid: string;
+  src: string;
+  key: number;
+  loaded: boolean;
+  failed: boolean;
+}
 
 function ensureUnsplashUtm(url?: string): string | undefined {
   if (!url) return undefined;
@@ -683,9 +715,13 @@ export function WallpaperLightbox({
   onClickColor,
   onOpenInDarkroom,
 }: WallpaperLightboxProps) {
-  const initialWidth = item.report?.width || item.candidate.width || 0;
-  const initialHeight = item.report?.height || item.candidate.height || 0;
+  const { candidate, report, status, learningAdj } = item;
+  const width = report?.width || candidate.width;
+  const height = report?.height || candidate.height;
+  const initialWidth = width || 0;
+  const initialHeight = height || 0;
   const [zoom100, setZoom100] = useState(false);
+  const [ambientEnabled, setAmbientEnabled] = useState<boolean>(readAmbientPreference);
   const [mockupOn, setMockupOn] = useState(false);
   const [mockupOs, setMockupOs] = useState<MockupOsId>(
     initialHeight > initialWidth ? "phone" : "macos"
@@ -719,6 +755,137 @@ export function WallpaperLightbox({
   // Full-resolution direct image loading state (so 1:1 zoom NEVER zooms a 300px thumb!)
   const [fullResSrc, setFullResSrc] = useState<string | null>(item.objectUrl || null);
   const [loadingFullRes, setLoadingFullRes] = useState(false);
+
+  const safeThumbUrl = normalizeDisplayThumbUrl(candidate.thumbUrl, {
+    provider: candidate.provider,
+    width,
+    height,
+  });
+  const displaySrc = fullResSrc || item.previewUrl || safeThumbUrl || candidate.url;
+  const fastAmbientSrc =
+    item.previewUrl ||
+    safeThumbUrl ||
+    normalizeDisplayThumbUrl(candidate.url, {
+      provider: candidate.provider,
+      width,
+      height,
+    }) ||
+    candidate.url;
+
+  // Dual-layer spatial ambient backdrop state for seamless 650ms Prev/Next crossfades
+  const [ambientLayers, setAmbientLayers] = useState<{
+    current: AmbientLayerState;
+    previous: { uid: string; src: string; key: number } | null;
+  }>(() => ({
+    current: {
+      uid: candidate.uid,
+      src: fastAmbientSrc,
+      key: 0,
+      loaded: true,
+      failed: false,
+    },
+    previous: null,
+  }));
+
+  const toggleAmbient = useCallback(() => {
+    setAmbientEnabled((prev) => {
+      const next = !prev;
+      writeAmbientPreference(next);
+      return next;
+    });
+  }, []);
+
+  // Crossfade spatial ambient layer cleanly when stepping Prev/Next
+  useEffect(() => {
+    setAmbientLayers((prev) => {
+      if (prev.current.uid === candidate.uid) {
+        if (prev.current.failed && displaySrc && displaySrc !== prev.current.src) {
+          return {
+            ...prev,
+            current: {
+              ...prev.current,
+              src: displaySrc,
+              loaded: false,
+              failed: false,
+            },
+          };
+        }
+        return prev;
+      }
+      const outgoing =
+        prev.current.loaded && !prev.current.failed
+          ? {
+              uid: prev.current.uid,
+              src: prev.current.src,
+              key: prev.current.key,
+            }
+          : prev.previous;
+      return {
+        current: {
+          uid: candidate.uid,
+          src: fastAmbientSrc,
+          key: prev.current.key + 1,
+          loaded: false,
+          failed: false,
+        },
+        previous: outgoing,
+      };
+    });
+  }, [candidate.uid, fastAmbientSrc, displaySrc]);
+
+  // Prune outgoing ambient layer once the 650ms crossfade finishes
+  useEffect(() => {
+    if (!ambientLayers.previous || !ambientLayers.current.loaded) return;
+    const timer = window.setTimeout(() => {
+      setAmbientLayers((prev) => (prev.previous ? { ...prev, previous: null } : prev));
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [ambientLayers.previous, ambientLayers.current.loaded, ambientLayers.current.key]);
+
+  const handleCurrentAmbientRef = useCallback((el: HTMLImageElement | null) => {
+    if (!el) return;
+    if (el.complete && el.naturalWidth > 0) {
+      setAmbientLayers((prev) =>
+        prev.current.loaded
+          ? prev
+          : { ...prev, current: { ...prev.current, loaded: true, failed: false } }
+      );
+    }
+  }, []);
+
+  const handleCurrentAmbientLoad = useCallback((layerKey: number) => {
+    setAmbientLayers((prev) => {
+      if (prev.current.key !== layerKey || prev.current.loaded) return prev;
+      return {
+        ...prev,
+        current: { ...prev.current, loaded: true, failed: false },
+      };
+    });
+  }, []);
+
+  const handleCurrentAmbientError = useCallback(
+    (layerKey: number) => {
+      setAmbientLayers((prev) => {
+        if (prev.current.key !== layerKey) return prev;
+        if (displaySrc && prev.current.src !== displaySrc) {
+          return {
+            ...prev,
+            current: {
+              ...prev.current,
+              src: displaySrc,
+              loaded: false,
+              failed: false,
+            },
+          };
+        }
+        return {
+          ...prev,
+          current: { ...prev.current, loaded: true, failed: true },
+        };
+      });
+    },
+    [displaySrc]
+  );
 
   // Track 1:1 zoom dwell time for outcome-conditioned learning
   const zoomStartRef = useRef<number | null>(null);
@@ -959,6 +1126,9 @@ export function WallpaperLightbox({
         e.preventDefault();
         setMockupOn(false);
         setZoom100((v) => !v);
+      } else if (e.key === "a" || e.key === "A") {
+        e.preventDefault();
+        toggleAmbient();
       } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
         setMockupOn((v) => !v);
@@ -1004,19 +1174,16 @@ export function WallpaperLightbox({
     onPrev,
     onTogglePin,
     showHotkeys,
+    toggleAmbient,
     zoom100,
   ]);
 
-  const { candidate, report, status, learningAdj } = item;
-  const width = report?.width || candidate.width;
-  const height = report?.height || candidate.height;
-  const safeThumbUrl = normalizeDisplayThumbUrl(candidate.thumbUrl, {
-    provider: candidate.provider,
-    width,
-    height,
-  });
-  const displaySrc = fullResSrc || item.previewUrl || safeThumbUrl || candidate.url;
   const fileSize = report?.fileSize || candidate.fileSize || candidate.provenance?.fileSizeBytes;
+  const ambientVisible = ambientEnabled && !zoom100;
+  const isShowingThumbPlaceholder = !fullResSrc && !item.previewUrl;
+  const isAmbientCrossfading = Boolean(
+    ambientLayers.previous && ambientLayers.current.loaded
+  );
   const rawCamera = report?.forensics?.camera || candidate.provenance?.camera;
   const camera = normalizeCameraLabel(rawCamera);
   const isPreAi = Boolean(
@@ -1069,12 +1236,79 @@ export function WallpaperLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={candidate.title}
-      className="wr-lightbox-enter fixed inset-0 z-50 flex flex-col bg-[var(--bg-stage)] text-[var(--ink-primary)] focus:outline-none lg:flex-row"
+      className={`wr-lightbox-enter fixed inset-0 z-50 flex flex-col overflow-hidden text-[var(--ink-primary)] focus:outline-none lg:flex-row ${
+        zoom100 ? "bg-[#070709]" : "bg-[var(--bg-stage)]"
+      }`}
       onClick={onClose}
     >
-      {/* Left / Main Projection Stage (stays deep dark in Light & Dark mode for honest 4K contrast) */}
+      {/* Full-Bleed YouTube-Style Spatial Ambient Canvas (spans BOTH artwork stage & frosted rail) */}
       <div
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-stage)]"
+        aria-hidden="true"
+        data-active={ambientVisible ? "true" : "false"}
+        className="wr-lightbox-ambient-canvas pointer-events-none absolute inset-0 z-0 overflow-hidden"
+      >
+        {swatches[0] && (
+          <div
+            className="pointer-events-none absolute inset-0 opacity-30 blur-[110px] transition-[background] duration-700"
+            style={{
+              background: swatches[1]
+                ? `radial-gradient(circle at 38% 45%, ${swatches[0]} 0%, ${swatches[1]} 45%, transparent 78%)`
+                : `radial-gradient(circle at 40% 50%, ${swatches[0]} 0%, transparent 72%)`,
+            }}
+          />
+        )}
+
+        {ambientLayers.previous && (
+          <div
+            key={`prev-${ambientLayers.previous.key}`}
+            className={`wr-lightbox-ambient-layer ${
+              isAmbientCrossfading ? "wr-ambient-outgoing" : "opacity-100"
+            }`}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={ambientLayers.previous.src}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              draggable={false}
+              className="wr-lightbox-ambient-img"
+            />
+          </div>
+        )}
+
+        {!ambientLayers.current.failed && (
+          <div
+            key={`curr-${ambientLayers.current.key}`}
+            className={`wr-lightbox-ambient-layer ${
+              isAmbientCrossfading
+                ? "wr-ambient-incoming"
+                : ambientLayers.current.loaded
+                  ? "opacity-100"
+                  : "opacity-0"
+            }`}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              ref={handleCurrentAmbientRef}
+              src={ambientLayers.current.src}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              draggable={false}
+              onLoad={() => handleCurrentAmbientLoad(ambientLayers.current.key)}
+              onError={() => handleCurrentAmbientError(ambientLayers.current.key)}
+              className="wr-lightbox-ambient-img"
+            />
+          </div>
+        )}
+
+        <div className="wr-lightbox-ambient-vignette pointer-events-none absolute inset-0" />
+      </div>
+
+      {/* Left / Main Projection Stage */}
+      <div
+        className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent"
         onClick={(e) => e.stopPropagation()}
         onMouseMove={bumpStageActivity}
         onPointerDown={bumpStageActivity}
@@ -1098,23 +1332,41 @@ export function WallpaperLightbox({
           }
         }}
       >
-        {/* Ambient Artwork Aura Behind Stage */}
-        {swatches[0] && !zoom100 && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 opacity-20 blur-[120px] transition-[background] duration-700"
-            style={{
-              background: `radial-gradient(circle at 50% 50%, ${swatches[0]} 0%, transparent 70%)`,
-            }}
-          />
-        )}
-
-        {/* Dedicated Non-Overlapping Top Stage Bar (OS Preview, 1:1, Close) */}
+        {/* Dedicated Non-Overlapping Top Stage Bar (Ambient, OS Preview, 1:1, Close) */}
         <div
-          className={`z-20 flex w-full shrink-0 flex-wrap items-center justify-end gap-1.5 px-3 pt-3 pb-1 transition-opacity duration-500 sm:gap-2 sm:px-5 sm:pt-4 ${controlsFadeClass}`}
+          className={`z-20 flex w-full shrink-0 flex-nowrap items-center justify-end gap-1.5 px-3 pt-3 pb-1 transition-opacity duration-500 sm:gap-2 sm:px-5 sm:pt-4 ${controlsFadeClass}`}
         >
+          {/* Ambient Mode Toggle */}
+          <button
+            type="button"
+            aria-pressed={ambientEnabled}
+            onClick={toggleAmbient}
+            className={`wr-press flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md sm:px-3 ${
+              ambientEnabled && !zoom100
+                ? "border-[#D4B281]/55 bg-[#161412]/88 text-[#F4F1EC] shadow-[0_0_16px_rgba(212,178,129,0.20)] hover:border-[#D4B281]/80 hover:bg-[#161412]/95"
+                : ambientEnabled && zoom100
+                  ? "border-white/15 bg-[#11100F]/80 text-[#F4F1EC]/60 hover:border-white/30 hover:text-[#F4F1EC]"
+                  : "border-white/15 bg-[#11100F]/80 text-[#F4F1EC]/75 hover:border-white/30 hover:bg-[#11100F]/95 hover:text-[#F4F1EC]"
+            }`}
+            title={
+              zoom100
+                ? "Ambient glow paused in 1:1 mode (A)"
+                : ambientEnabled
+                  ? "Ambient Mode On (A)"
+                  : "Ambient Mode Off (A)"
+            }
+          >
+            <Sparkles
+              className={`h-3.5 w-3.5 shrink-0 transition-colors ${
+                ambientEnabled && !zoom100 ? "text-[#E8C996]" : "text-current opacity-80"
+              }`}
+              strokeWidth={1.7}
+            />
+            <span>Ambient</span>
+          </button>
+
           {/* OS Preview Trigger */}
-          <div className="flex max-w-full items-center overflow-x-auto scrollbar-none rounded-full border border-white/15 bg-[#11100F]/80 p-0.5 text-[#F4F1EC] backdrop-blur-md transition-colors hover:border-white/30">
+          <div className="flex min-w-0 max-w-full items-center overflow-x-auto scrollbar-none rounded-full border border-white/15 bg-[#11100F]/80 p-0.5 text-[#F4F1EC] backdrop-blur-md transition-colors hover:border-white/30">
             <button
               type="button"
               aria-pressed={mockupOn}
@@ -1160,7 +1412,7 @@ export function WallpaperLightbox({
               setMockupOn(false);
               setZoom100((v) => !v);
             }}
-            className={`wr-press font-mono-tabular flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium backdrop-blur-md ${
+            className={`wr-press font-mono-tabular flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md sm:px-3 ${
               zoom100
                 ? "border-[#F4F1EC] bg-[#F4F1EC] text-[#0D0D10]"
                 : "border-white/15 bg-[#11100F]/80 text-[#F4F1EC] hover:border-white/30 hover:bg-[#11100F]/95"
@@ -1252,7 +1504,7 @@ export function WallpaperLightbox({
             onPointerCancel={() => {
               dragPanRef.current.active = false;
             }}
-            className="min-h-0 flex-1 w-full cursor-grab overflow-auto bg-[var(--bg-stage)] active:cursor-grabbing"
+            className="min-h-0 flex-1 w-full cursor-grab overflow-auto bg-[#070709] active:cursor-grabbing"
           >
             {loadingFullRes && !fullResSrc ? (
               <div className="flex h-full w-full items-center justify-center gap-2 text-xs text-[#AEAAA2]">
@@ -1270,14 +1522,16 @@ export function WallpaperLightbox({
             )}
           </div>
         ) : (
-          <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center p-3 sm:p-5 lg:p-8">
+          <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-3 pt-2 pb-4 sm:px-6 sm:pt-3 sm:pb-6 lg:px-10 lg:pt-3 lg:pb-9">
             <div
               ref={stageViewportRef}
               className="flex h-full w-full items-center justify-center"
             >
               <div
+                key={candidate.uid}
                 style={fittedBoxStyle}
-                className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden shadow-[0_28px_90px_rgba(0,0,0,0.88)]"
+                data-ambient={ambientVisible ? "true" : "false"}
+                className="wr-lightbox-image-enter wr-lightbox-artwork-frame relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[12px] ring-1 ring-white/15 sm:rounded-[14px]"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -1302,9 +1556,15 @@ export function WallpaperLightbox({
                   }}
                   className={
                     fittedBoxStyle
-                      ? "h-full w-full cursor-zoom-in object-contain"
+                      ? `h-full w-full cursor-zoom-in ${
+                          isShowingThumbPlaceholder ? "object-cover" : "object-contain"
+                        }`
                       : "max-h-[calc(50vh-72px)] max-w-full cursor-zoom-in object-contain lg:max-h-[calc(100vh-112px)]"
                   }
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/10"
                 />
                 {mockupOn && <DesktopMockupOverlay os={mockupOs} />}
               </div>
@@ -1340,6 +1600,9 @@ export function WallpaperLightbox({
                 <kbd className="font-mono-tabular text-[var(--accent-brass)]">M</kbd> OS Preview
               </span>
               <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">A</kbd> Ambient
+              </span>
+              <span>
                 <kbd className="font-mono-tabular text-[var(--accent-brass)]">D</kbd> Download
               </span>
               <span>
@@ -1359,9 +1622,10 @@ export function WallpaperLightbox({
         )}
       </div>
 
-      {/* Flush Right Rail (340px, theme-aware recessed surface, hairline border-l) */}
+      {/* Frosted Translucent Glass Inspector Rail (340px desktop / bottom sheet mobile) */}
       <aside
-        className="flex max-h-[50vh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-5 text-[var(--ink-primary)] lg:max-h-none lg:w-[340px] lg:border-t-0 lg:border-l lg:p-6"
+        data-ambient={ambientVisible ? "true" : "false"}
+        className="wr-lightbox-rail relative z-20 flex max-h-[50vh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto rounded-t-[16px] border-t p-5 text-[var(--ink-primary)] lg:max-h-none lg:w-[340px] lg:rounded-none lg:border-t-0 lg:border-l lg:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="space-y-5">
@@ -1453,7 +1717,7 @@ export function WallpaperLightbox({
                 className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium ${
                   isPinned
                     ? "border-[var(--accent-brass)]/45 bg-[var(--accent-brass-dim)] text-[var(--accent-brass)]"
-                    : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                    : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                 }`}
                 title="Save (S)"
               >
@@ -1475,7 +1739,7 @@ export function WallpaperLightbox({
                   onMoreLikeThis(item);
                   onClose();
                 }}
-                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-transparent px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                 title="Find visually similar wallpapers (F)"
               >
                 <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
@@ -1491,8 +1755,8 @@ export function WallpaperLightbox({
                 }}
                 className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium ${
                   notForMeOpen
-                    ? "border-[var(--border-visible)] bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-                    : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                    ? "border-[var(--lightbox-rail-control-border-hover)] bg-[var(--lightbox-rail-control-hover)] text-[var(--ink-primary)]"
+                    : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                 }`}
                 title="Hide & tell us why (X to hide immediately)"
               >
@@ -1842,7 +2106,7 @@ export function WallpaperLightbox({
                       className={`wr-press flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium ${
                         markedGreat
                           ? "border-[var(--ok)]/45 bg-[var(--ok-dim)] text-[var(--ok)]"
-                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                          : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                       }`}
                       title="Show more like this in For You (G)"
                     >
@@ -1860,7 +2124,7 @@ export function WallpaperLightbox({
                       className={`wr-press flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium ${
                         flagMenuOpen
                           ? "border-[var(--danger)]/45 bg-[var(--danger-dim)] text-[var(--danger)]"
-                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--danger)]/40 hover:bg-[var(--bg-surface)] hover:text-[var(--danger)]"
+                          : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--danger)]/40 hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--danger)]"
                       }`}
                     >
                       <Flag className="h-3 w-3" strokeWidth={1.7} />
@@ -1892,7 +2156,7 @@ export function WallpaperLightbox({
                       onOpenInDarkroom(item);
                       onClose();
                     }}
-                    className="wr-press flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                    className="wr-press flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <Sliders className="h-3 w-3" strokeWidth={1.7} />
                     <span>Open in Darkroom</span>

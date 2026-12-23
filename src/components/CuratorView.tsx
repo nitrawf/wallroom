@@ -42,6 +42,15 @@ import {
   type MoreLikeThisRecipe,
 } from "@/lib/discovery/collections";
 import {
+  buildViewSnapshotKey,
+  deleteViewSnapshot,
+  getLastCollectionForTab,
+  getViewSnapshot,
+  pruneSnapshotWithBlocklist,
+  setLastCollectionForTab,
+  setViewSnapshot,
+} from "@/lib/discovery/viewSnapshotCache";
+import {
   evaluateCandidateWithLearning,
   getLearnedThresholdsForProfile,
   getLearningSummary,
@@ -651,6 +660,7 @@ export function CuratorView({
   const [isHydratingBatch, setIsHydratingBatch] = useState(false);
   const [waveVersion, setWaveVersion] = useState(0);
   const [hoveredAccentHex, setHoveredAccentHex] = useState<string | null>(null);
+  const [shuffleSignal, setShuffleSignal] = useState(0);
 
   // Stable refs for async workers & observers
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -663,6 +673,46 @@ export function CuratorView({
   isActiveRef.current = isActive;
   const resolvedProfileRef = useRef<MediaProfile>(resolvedProfile);
   resolvedProfileRef.current = resolvedProfile;
+  const viewModeRef = useRef<"collection" | "search" | "similar">(viewMode);
+  viewModeRef.current = viewMode;
+  const activeCollectionIdRef = useRef<string>(activeCollectionId);
+  activeCollectionIdRef.current = activeCollectionId;
+  const pageRef = useRef<number>(page);
+  pageRef.current = page;
+  const hasMoreRef = useRef<boolean>(hasMore);
+  hasMoreRef.current = hasMore;
+  const loadingRef = useRef<boolean>(loading);
+  loadingRef.current = loading;
+  const filterStateRef = useRef<{
+    aspectRatio: AspectRatioId;
+    minResolution: ResolutionTier;
+    toneOverride: ToneFilter | null;
+    colorOverride: string;
+    sourceFilter: ProviderId | "all";
+    allowSketchy: boolean;
+    strictVerify: boolean;
+  }>({
+    aspectRatio,
+    minResolution,
+    toneOverride,
+    colorOverride,
+    sourceFilter,
+    allowSketchy,
+    strictVerify,
+  });
+  filterStateRef.current = {
+    aspectRatio,
+    minResolution,
+    toneOverride,
+    colorOverride,
+    sourceFilter,
+    allowSketchy,
+    strictVerify,
+  };
+  const pendingScrollRestoreRef = useRef<{
+    gen: number;
+    targetScrollTop: number;
+  } | null>(null);
   const pinsRef = useRef<PinnedRecord[]>(pins);
   pinsRef.current = pins;
   const blocklistRef = useRef(blocklist);
@@ -907,6 +957,110 @@ export function CuratorView({
     previewLruRef.current.clear();
   }, []);
 
+  const updateCardByUid = useCallback(
+    (uid: string, updater: (card: CuratedCardItem) => CuratedCardItem) => {
+      cardsRef.current = cardsRef.current.map((c) =>
+        c.candidate.uid === uid ? updater(c) : c
+      );
+      setCards((prev) =>
+        prev.map((c) => (c.candidate.uid === uid ? updater(c) : c))
+      );
+    },
+    []
+  );
+
+  const persistCollectionSnapshot = useCallback(
+    (opts?: {
+      key?: string;
+      cards?: CuratedCardItem[];
+      page?: number;
+      hasMore?: boolean;
+      resolvedProfile?: MediaProfile;
+      scrollTop?: number;
+    }) => {
+      const sourceCards = opts?.cards ?? cardsRef.current;
+      if (sourceCards.length === 0) return;
+
+      const key =
+        opts?.key ??
+        (viewModeRef.current === "collection"
+          ? buildViewSnapshotKey({
+              collectionId: activeCollectionIdRef.current,
+              aspectRatio: filterStateRef.current.aspectRatio,
+              minResolution: filterStateRef.current.minResolution,
+              toneOverride: filterStateRef.current.toneOverride,
+              colorOverride: filterStateRef.current.colorOverride,
+              sourceFilter: filterStateRef.current.sourceFilter,
+              allowSketchy: filterStateRef.current.allowSketchy,
+              strictVerify: filterStateRef.current.strictVerify,
+            })
+          : null);
+      if (!key) return;
+
+      // Strip ephemeral blob: URLs (managed by LRU) and revert mid-flight verifying cards to pending
+      const sanitizedCards: CuratedCardItem[] = sourceCards.map((card) => {
+        const nextStatus = card.status === "verifying" ? "pending" : card.status;
+        if (
+          nextStatus === card.status &&
+          card.objectUrl === undefined &&
+          card.previewUrl === undefined
+        ) {
+          return card;
+        }
+        const rest = { ...card, status: nextStatus };
+        delete rest.objectUrl;
+        delete rest.previewUrl;
+        return rest;
+      });
+
+      const pendingRestore = pendingScrollRestoreRef.current;
+      const rawScrollTop =
+        opts?.scrollTop !== undefined
+          ? opts.scrollTop
+          : pendingRestore && pendingRestore.gen === searchGenRef.current
+            ? pendingRestore.targetScrollTop
+            : scrollContainerRef.current?.scrollTop ?? 0;
+
+      const pruned = pruneSnapshotWithBlocklist(
+        {
+          cards: sanitizedCards,
+          revealedOrder: Array.from(revealedOrderRef.current.entries()),
+          revealedSeqCounter: revealedSeqCounterRef.current,
+          poolBuffer: [...poolBufferRef.current],
+          activeMixSlots: [...activeMixSlotsRef.current],
+          mixNetworkPageOffset: mixNetworkPageOffsetRef.current,
+          localShufflesSinceFetch: localShufflesSinceFetchRef.current,
+          page: opts?.page ?? pageRef.current,
+          hasMore: opts?.hasMore ?? hasMoreRef.current,
+          resolvedProfile: opts?.resolvedProfile ?? resolvedProfileRef.current,
+          scrollTop:
+            Number.isFinite(rawScrollTop) && rawScrollTop > 0 ? rawScrollTop : 0,
+          savedAt: Date.now(),
+        },
+        blocklistRef.current
+      );
+
+      if (pruned.cards.length === 0) {
+        deleteViewSnapshot(key);
+        return;
+      }
+
+      setViewSnapshot(key, pruned);
+    },
+    []
+  );
+
+  const saveCurrentViewSnapshotIfReady = useCallback(() => {
+    if (
+      viewModeRef.current !== "collection" ||
+      loadingRef.current ||
+      cardsRef.current.length === 0
+    ) {
+      return;
+    }
+    persistCollectionSnapshot();
+  }, [persistCollectionSnapshot]);
+
   useEffect(() => {
     void refreshAutoFilteredEntities();
     return () => {
@@ -1017,18 +1171,15 @@ export function CuratorView({
 
       // 2. Persistent blocklist check by perceptual dHash
       if (isEntryBlocked(blocklistRef.current, { uid: cand.uid, dhash: report.dhash })) {
-        setCards((prev) =>
-          prev.map((c) =>
-            c.candidate.uid === uid
-              ? {
-                  ...c,
-                  status: "rejected",
-                  report,
-                  rejectReason: "Matches a previously hidden wallpaper",
-                }
-              : c
-          )
-        );
+        updateCardByUid(uid, (c) => ({
+          ...c,
+          status: "rejected",
+          report,
+          rejectReason: "Matches a previously hidden wallpaper",
+        }));
+        if (viewModeRef.current === "collection" && !loadingRef.current) {
+          persistCollectionSnapshot();
+        }
         return;
       }
 
@@ -1038,18 +1189,15 @@ export function CuratorView({
           (e) => e.uid !== uid && hammingDistance(e.dhash, report.dhash) <= 8
         );
         if (dup) {
-          setCards((prev) =>
-            prev.map((c) =>
-              c.candidate.uid === uid
-                ? {
-                    ...c,
-                    status: "rejected",
-                    report,
-                    rejectReason: "Near-duplicate of another result",
-                  }
-                : c
-            )
-          );
+          updateCardByUid(uid, (c) => ({
+            ...c,
+            status: "rejected",
+            report,
+            rejectReason: "Near-duplicate of another result",
+          }));
+          if (viewModeRef.current === "collection" && !loadingRef.current) {
+            persistCollectionSnapshot();
+          }
           return;
         }
       }
@@ -1059,22 +1207,19 @@ export function CuratorView({
       if (signal.aborted || searchGenRef.current !== gen) return;
 
       if (!constraint.ok || learningAdj.entityAutoReject) {
-        setCards((prev) =>
-          prev.map((c) =>
-            c.candidate.uid === uid
-              ? {
-                  ...c,
-                  status: "rejected",
-                  report,
-                  learningAdj,
-                  rejectReason: learningAdj.entityAutoReject
-                    ? learningAdj.entityCautionNote ||
-                      "Blocked by learned uploader reputation"
-                    : constraint.reason || "Did not pass quality verification",
-                }
-              : c
-          )
-        );
+        updateCardByUid(uid, (c) => ({
+          ...c,
+          status: "rejected",
+          report,
+          learningAdj,
+          rejectReason: learningAdj.entityAutoReject
+            ? learningAdj.entityCautionNote ||
+              "Blocked by learned uploader reputation"
+            : constraint.reason || "Did not pass quality verification",
+        }));
+        if (viewModeRef.current === "collection" && !loadingRef.current) {
+          persistCollectionSnapshot();
+        }
         return;
       }
 
@@ -1094,24 +1239,27 @@ export function CuratorView({
         revealedOrderRef.current.set(uid, ++revealedSeqCounterRef.current);
       }
 
-      setCards((prev) =>
-        prev.map((c) =>
-          c.candidate.uid === uid
-            ? {
-                ...c,
-                status: nextStatus,
-                report,
-                learningAdj,
-                ...(objectUrl ? { objectUrl } : {}),
-                ...(previewUrl ? { previewUrl } : {}),
-                rejectReason: undefined,
-              }
-            : c
-        )
-      );
+      updateCardByUid(uid, (c) => ({
+        ...c,
+        status: nextStatus,
+        report,
+        learningAdj,
+        ...(objectUrl ? { objectUrl } : {}),
+        ...(previewUrl ? { previewUrl } : {}),
+        rejectReason: undefined,
+      }));
+      if (viewModeRef.current === "collection" && !loadingRef.current) {
+        persistCollectionSnapshot();
+      }
       scheduleBelowFoldRerank();
     },
-    [putBlobInLru, putPreviewInLru, scheduleBelowFoldRerank]
+    [
+      persistCollectionSnapshot,
+      putBlobInLru,
+      putPreviewInLru,
+      scheduleBelowFoldRerank,
+      updateCardByUid,
+    ]
   );
 
   // Verify a single wallpaper: checks L1b IndexedDB audit_cache first (0 bytes!), else Web Worker 1:1 audit
@@ -1160,13 +1308,14 @@ export function CuratorView({
               cand.width < minDims.minWidth || cand.height < minDims.minHeight
                 ? `Resolution ${cand.width}×${cand.height} below selected target`
                 : `Orientation/aspect ${cand.width}×${cand.height} does not match selected screen`;
-            setCards((prev) =>
-              prev.map((c) =>
-                c.candidate.uid === uid
-                  ? { ...c, status: "rejected", rejectReason: reason }
-                  : c
-              )
-            );
+            updateCardByUid(uid, (c) => ({
+              ...c,
+              status: "rejected",
+              rejectReason: reason,
+            }));
+            if (viewModeRef.current === "collection" && !loadingRef.current) {
+              persistCollectionSnapshot();
+            }
             return;
           }
         }
@@ -1245,16 +1394,17 @@ export function CuratorView({
       } catch (err) {
         if (signal.aborted || searchGenRef.current !== gen) return;
         const msg = err instanceof Error ? err.message : "Could not verify image";
-        setCards((prev) =>
-          prev.map((c) =>
-            c.candidate.uid === uid
-              ? { ...c, status: "error", rejectReason: msg }
-              : c
-          )
-        );
+        updateCardByUid(uid, (c) => ({
+          ...c,
+          status: "error",
+          rejectReason: msg,
+        }));
+        if (viewModeRef.current === "collection" && !loadingRef.current) {
+          persistCollectionSnapshot();
+        }
       }
     },
-    [applyQualityReportToCard]
+    [applyQualityReportToCard, persistCollectionSnapshot, updateCardByUid]
   );
 
   // Priority worker queue: max 3 proxy / max 4 total concurrency
@@ -1407,6 +1557,9 @@ export function CuratorView({
           });
         cardsRef.current = applyMap(cardsRef.current);
         setCards(applyMap);
+        if (viewModeRef.current === "collection" && !loadingRef.current) {
+          persistCollectionSnapshot();
+        }
       }
 
       const pickedDirect = directUnqueued.slice(0, batchSize).map((item) => item.uid);
@@ -1423,7 +1576,12 @@ export function CuratorView({
       }
       return revealedMetaCount + pickedDirect.length;
     },
-    [prioritizePendingQueue, pumpQueue, scoreQueuedCandidate]
+    [
+      persistCollectionSnapshot,
+      prioritizePendingQueue,
+      pumpQueue,
+      scoreQueuedCandidate,
+    ]
   );
 
   // Batch hydrate freshly loaded candidates against L1b IndexedDB audit_cache (0 bytes!):
@@ -1619,11 +1777,22 @@ export function CuratorView({
           hydratingCountRef.current = Math.max(0, hydratingCountRef.current - 1);
           if (hydratingCountRef.current === 0) {
             setIsHydratingBatch(false);
+            if (
+              viewModeRef.current === "collection" &&
+              cardsRef.current.length > 0
+            ) {
+              persistCollectionSnapshot();
+            }
           }
         }
       }
     },
-    [prioritizePendingQueue, pumpQueue, scoreQueuedCandidate]
+    [
+      persistCollectionSnapshot,
+      prioritizePendingQueue,
+      pumpQueue,
+      scoreQueuedCandidate,
+    ]
   );
 
   // Resume queue automatically when returning to Discover view
@@ -1631,10 +1800,23 @@ export function CuratorView({
     if (isActive) pumpQueue();
   }, [isActive, pumpQueue]);
 
+  // Keep active collection snapshot pruned whenever the user blocks or unblocks a wallpaper
+  useEffect(() => {
+    if (
+      viewModeRef.current !== "collection" ||
+      loadingRef.current ||
+      cardsRef.current.length === 0
+    ) {
+      return;
+    }
+    persistCollectionSnapshot();
+  }, [blocklist, persistCollectionSnapshot]);
+
   // Re-evaluate scores & auto-filter set when learning model is updated in Your Taste drawer
   useEffect(() => {
     if (learningRevision === 0) return;
     let alive = true;
+    const startGen = searchGenRef.current;
     void (async () => {
       await refreshAutoFilteredEntities();
       const updated = await Promise.all(
@@ -1644,15 +1826,24 @@ export function CuratorView({
           return { ...c, learningAdj: adj };
         })
       );
-      if (alive) {
+      if (alive && searchGenRef.current === startGen) {
+        cardsRef.current = updated;
         setCards(updated);
+        if (viewModeRef.current === "collection" && !loadingRef.current) {
+          persistCollectionSnapshot({ cards: updated });
+        }
         scheduleBelowFoldRerank();
       }
     })();
     return () => {
       alive = false;
     };
-  }, [learningRevision, refreshAutoFilteredEntities, scheduleBelowFoldRerank]);
+  }, [
+    learningRevision,
+    persistCollectionSnapshot,
+    refreshAutoFilteredEntities,
+    scheduleBelowFoldRerank,
+  ]);
 
   // Impression IntersectionObserver: tracks seen UIDs & >=1s viewport impressions on revealed cards
   useEffect(() => {
@@ -1808,9 +1999,11 @@ export function CuratorView({
         localShufflesSinceFetchRef.current = 0;
         autoWavesUsedRef.current = 0;
         prefetchInFlightRef.current = false;
+        pendingScrollRestoreRef.current = null;
         sessionIdRef.current = `sess-${Date.now()}-${gen}`;
         clearBlobLru();
         cardsRef.current = [];
+        loadingRef.current = true;
         setCards([]);
         setWaveVersion((v) => v + 1);
         setIsHydratingBatch(false);
@@ -2189,9 +2382,12 @@ export function CuratorView({
         );
 
         if (nextKeyed) setKeyedAvailable(nextKeyed);
+        hasMoreRef.current = nextHasMore;
+        pageRef.current = effectivePage;
         setHasMore(nextHasMore);
         setPage(effectivePage);
         if (nextResolvedProfile) {
+          resolvedProfileRef.current = nextResolvedProfile;
           setResolvedProfile(nextResolvedProfile);
         }
 
@@ -2206,6 +2402,28 @@ export function CuratorView({
         } else {
           cardsRef.current = freshItems;
           setCards(freshItems);
+        }
+
+        // Persist the loaded / appended collection view immediately (updated again once hydration finishes)
+        if (opts.mode === "collection" && cardsRef.current.length > 0) {
+          const feedSnapshotKey = buildViewSnapshotKey({
+            collectionId: opts.collectionId,
+            aspectRatio: opts.aspect,
+            minResolution: opts.minRes,
+            toneOverride: opts.toneOvr,
+            colorOverride: opts.colorOvr,
+            sourceFilter: opts.source,
+            allowSketchy: opts.sketchy,
+            strictVerify: opts.strict,
+          });
+          persistCollectionSnapshot({
+            key: feedSnapshotKey,
+            cards: cardsRef.current,
+            page: effectivePage,
+            hasMore: nextHasMore,
+            resolvedProfile: nextResolvedProfile ?? resolvedProfileRef.current,
+            scrollTop: opts.append ? undefined : 0,
+          });
         }
 
         // Hydrate from L1b audit_cache immediately & queue initial verified-first wave (zero gap before setLoading(false))
@@ -2229,7 +2447,7 @@ export function CuratorView({
 
           void fetchCrowdConsensusBatch({ uids, entities, exifUids }).then((signals) => {
             if (searchGenRef.current !== gen || Object.keys(signals).length === 0) return;
-            setCards((prev) =>
+            const applyCrowd = (prev: CuratedCardItem[]) =>
               prev.map((card) => {
                 const uidSig = signals[`uid:${card.candidate.uid}`];
                 const entKeys = extractEntityKeysFromCandidate(card.candidate);
@@ -2256,7 +2474,7 @@ export function CuratorView({
                 if (activeSig.crowdAutoFilter && !card.userRestored) {
                   return {
                     ...card,
-                    status: "rejected",
+                    status: "rejected" as const,
                     learningAdj: nextAdj,
                     rejectReason:
                       activeSig.label || "Filtered by community AI consensus",
@@ -2265,11 +2483,15 @@ export function CuratorView({
                 return {
                   ...card,
                   status:
-                    card.status === "verified" ? "caution" : card.status,
+                    card.status === "verified" ? ("caution" as const) : card.status,
                   learningAdj: nextAdj,
                 };
-              })
-            );
+              });
+            cardsRef.current = applyCrowd(cardsRef.current);
+            setCards(applyCrowd);
+            if (viewModeRef.current === "collection" && !loadingRef.current) {
+              persistCollectionSnapshot();
+            }
           });
         }
       } catch (err) {
@@ -2279,6 +2501,7 @@ export function CuratorView({
         );
       } finally {
         if (searchGenRef.current === gen) {
+          loadingRef.current = false;
           setLoading(false);
           setLoadingMore(false);
           setShuffling(false);
@@ -2290,6 +2513,7 @@ export function CuratorView({
       clearBlobLru,
       hydrateAndQueueBatch,
       isCandidatePreBlocked,
+      persistCollectionSnapshot,
       syncUrlParams,
     ]
   );
@@ -2429,6 +2653,21 @@ export function CuratorView({
     setToneOverride(bootToneOverride);
     setColorOverride(urlColor);
 
+    viewModeRef.current = bootMode;
+    activeCollectionIdRef.current = bootCollectionId;
+    filterStateRef.current = {
+      aspectRatio: bootAspect,
+      minResolution: bootRes,
+      toneOverride: bootToneOverride,
+      colorOverride: urlColor,
+      sourceFilter: "all",
+      allowSketchy: false,
+      strictVerify: true,
+    };
+    if (bootMode === "collection") {
+      setLastCollectionForTab(bootTab, bootCollectionId);
+    }
+
     void refreshAutoFilteredEntities().then(() => {
       // Never clobber an explicit tab/search load that already started before boot IDB resolved
       if (cancelled || searchGenRef.current > 0) return;
@@ -2522,32 +2761,364 @@ export function CuratorView({
     ]
   );
 
-  // Navigation Handlers
-  const handleSelectTab = useCallback(
-    (tab: InterestTabId) => {
-      const defCol = getDefaultCollectionForTab(tab);
-      setActiveTab(tab);
-      setActiveCollectionId(defCol.id);
+  // Enter any collection view with in-memory session snapshot restore on HIT, or fresh fetch on MISS
+  const enterCollectionView = useCallback(
+    (opts: {
+      tab: InterestTabId;
+      collectionId: string;
+      aspect?: AspectRatioId;
+      minRes?: ResolutionTier;
+      toneOvr?: ToneFilter | null;
+      colorOvr?: string;
+      source?: ProviderId | "all";
+      strict?: boolean;
+      sketchy?: boolean;
+      skipSaveCurrent?: boolean;
+    }) => {
+      if (!opts.skipSaveCurrent) {
+        saveCurrentViewSnapshotIfReady();
+      }
+
+      const nextAspect = opts.aspect ?? aspectRatio;
+      const nextMinRes = opts.minRes ?? minResolution;
+      const nextToneOvr = opts.toneOvr !== undefined ? opts.toneOvr : toneOverride;
+      const nextColorOvr = opts.colorOvr !== undefined ? opts.colorOvr : colorOverride;
+      const nextSource = opts.source ?? sourceFilter;
+      const nextStrict = opts.strict !== undefined ? opts.strict : strictVerify;
+      const nextSketchy = opts.sketchy !== undefined ? opts.sketchy : allowSketchy;
+
+      const snapshotKey = buildViewSnapshotKey({
+        collectionId: opts.collectionId,
+        aspectRatio: nextAspect,
+        minResolution: nextMinRes,
+        toneOverride: nextToneOvr,
+        colorOverride: nextColorOvr,
+        sourceFilter: nextSource,
+        allowSketchy: nextSketchy,
+        strictVerify: nextStrict,
+      });
+
+      setActiveTab(opts.tab);
+      setActiveCollectionId(opts.collectionId);
       setViewMode("collection");
       setActiveSearchQuery("");
       setSearchPrior(null);
       setSimilarCtx(null);
-      setToneOverride(null);
-      setColorOverride("");
-      setSourceFilter("all");
+      setAspectRatio(nextAspect);
+      setMinResolution(nextMinRes);
+      setToneOverride(nextToneOvr);
+      setColorOverride(nextColorOvr);
+      setSourceFilter(nextSource);
+      setAllowSketchy(nextSketchy);
+      setStrictVerify(nextStrict);
       onActiveSearchChange?.("");
+
+      // Sync refs immediately so back-to-back calls see the target collection state
+      viewModeRef.current = "collection";
+      activeCollectionIdRef.current = opts.collectionId;
+      filterStateRef.current = {
+        aspectRatio: nextAspect,
+        minResolution: nextMinRes,
+        toneOverride: nextToneOvr,
+        colorOverride: nextColorOvr,
+        sourceFilter: nextSource,
+        allowSketchy: nextSketchy,
+        strictVerify: nextStrict,
+      };
+
+      const cached = getViewSnapshot(snapshotKey);
+      if (cached) {
+        const pruned = pruneSnapshotWithBlocklist(cached, blocklistRef.current);
+        if (pruned.cards.length > 0) {
+          if (
+            pruned.cards.length !== cached.cards.length ||
+            pruned.poolBuffer.length !== cached.poolBuffer.length
+          ) {
+            setViewSnapshot(snapshotKey, pruned);
+          }
+
+          const gen = ++searchGenRef.current;
+          verifyAbortRef.current?.abort();
+          verifyAbortRef.current = new AbortController();
+
+          pendingQueueRef.current = [];
+          inFlightSetRef.current.clear();
+          activeWorkersRef.current = 0;
+          activeProxyWorkersRef.current = 0;
+          impressedUidsRef.current.clear();
+          lightboxClosedUidsRef.current.clear();
+          highestViewedIndexRef.current = -1;
+          waveUidsRef.current.clear();
+          hydratingCountRef.current = 0;
+          sentinelIntersectingRef.current = false;
+          autoWavesUsedRef.current = MAX_AUTO_PREFETCH_WAVES;
+          prefetchInFlightRef.current = false;
+          sessionIdRef.current = `sess-${Date.now()}-${gen}`;
+
+          seenDhashesRef.current = pruned.cards
+            .filter(
+              (c) =>
+                (c.status === "verified" || c.status === "caution") &&
+                c.report?.dhash &&
+                c.report.dhash !== "0000000000000000"
+            )
+            .map((c) => ({ uid: c.candidate.uid, dhash: c.report!.dhash }));
+
+          const collection =
+            getCollectionById(opts.collectionId) ??
+            getDefaultCollectionForTab(opts.tab);
+          const isYourMix = Boolean(collection.isYourMix);
+          const resolvedToneForVerify: ToneFilter =
+            nextToneOvr ?? (isYourMix ? "any" : collection.recipe.tone);
+          const resolvedProfileForVerify: MediaProfileFilter = isYourMix
+            ? "auto"
+            : collection.recipe.profile;
+
+          verifyParamsRef.current = {
+            gen,
+            tone: resolvedToneForVerify,
+            minResolution: nextMinRes,
+            aspectRatio: nextAspect,
+            mediaProfile: resolvedProfileForVerify,
+            query: isYourMix ? "" : collection.recipe.query,
+            strict: nextStrict,
+          };
+
+          cardsRef.current = pruned.cards;
+          revealedOrderRef.current = new Map(pruned.revealedOrder);
+          revealedSeqCounterRef.current = pruned.revealedSeqCounter;
+          poolBufferRef.current = [...pruned.poolBuffer];
+          activeMixSlotsRef.current = [...pruned.activeMixSlots];
+          mixNetworkPageOffsetRef.current = pruned.mixNetworkPageOffset;
+          localShufflesSinceFetchRef.current = pruned.localShufflesSinceFetch;
+          pageRef.current = pruned.page;
+          hasMoreRef.current = pruned.hasMore;
+          resolvedProfileRef.current = pruned.resolvedProfile;
+          loadingRef.current = false;
+
+          setCards(pruned.cards);
+          setPage(pruned.page);
+          setHasMore(pruned.hasMore);
+          setResolvedProfile(pruned.resolvedProfile);
+          setLoading(false);
+          setLoadingMore(false);
+          setShuffling(false);
+          setError(null);
+          setIsHydratingBatch(false);
+          setShowSkippedDrawer(false);
+
+          syncUrlParams({
+            mode: "collection",
+            tab: opts.tab,
+            collectionId: opts.collectionId,
+            searchQuery: "",
+            aspect: nextAspect,
+            minRes: nextMinRes,
+            tone: nextToneOvr,
+            color: nextColorOvr,
+          });
+
+          const targetScrollTop = pruned.scrollTop;
+          pendingScrollRestoreRef.current = { gen, targetScrollTop };
+          if (typeof window !== "undefined") {
+            window.requestAnimationFrame(() => {
+              if (searchGenRef.current !== gen) return;
+              if (scrollContainerRef.current) {
+                scrollContainerRef.current.scrollTop = targetScrollTop;
+              }
+              window.requestAnimationFrame(() => {
+                if (pendingScrollRestoreRef.current?.gen === gen) {
+                  pendingScrollRestoreRef.current = null;
+                }
+              });
+            });
+          } else {
+            pendingScrollRestoreRef.current = null;
+          }
+
+          // Resume auditing ONLY if strictVerify is on and there are unfinished direct-CORS pending cards
+          if (nextStrict) {
+            const pendingDirect = pruned.cards
+              .map((c, idx) => ({ card: c, idx }))
+              .filter(
+                ({ card }) =>
+                  card.status === "pending" &&
+                  !card.curatedByMetadata &&
+                  isDirectCorsUrl(card.candidate.url)
+              );
+
+            if (pendingDirect.length > 0) {
+              const auditedDirectCount = pruned.cards.filter(
+                (c) => isDirectCorsUrl(c.candidate.url) && c.status !== "pending"
+              ).length;
+              const visibleRestoredCount = pruned.cards.filter(
+                (c) =>
+                  c.status === "verified" ||
+                  c.status === "caution" ||
+                  c.curatedByMetadata ||
+                  c.userRestored
+              ).length;
+              const resumeCount = Math.max(
+                Math.max(0, INITIAL_VERIFY_BATCH - auditedDirectCount),
+                visibleRestoredCount < 9 ? SCROLL_VERIFY_BATCH : 0
+              );
+
+              if (resumeCount > 0) {
+                const toQueue = pendingDirect
+                  .map(({ card, idx }) => ({
+                    uid: card.candidate.uid,
+                    score: scoreQueuedCandidate(card.candidate, idx),
+                  }))
+                  .sort((a, b) => b.score - a.score)
+                  .slice(0, resumeCount);
+
+                for (const item of toQueue) {
+                  pendingQueueRef.current.push(item.uid);
+                  waveUidsRef.current.add(item.uid);
+                }
+
+                if (toQueue.length > 0) {
+                  window.setTimeout(() => {
+                    if (searchGenRef.current === gen) pumpQueue();
+                  }, 16);
+                }
+              }
+            }
+          }
+
+          setWaveVersion((v) => v + 1);
+          return;
+        }
+
+        // All cached cards were blocked elsewhere — clear stale snapshot and reload fresh
+        deleteViewSnapshot(snapshotKey);
+      }
+
       reloadWithOverrides({
         mode: "collection",
-        tab,
-        collectionId: defCol.id,
+        tab: opts.tab,
+        collectionId: opts.collectionId,
         searchQuery: "",
         similar: null,
+        aspect: nextAspect,
+        minRes: nextMinRes,
+        toneOvr: nextToneOvr,
+        colorOvr: nextColorOvr,
+        source: nextSource,
+        strict: nextStrict,
+        sketchy: nextSketchy,
+      });
+    },
+    [
+      allowSketchy,
+      aspectRatio,
+      colorOverride,
+      minResolution,
+      onActiveSearchChange,
+      pumpQueue,
+      reloadWithOverrides,
+      saveCurrentViewSnapshotIfReady,
+      scoreQueuedCandidate,
+      sourceFilter,
+      strictVerify,
+      syncUrlParams,
+      toneOverride,
+    ]
+  );
+
+  // Route display/filter overrides through the snapshot cache when viewing a collection
+  const applyCollectionAwareOverrides = useCallback(
+    (overrides: {
+      aspect?: AspectRatioId;
+      minRes?: ResolutionTier;
+      toneOvr?: ToneFilter | null;
+      colorOvr?: string;
+      source?: ProviderId | "all";
+      strict?: boolean;
+      sketchy?: boolean;
+    }) => {
+      if (viewModeRef.current === "collection") {
+        enterCollectionView({
+          tab: activeTab,
+          collectionId: activeCollectionId,
+          ...overrides,
+        });
+        return;
+      }
+      if (overrides.aspect !== undefined) setAspectRatio(overrides.aspect);
+      if (overrides.minRes !== undefined) setMinResolution(overrides.minRes);
+      if (overrides.toneOvr !== undefined) setToneOverride(overrides.toneOvr);
+      if (overrides.colorOvr !== undefined) setColorOverride(overrides.colorOvr);
+      if (overrides.source !== undefined) setSourceFilter(overrides.source);
+      if (overrides.strict !== undefined) setStrictVerify(overrides.strict);
+      if (overrides.sketchy !== undefined) setAllowSketchy(overrides.sketchy);
+      reloadWithOverrides(overrides);
+    },
+    [activeCollectionId, activeTab, enterCollectionView, reloadWithOverrides]
+  );
+
+  // Navigation Handlers
+  const handleSelectTab = useCallback(
+    (tab: InterestTabId) => {
+      const defCol = getDefaultCollectionForTab(tab);
+
+      if (viewMode === "collection" && tab === activeTab) {
+        // Clicking the already-active main tab while on a subcategory or filtered view toggles back to its default (All / Your Mix)
+        const alreadyAtCleanDefault =
+          activeCollectionId === defCol.id &&
+          toneOverride === null &&
+          colorOverride === "" &&
+          sourceFilter === "all";
+        if (
+          alreadyAtCleanDefault &&
+          !loading &&
+          !error &&
+          cardsRef.current.length > 0
+        ) {
+          if ((scrollContainerRef.current?.scrollTop ?? 0) > 0) {
+            scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+          }
+          return;
+        }
+        setLastCollectionForTab(tab, defCol.id);
+        enterCollectionView({
+          tab,
+          collectionId: defCol.id,
+          toneOvr: null,
+          colorOvr: "",
+          source: "all",
+        });
+        return;
+      }
+
+      // Clicking a different main tab (or returning from search/similar) restores its last remembered subcategory if any
+      const rememberedId = getLastCollectionForTab(tab);
+      const rememberedCol = rememberedId
+        ? getCollectionById(rememberedId)
+        : undefined;
+      const targetCol =
+        rememberedCol && rememberedCol.tab === tab ? rememberedCol : defCol;
+
+      setLastCollectionForTab(tab, targetCol.id);
+      enterCollectionView({
+        tab,
+        collectionId: targetCol.id,
         toneOvr: null,
         colorOvr: "",
         source: "all",
       });
     },
-    [onActiveSearchChange, reloadWithOverrides]
+    [
+      activeCollectionId,
+      activeTab,
+      colorOverride,
+      enterCollectionView,
+      error,
+      loading,
+      sourceFilter,
+      toneOverride,
+      viewMode,
+    ]
   );
 
   const handleSelectCollection = useCallback(
@@ -2561,28 +3132,43 @@ export function CuratorView({
           ? getDefaultCollectionForTab(col.tab)
           : col;
 
-      setActiveTab(targetCol.tab);
-      setActiveCollectionId(targetCol.id);
-      setViewMode("collection");
-      setActiveSearchQuery("");
-      setSearchPrior(null);
-      setSimilarCtx(null);
-      setToneOverride(null);
-      setColorOverride("");
-      setSourceFilter("all");
-      onActiveSearchChange?.("");
-      reloadWithOverrides({
-        mode: "collection",
+      const alreadyAtCleanTarget =
+        viewMode === "collection" &&
+        targetCol.id === activeCollectionId &&
+        toneOverride === null &&
+        colorOverride === "" &&
+        sourceFilter === "all";
+      if (
+        alreadyAtCleanTarget &&
+        !loading &&
+        !error &&
+        cardsRef.current.length > 0
+      ) {
+        if ((scrollContainerRef.current?.scrollTop ?? 0) > 0) {
+          scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        }
+        return;
+      }
+
+      setLastCollectionForTab(targetCol.tab, targetCol.id);
+      enterCollectionView({
         tab: targetCol.tab,
         collectionId: targetCol.id,
-        searchQuery: "",
-        similar: null,
         toneOvr: null,
         colorOvr: "",
         source: "all",
       });
     },
-    [activeCollectionId, onActiveSearchChange, reloadWithOverrides, viewMode]
+    [
+      activeCollectionId,
+      colorOverride,
+      enterCollectionView,
+      error,
+      loading,
+      sourceFilter,
+      toneOverride,
+      viewMode,
+    ]
   );
 
   const handleSubmitSearch = useCallback(
@@ -2593,12 +3179,14 @@ export function CuratorView({
         return;
       }
       if (viewMode === "collection") {
+        saveCurrentViewSnapshotIfReady();
         setSearchPrior(captureCurrentSnapshot());
       }
       const nextRecents = pushRecentSearch(cleaned);
       onRecentSearchesChange?.(nextRecents);
       onActiveSearchChange?.(cleaned);
       setViewMode("search");
+      viewModeRef.current = "search";
       setActiveSearchQuery(cleaned);
       setSimilarCtx(null);
       reloadWithOverrides({
@@ -2613,6 +3201,7 @@ export function CuratorView({
       onActiveSearchChange,
       onRecentSearchesChange,
       reloadWithOverrides,
+      saveCurrentViewSnapshotIfReady,
       viewMode,
     ]
   );
@@ -2633,13 +3222,9 @@ export function CuratorView({
         }
       }
 
-      setColorOverride(clean);
-      if (nextToneOvr !== toneOverride) {
-        setToneOverride(nextToneOvr);
-      }
-      reloadWithOverrides({ colorOvr: clean, toneOvr: nextToneOvr });
+      applyCollectionAwareOverrides({ colorOvr: clean, toneOvr: nextToneOvr });
     },
-    [effectiveTone, reloadWithOverrides, toneOverride]
+    [applyCollectionAwareOverrides, effectiveTone, toneOverride]
   );
 
   // Handle commands dispatched from TopBar (Search Sheet, Color Dot, Quick Mood, Wordmark Reset)
@@ -2678,6 +3263,9 @@ export function CuratorView({
   const handleMoreLikeThis = useCallback(
     (item: CuratedCardItem) => {
       setLightboxUid(null);
+      if (viewMode === "collection") {
+        saveCurrentViewSnapshotIfReady();
+      }
       const prior =
         viewMode === "similar" && similarCtx
           ? similarCtx.prior
@@ -2701,6 +3289,7 @@ export function CuratorView({
 
       setSimilarCtx(nextCtx);
       setViewMode("similar");
+      viewModeRef.current = "similar";
       setToneOverride(null);
       setColorOverride("");
       setSourceFilter("all");
@@ -2718,12 +3307,13 @@ export function CuratorView({
       captureCurrentSnapshot,
       onActiveSearchChange,
       reloadWithOverrides,
+      saveCurrentViewSnapshotIfReady,
       similarCtx,
       viewMode,
     ]
   );
 
-  // Restore prior view instantaneously from L1a cache (0ms, 0 network requests)
+  // Restore prior view instantaneously from in-memory snapshot cache (or L1a cache for search)
   const handleBreadcrumbBack = useCallback(() => {
     const target =
       viewMode === "similar"
@@ -2737,9 +3327,23 @@ export function CuratorView({
       return;
     }
 
+    if (target.viewMode === "collection") {
+      setLastCollectionForTab(target.tab, target.collectionId);
+      enterCollectionView({
+        tab: target.tab,
+        collectionId: target.collectionId,
+        toneOvr: target.toneOverride,
+        colorOvr: target.colorOverride,
+        source: target.sourceFilter,
+        skipSaveCurrent: true,
+      });
+      return;
+    }
+
     setActiveTab(target.tab);
     setActiveCollectionId(target.collectionId);
     setViewMode(target.viewMode);
+    viewModeRef.current = target.viewMode;
     setActiveSearchQuery(target.searchQuery);
     setSimilarCtx(null);
     setSearchPrior(null);
@@ -2759,6 +3363,7 @@ export function CuratorView({
       source: target.sourceFilter,
     });
   }, [
+    enterCollectionView,
     handleSelectTab,
     onActiveSearchChange,
     reloadWithOverrides,
@@ -2767,12 +3372,29 @@ export function CuratorView({
     viewMode,
   ]);
 
-  // Zero-Burn Shuffle: instant local seeded Fisher-Yates first (0 API calls), finite page step on exhaustion
+  // Dedicated Shuffle fresh-deal trigger: invalidates the current view snapshot first, then deals locally or fetches next page
   const handleShuffle = useCallback(() => {
     if (loading || loadingMore) return;
     const now = Date.now();
     if (now - lastShuffleAtRef.current < SHUFFLE_DEBOUNCE_MS) return;
     lastShuffleAtRef.current = now;
+
+    const currentSnapshotKey =
+      viewMode === "collection"
+        ? buildViewSnapshotKey({
+            collectionId: activeCollectionId,
+            aspectRatio,
+            minResolution,
+            toneOverride,
+            colorOverride,
+            sourceFilter,
+            allowSketchy,
+            strictVerify,
+          })
+        : null;
+    if (currentSnapshotKey) {
+      deleteViewSnapshot(currentSnapshotKey);
+    }
 
     const currentValid = cardsRef.current.filter(
       (c) =>
@@ -2855,6 +3477,14 @@ export function CuratorView({
       cardsRef.current = nextOrdered;
       setCards(nextOrdered);
 
+      if (currentSnapshotKey && nextOrdered.length > 0) {
+        persistCollectionSnapshot({
+          key: currentSnapshotKey,
+          cards: nextOrdered,
+          scrollTop: 0,
+        });
+      }
+
       // Hydrate/queue any newly surfaced pending cards from L1b cache
       const pendingNew = nextOrdered
         .filter(
@@ -2913,7 +3543,15 @@ export function CuratorView({
       if (moodList.length > 1) {
         const curIdx = moodList.findIndex((c) => c.id === activeCollection.id);
         const nextCol = moodList[(curIdx + 1) % moodList.length];
-        handleSelectCollection(nextCol);
+        setLastCollectionForTab(nextCol.tab, nextCol.id);
+        enterCollectionView({
+          tab: nextCol.tab,
+          collectionId: nextCol.id,
+          toneOvr: null,
+          colorOvr: "",
+          source: "all",
+          skipSaveCurrent: true,
+        });
         return;
       }
     }
@@ -2936,23 +3574,39 @@ export function CuratorView({
         );
       }
     }
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     cardsRef.current = reshuffled;
     setCards(reshuffled);
+    if (currentSnapshotKey && reshuffled.length > 0) {
+      persistCollectionSnapshot({
+        key: currentSnapshotKey,
+        cards: reshuffled,
+        scrollTop: 0,
+      });
+    }
     setShuffling(false);
   }, [
     activeCollection.id,
     activeCollection.isCategoryAll,
     activeCollection.isYourMix,
+    activeCollectionId,
     activeTab,
-    handleSelectCollection,
+    allowSketchy,
+    aspectRatio,
+    colorOverride,
+    enterCollectionView,
     hasMore,
     hydrateAndQueueBatch,
     isCandidatePreBlocked,
     loading,
     loadingMore,
+    minResolution,
     page,
+    persistCollectionSnapshot,
     reloadWithOverrides,
+    sourceFilter,
     strictVerify,
+    toneOverride,
     viewMode,
   ]);
 
@@ -3144,6 +3798,7 @@ export function CuratorView({
       return;
     }
     if (loading || loadingMore || isHydratingBatch) return;
+    if (pendingScrollRestoreRef.current?.gen === searchGenRef.current) return;
 
     const vp = verifyParamsRef.current;
 
@@ -3324,60 +3979,51 @@ export function CuratorView({
   // Display preference handlers (persisted cleanly in localStorage)
   const handleChangeAspectRatio = useCallback(
     (next: AspectRatioId) => {
-      setAspectRatio(next);
       saveDisplayPrefs({
         aspectRatio: next,
         minResolution,
         autoDetected: false,
       });
-      reloadWithOverrides({ aspect: next });
+      applyCollectionAwareOverrides({ aspect: next });
     },
-    [minResolution, reloadWithOverrides]
+    [applyCollectionAwareOverrides, minResolution]
   );
 
   const handleChangeMinResolution = useCallback(
     (next: ResolutionTier) => {
-      setMinResolution(next);
       saveDisplayPrefs({
         aspectRatio,
         minResolution: next,
         autoDetected: false,
       });
-      reloadWithOverrides({ minRes: next });
+      applyCollectionAwareOverrides({ minRes: next });
     },
-    [aspectRatio, reloadWithOverrides]
+    [applyCollectionAwareOverrides, aspectRatio]
   );
 
   const handleMatchMyScreen = useCallback(() => {
     const detected = detectUserScreenProfile();
-    setAspectRatio(detected.aspect);
-    setMinResolution(detected.res);
     saveDisplayPrefs({
       aspectRatio: detected.aspect,
       minResolution: detected.res,
       autoDetected: true,
     });
-    reloadWithOverrides({ aspect: detected.aspect, minRes: detected.res });
+    applyCollectionAwareOverrides({ aspect: detected.aspect, minRes: detected.res });
     const matchedLabel = getMinResolutionTierLabels(detected.aspect, detected.res).summary;
     onNotify(
       `Matched display · ${detected.aspect === "9:19.5" ? "Phone" : detected.aspect} ${matchedLabel}`
     );
-  }, [onNotify, reloadWithOverrides]);
+  }, [applyCollectionAwareOverrides, onNotify]);
 
   const handleResetFilterOverrides = useCallback(() => {
-    setToneOverride(null);
-    setColorOverride("");
-    setSourceFilter("all");
-    setAllowSketchy(false);
-    setStrictVerify(true);
-    reloadWithOverrides({
+    applyCollectionAwareOverrides({
       toneOvr: null,
       colorOvr: "",
       source: "all",
       sketchy: false,
       strict: true,
     });
-  }, [reloadWithOverrides]);
+  }, [applyCollectionAwareOverrides]);
 
   // Joachims position-bias-safe pairwise preference recording
   const emitPairwiseForWinner = useCallback(
@@ -3629,39 +4275,39 @@ export function CuratorView({
           ),
         });
 
-        setCards((prev) =>
-          prev.map((c) => {
-            if (c.candidate.uid !== uid) return c;
-            if (!c.report) {
-              return {
-                ...c,
-                mlAi,
-                status: mlVerdict.caution || mlVerdict.autoReject ? "caution" : c.status,
-              };
-            }
-            const nextReport: QualityReport = {
-              ...c.report,
-              mlAi,
-              ...(mlVerdict.autoReject
-                ? {
-                    verdict: "caution",
-                    hygieneNotes: [
-                      ...(c.report.hygieneNotes || []),
-                      mlVerdict.note || "ML Vision detected likely synthetic generation",
-                    ],
-                  }
-                : {}),
-            };
-            void saveCachedAuditReport(uid, nextReport);
+        updateCardByUid(uid, (c) => {
+          if (!c.report) {
             return {
               ...c,
               mlAi,
-              report: nextReport,
-              status:
-                mlVerdict.autoReject || mlVerdict.caution ? "caution" : c.status,
+              status: mlVerdict.caution || mlVerdict.autoReject ? "caution" : c.status,
             };
-          })
-        );
+          }
+          const nextReport: QualityReport = {
+            ...c.report,
+            mlAi,
+            ...(mlVerdict.autoReject
+              ? {
+                  verdict: "caution",
+                  hygieneNotes: [
+                    ...(c.report.hygieneNotes || []),
+                    mlVerdict.note || "ML Vision detected likely synthetic generation",
+                  ],
+                }
+              : {}),
+          };
+          void saveCachedAuditReport(uid, nextReport);
+          return {
+            ...c,
+            mlAi,
+            report: nextReport,
+            status:
+              mlVerdict.autoReject || mlVerdict.caution ? "caution" : c.status,
+          };
+        });
+        if (viewModeRef.current === "collection" && !loadingRef.current) {
+          persistCollectionSnapshot();
+        }
 
         void saveMlEmbedding({
           uid,
@@ -3686,7 +4332,7 @@ export function CuratorView({
         setMlScanningUid((cur) => (cur === uid ? null : cur));
       }
     },
-    [onNotify]
+    [onNotify, persistCollectionSnapshot, updateCardByUid]
   );
 
   const handleRestoreRejected = useCallback(
@@ -3697,13 +4343,14 @@ export function CuratorView({
           ++revealedSeqCounterRef.current
         );
       }
-      setCards((prev) =>
-        prev.map((c) =>
-          c.candidate.uid === rc.candidate.uid
-            ? { ...c, status: "caution", userRestored: true }
-            : c
-        )
-      );
+      updateCardByUid(rc.candidate.uid, (c) => ({
+        ...c,
+        status: "caution",
+        userRestored: true,
+      }));
+      if (viewModeRef.current === "collection" && !loadingRef.current) {
+        persistCollectionSnapshot();
+      }
       void recordImplicitFeedback({
         candidate: rc.candidate,
         report: rc.report,
@@ -3713,7 +4360,7 @@ export function CuratorView({
         onNotify("Restored to gallery");
       });
     },
-    [onFeedbackRecorded, onNotify]
+    [onFeedbackRecorded, onNotify, persistCollectionSnapshot, updateCardByUid]
   );
 
   const handleBlockWithReason = useCallback(
@@ -3851,8 +4498,7 @@ export function CuratorView({
         id: "tone",
         label: TONE_LABELS[toneOverride],
         onRemove: () => {
-          setToneOverride(null);
-          reloadWithOverrides({ toneOvr: null });
+          applyCollectionAwareOverrides({ toneOvr: null });
         },
       });
     }
@@ -3862,8 +4508,7 @@ export function CuratorView({
         label: colorOverride.toLowerCase(),
         swatchHex: colorOverride,
         onRemove: () => {
-          setColorOverride("");
-          reloadWithOverrides({ colorOvr: "" });
+          applyCollectionAwareOverrides({ colorOvr: "" });
         },
       });
     }
@@ -3872,8 +4517,7 @@ export function CuratorView({
         id: "source",
         label: PROVIDER_LABELS[sourceFilter] || sourceFilter,
         onRemove: () => {
-          setSourceFilter("all");
-          reloadWithOverrides({ source: "all" });
+          applyCollectionAwareOverrides({ source: "all" });
         },
       });
     }
@@ -3882,8 +4526,7 @@ export function CuratorView({
         id: "purity",
         label: "Relaxed",
         onRemove: () => {
-          setAllowSketchy(false);
-          reloadWithOverrides({ sketchy: false });
+          applyCollectionAwareOverrides({ sketchy: false });
         },
       });
     }
@@ -3892,16 +4535,15 @@ export function CuratorView({
         id: "verify",
         label: "1:1 check off",
         onRemove: () => {
-          setStrictVerify(true);
-          reloadWithOverrides({ strict: true });
+          applyCollectionAwareOverrides({ strict: true });
         },
       });
     }
     return chips;
   }, [
     allowSketchy,
+    applyCollectionAwareOverrides,
     colorOverride,
-    reloadWithOverrides,
     sourceFilter,
     strictVerify,
     toneOverride,
@@ -3933,6 +4575,42 @@ export function CuratorView({
   useEffect(() => {
     setHoveredAccentHex(null);
   }, [activeTab, activeCollectionId, viewMode]);
+
+  // Dedicated 'R' keyboard shortcut to trigger Shuffle fresh deal (no conflict with existing shortcuts)
+  useEffect(() => {
+    if (!isActive) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "r" && e.key !== "R") return;
+      if (lightboxUid) return;
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (isEditing) return;
+      if (loadingRef.current) return;
+
+      e.preventDefault();
+      if (Date.now() - lastShuffleAtRef.current >= SHUFFLE_DEBOUNCE_MS) {
+        setShuffleSignal((s) => s + 1);
+      }
+      handleShuffle();
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleShuffle, isActive, lightboxUid]);
 
   const auroraPalette = CATEGORY_AURORA_PALETTES[activeTab];
   const isBentoAspect = aspectRatio === "16:9" || aspectRatio === "16:10";
@@ -3994,27 +4672,24 @@ export function CuratorView({
           skippedCount={rejectedCards.length}
           showSkippedDrawer={showSkippedDrawer}
           onChangeTone={(nextTone) => {
-            setToneOverride(nextTone);
-            reloadWithOverrides({ toneOvr: nextTone });
+            applyCollectionAwareOverrides({ toneOvr: nextTone });
           }}
           onChangeColor={handleSelectColorFilter}
           onChangeSource={(nextSrc) => {
-            setSourceFilter(nextSrc);
-            reloadWithOverrides({ source: nextSrc });
+            applyCollectionAwareOverrides({ source: nextSrc });
           }}
           onToggleSketchy={(next) => {
-            setAllowSketchy(next);
-            reloadWithOverrides({ sketchy: next });
+            applyCollectionAwareOverrides({ sketchy: next });
           }}
           onToggleStrictVerify={(next) => {
-            setStrictVerify(next);
-            reloadWithOverrides({ strict: next });
+            applyCollectionAwareOverrides({ strict: next });
           }}
           onToggleSkippedDrawer={() => setShowSkippedDrawer((v) => !v)}
           onSelectTab={handleSelectTab}
           onSelectCollection={handleSelectCollection}
           onShuffle={handleShuffle}
           shuffling={shuffling}
+          shuffleSignal={shuffleSignal}
           isCurating={isCurating}
           curatingProgress={curatingProgress}
         />
