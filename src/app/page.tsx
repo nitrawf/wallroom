@@ -4,7 +4,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Undo2, X } from "lucide-react";
 import {
   CuratorView,
+  type CuratorDiscoveryRouteSnapshot,
   type DiscoveryExternalCommand,
+  type HistoryRouteEvent,
 } from "@/components/CuratorView";
 import { InspectorRail } from "@/components/InspectorRail";
 import { LearningInspectorDrawer } from "@/components/LearningInspectorDrawer";
@@ -23,6 +25,14 @@ import { getQuickMoodCollections } from "@/lib/discovery/collections";
 import { fetchImageBlobDirectOrProxy } from "@/lib/directCors";
 import { GRADE_PRESETS, getLayoutById } from "@/lib/layouts";
 import { getLearningSummary } from "@/lib/learning/engine";
+import {
+  commitWallroomHistory,
+  extractWikimediaShareFilename,
+  getCurrentHistoryRoute,
+  parseWallroomSearchParams,
+  readWallroomHistoryState,
+  type WallroomRouteState,
+} from "@/lib/navigationHistory";
 import { buildOklabLut } from "@/lib/oklab";
 import { extractThemeFromScreenshot, getThemeById } from "@/lib/palettes";
 import { SAMPLE_ARTWORKS, renderSampleToBlob } from "@/lib/sampleArtwork";
@@ -139,13 +149,317 @@ function triggerDownload(blob: Blob, filename: string): void {
 export default function WallroomPage() {
   const [activeTab, setActiveTab] = useState<AppTab>("curate");
   const [learningDrawerOpen, setLearningDrawerOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [savedPreviewUid, setSavedPreviewUid] = useState<string | null>(null);
   const [feedbackCount, setFeedbackCount] = useState(0);
   const [learningRevision, setLearningRevision] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [discoveryCommand, setDiscoveryCommand] =
     useState<DiscoveryExternalCommand | null>(null);
+  const [historyRouteEvent, setHistoryRouteEvent] =
+    useState<HistoryRouteEvent | null>(null);
   const cmdSeqRef = useRef(0);
+  const historyEventSeqRef = useRef(0);
+  const isApplyingPopStateRef = useRef(false);
+
+  const activeTabRef = useRef<AppTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const learningDrawerOpenRef = useRef<boolean>(learningDrawerOpen);
+  learningDrawerOpenRef.current = learningDrawerOpen;
+  const mobileSearchOpenRef = useRef<boolean>(mobileSearchOpen);
+  mobileSearchOpenRef.current = mobileSearchOpen;
+  const savedPreviewUidRef = useRef<string | null>(savedPreviewUid);
+  savedPreviewUidRef.current = savedPreviewUid;
+
+  const latestDiscoveryRouteRef = useRef<CuratorDiscoveryRouteSnapshot>({
+    mode: "collection",
+    tab: "for-you",
+    collectionId: "for-you-mix",
+    searchQuery: "",
+    aspect: "16:9",
+    minRes: "4k",
+    tone: null,
+    color: "",
+    wp: null,
+    wf: null,
+    similarUid: null,
+  });
+
+  const handleDiscoveryRouteChange = useCallback(
+    (route: CuratorDiscoveryRouteSnapshot) => {
+      latestDiscoveryRouteRef.current = route;
+    },
+    []
+  );
+
+  const buildCurrentPageRoute = useCallback((): Omit<
+    WallroomRouteState,
+    "depth"
+  > => {
+    const disc = latestDiscoveryRouteRef.current;
+    const tab = activeTabRef.current;
+    const drawer = learningDrawerOpenRef.current
+      ? "taste"
+      : mobileSearchOpenRef.current
+        ? "mobile-search"
+        : null;
+    return {
+      appTab: tab,
+      drawer,
+      mode: disc.mode,
+      tab: disc.tab,
+      collectionId: disc.collectionId,
+      searchQuery: disc.searchQuery,
+      aspect: disc.aspect,
+      minRes: disc.minRes,
+      tone: disc.tone,
+      color: disc.color,
+      wp: tab === "curate" ? disc.wp : tab === "saved" ? savedPreviewUidRef.current : null,
+      wf: tab === "curate" ? disc.wf : null,
+      similarUid: disc.similarUid ?? null,
+      overlayKind: null,
+    };
+  }, []);
+
+  const navigateToAppTab = useCallback(
+    (nextTab: AppTab, action: "push" | "replace" = "push") => {
+      if (
+        nextTab === activeTabRef.current &&
+        !learningDrawerOpenRef.current &&
+        !mobileSearchOpenRef.current &&
+        !savedPreviewUidRef.current
+      ) {
+        return;
+      }
+      setActiveTab(nextTab);
+      activeTabRef.current = nextTab;
+      setLearningDrawerOpen(false);
+      learningDrawerOpenRef.current = false;
+      setMobileSearchOpen(false);
+      mobileSearchOpenRef.current = false;
+      setSavedPreviewUid(null);
+      savedPreviewUidRef.current = null;
+
+      if (isApplyingPopStateRef.current) return;
+
+      const disc = latestDiscoveryRouteRef.current;
+      const curr = getCurrentHistoryRoute();
+      const effectiveAction: "push" | "replace" =
+        action === "push" && curr?.overlayKind === "mobile-search"
+          ? "replace"
+          : action;
+
+      commitWallroomHistory(
+        {
+          appTab: nextTab,
+          drawer: null,
+          mode: disc.mode,
+          tab: disc.tab,
+          collectionId: disc.collectionId,
+          searchQuery: disc.searchQuery,
+          aspect: disc.aspect,
+          minRes: disc.minRes,
+          tone: disc.tone,
+          color: disc.color,
+          wp: null,
+          wf: null,
+          similarUid: disc.similarUid ?? null,
+          overlayKind: null,
+        },
+        effectiveAction
+      );
+    },
+    []
+  );
+
+  const handleOpenLearningDrawer = useCallback(() => {
+    if (learningDrawerOpenRef.current) return;
+    setLearningDrawerOpen(true);
+    learningDrawerOpenRef.current = true;
+    setMobileSearchOpen(false);
+    mobileSearchOpenRef.current = false;
+
+    if (isApplyingPopStateRef.current) return;
+    const base = getCurrentHistoryRoute() ?? buildCurrentPageRoute();
+    const effectiveAction: "push" | "replace" =
+      base.overlayKind === "mobile-search" ? "replace" : "push";
+    commitWallroomHistory(
+      {
+        appTab: base.appTab,
+        drawer: "taste",
+        mode: base.mode,
+        tab: base.tab,
+        collectionId: base.collectionId,
+        searchQuery: base.searchQuery,
+        aspect: base.aspect,
+        minRes: base.minRes,
+        tone: base.tone,
+        color: base.color,
+        wp: base.wp,
+        wf: base.wf,
+        similarUid: base.similarUid ?? null,
+        overlayKind: "taste",
+      },
+      effectiveAction
+    );
+  }, [buildCurrentPageRoute]);
+
+  const handleCloseLearningDrawer = useCallback(() => {
+    const curr = getCurrentHistoryRoute();
+    if (curr && curr.overlayKind === "taste" && curr.depth > 0) {
+      window.history.back();
+      return;
+    }
+    setLearningDrawerOpen(false);
+    learningDrawerOpenRef.current = false;
+    if (isApplyingPopStateRef.current) return;
+    const base = curr ?? buildCurrentPageRoute();
+    commitWallroomHistory(
+      {
+        appTab: base.appTab,
+        drawer: null,
+        mode: base.mode,
+        tab: base.tab,
+        collectionId: base.collectionId,
+        searchQuery: base.searchQuery,
+        aspect: base.aspect,
+        minRes: base.minRes,
+        tone: base.tone,
+        color: base.color,
+        wp: base.wp,
+        wf: base.wf,
+        similarUid: base.similarUid ?? null,
+        overlayKind: null,
+      },
+      "replace"
+    );
+  }, [buildCurrentPageRoute]);
+
+  const handleMobileSearchOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        if (mobileSearchOpenRef.current) return;
+        setMobileSearchOpen(true);
+        mobileSearchOpenRef.current = true;
+        if (isApplyingPopStateRef.current) return;
+        const base = getCurrentHistoryRoute() ?? buildCurrentPageRoute();
+        commitWallroomHistory(
+          {
+            appTab: base.appTab,
+            drawer: "mobile-search",
+            mode: base.mode,
+            tab: base.tab,
+            collectionId: base.collectionId,
+            searchQuery: base.searchQuery,
+            aspect: base.aspect,
+            minRes: base.minRes,
+            tone: base.tone,
+            color: base.color,
+            wp: base.wp,
+            wf: base.wf,
+            similarUid: base.similarUid ?? null,
+            overlayKind: "mobile-search",
+          },
+          "push"
+        );
+      } else {
+        const curr = getCurrentHistoryRoute();
+        if (curr && curr.overlayKind === "mobile-search" && curr.depth > 0) {
+          window.history.back();
+          return;
+        }
+        setMobileSearchOpen(false);
+        mobileSearchOpenRef.current = false;
+        if (isApplyingPopStateRef.current) return;
+        const base = curr ?? buildCurrentPageRoute();
+        commitWallroomHistory(
+          {
+            appTab: base.appTab,
+            drawer: null,
+            mode: base.mode,
+            tab: base.tab,
+            collectionId: base.collectionId,
+            searchQuery: base.searchQuery,
+            aspect: base.aspect,
+            minRes: base.minRes,
+            tone: base.tone,
+            color: base.color,
+            wp: base.wp,
+            wf: base.wf,
+            similarUid: base.similarUid ?? null,
+            overlayKind: null,
+          },
+          "replace"
+        );
+      }
+    },
+    [buildCurrentPageRoute]
+  );
+
+  const handleSavedPreviewPinChange = useCallback(
+    (pin: PinnedRecord | null) => {
+      if (pin) {
+        setSavedPreviewUid(pin.uid);
+        savedPreviewUidRef.current = pin.uid;
+        if (isApplyingPopStateRef.current) return;
+        const disc = latestDiscoveryRouteRef.current;
+        const wf =
+          pin.provider === "wikimedia"
+            ? extractWikimediaShareFilename(pin.sourceUrl, pin.remoteUrl)
+            : null;
+        commitWallroomHistory(
+          {
+            appTab: "saved",
+            drawer: null,
+            mode: disc.mode,
+            tab: disc.tab,
+            collectionId: disc.collectionId,
+            searchQuery: disc.searchQuery,
+            aspect: disc.aspect,
+            minRes: disc.minRes,
+            tone: disc.tone,
+            color: disc.color,
+            wp: pin.uid,
+            wf,
+            similarUid: disc.similarUid ?? null,
+            overlayKind: "saved-preview",
+          },
+          "push"
+        );
+      } else {
+        const curr = getCurrentHistoryRoute();
+        if (curr && curr.overlayKind === "saved-preview" && curr.depth > 0) {
+          window.history.back();
+          return;
+        }
+        setSavedPreviewUid(null);
+        savedPreviewUidRef.current = null;
+        if (isApplyingPopStateRef.current) return;
+        const disc = latestDiscoveryRouteRef.current;
+        commitWallroomHistory(
+          {
+            appTab: "saved",
+            drawer: null,
+            mode: disc.mode,
+            tab: disc.tab,
+            collectionId: disc.collectionId,
+            searchQuery: disc.searchQuery,
+            aspect: disc.aspect,
+            minRes: disc.minRes,
+            tone: disc.tone,
+            color: disc.color,
+            wp: null,
+            wf: null,
+            similarUid: disc.similarUid ?? null,
+            overlayKind: null,
+          },
+          "replace"
+        );
+      }
+    },
+    []
+  );
 
   const dispatchDiscoveryCommand = useCallback(
     (
@@ -157,10 +471,103 @@ export default function WallroomPage() {
     ) => {
       cmdSeqRef.current += 1;
       setActiveTab("curate");
+      activeTabRef.current = "curate";
+      setLearningDrawerOpen(false);
+      learningDrawerOpenRef.current = false;
+      setMobileSearchOpen(false);
+      mobileSearchOpenRef.current = false;
+      setSavedPreviewUid(null);
+      savedPreviewUidRef.current = null;
       setDiscoveryCommand({ ...cmd, seq: cmdSeqRef.current });
     },
     []
   );
+
+  // Initial URL hydration for non-Discover views (`?view=saved`, `?view=saved&wp=...`, `?view=darkroom`)
+  useEffect(() => {
+    const existing = getCurrentHistoryRoute();
+    const parsed = parseWallroomSearchParams(window.location.search);
+
+    if (parsed.appTab !== "curate") {
+      setActiveTab(parsed.appTab);
+      activeTabRef.current = parsed.appTab;
+
+      const nextSavedUid = parsed.appTab === "saved" ? parsed.wp : null;
+      const nextSavedWf = parsed.appTab === "saved" ? parsed.wf : null;
+      setSavedPreviewUid(nextSavedUid);
+      savedPreviewUidRef.current = nextSavedUid;
+
+      const preservedOverlayKind =
+        existing &&
+        existing.depth > 0 &&
+        existing.appTab === parsed.appTab &&
+        existing.wp === nextSavedUid
+          ? existing.overlayKind ?? null
+          : null;
+
+      const disc = latestDiscoveryRouteRef.current;
+      commitWallroomHistory(
+        {
+          appTab: parsed.appTab,
+          drawer: null,
+          mode: disc.mode,
+          tab: disc.tab,
+          collectionId: disc.collectionId,
+          searchQuery: disc.searchQuery,
+          aspect: disc.aspect,
+          minRes: disc.minRes,
+          tone: disc.tone,
+          color: disc.color,
+          wp: nextSavedUid,
+          wf: nextSavedWf,
+          similarUid: disc.similarUid ?? null,
+          overlayKind: preservedOverlayKind,
+        },
+        "replace"
+      );
+    }
+  }, []);
+
+  // Coordinated single browser Back / Forward listener across Discover, Saved, Darkroom & overlays
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const discFallback = latestDiscoveryRouteRef.current;
+      const target =
+        readWallroomHistoryState(e.state) ??
+        parseWallroomSearchParams(window.location.search, {
+          aspect: discFallback.aspect,
+          minRes: discFallback.minRes,
+        });
+
+      isApplyingPopStateRef.current = true;
+      try {
+        setActiveTab(target.appTab);
+        activeTabRef.current = target.appTab;
+
+        const nextTaste = target.drawer === "taste";
+        const nextMobileSearch = target.drawer === "mobile-search";
+        setLearningDrawerOpen(nextTaste);
+        learningDrawerOpenRef.current = nextTaste;
+        setMobileSearchOpen(nextMobileSearch);
+        mobileSearchOpenRef.current = nextMobileSearch;
+
+        const nextSavedUid = target.appTab === "saved" ? target.wp : null;
+        setSavedPreviewUid(nextSavedUid);
+        savedPreviewUidRef.current = nextSavedUid;
+
+        historyEventSeqRef.current += 1;
+        setHistoryRouteEvent({
+          state: target,
+          seq: historyEventSeqRef.current,
+        });
+      } finally {
+        isApplyingPopStateRef.current = false;
+      }
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const quickMoods = useMemo<TopBarQuickMood[]>(
     () =>
@@ -571,7 +978,7 @@ export default function WallroomPage() {
       );
       if (files.length === 0) return;
 
-      setActiveTab("darkroom");
+      navigateToAppTab("darkroom");
       let firstNewId: string | null = null;
       let firstDecoded: DecodedCacheEntry | null = null;
       let firstLoadedName = "";
@@ -630,7 +1037,7 @@ export default function WallroomPage() {
         );
       }
     },
-    [analyzeItemById, layout, setDecodedLru, showToast, theme]
+    [analyzeItemById, layout, navigateToAppTab, setDecodedLru, showToast, theme]
   );
 
   // Scoped Ctrl+V paste listener ONLY when actively in Darkroom (never hijacks Curator!)
@@ -740,7 +1147,7 @@ export default function WallroomPage() {
         setItems((prev) => [item, ...prev.filter((p) => p.id !== id)]);
         setActiveItemId(id);
         setActiveImage(decoded.img);
-        setActiveTab("darkroom");
+        navigateToAppTab("darkroom");
 
         void analyzeItemById(
           id,
@@ -751,6 +1158,28 @@ export default function WallroomPage() {
           layout
         );
       } catch (err) {
+        const curr = getCurrentHistoryRoute();
+        if (curr?.wp) {
+          commitWallroomHistory(
+            {
+              appTab: curr.appTab,
+              drawer: null,
+              mode: curr.mode,
+              tab: curr.tab,
+              collectionId: curr.collectionId,
+              searchQuery: curr.searchQuery,
+              aspect: curr.aspect,
+              minRes: curr.minRes,
+              tone: curr.tone,
+              color: curr.color,
+              wp: null,
+              wf: null,
+              similarUid: curr.similarUid ?? null,
+              overlayKind: null,
+            },
+            "replace"
+          );
+        }
         showToast(
           err instanceof Error
             ? `Failed to open in Darkroom: ${err.message}`
@@ -758,7 +1187,7 @@ export default function WallroomPage() {
         );
       }
     },
-    [analyzeItemById, layout, pins, setDecodedLru, showToast, theme]
+    [analyzeItemById, layout, navigateToAppTab, pins, setDecodedLru, showToast, theme]
   );
 
   const handleTogglePinItem = useCallback(
@@ -1027,12 +1456,12 @@ export default function WallroomPage() {
 
       <TopBar
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={(nextTab) => navigateToAppTab(nextTab, "push")}
         pinnedCount={pins.length}
         blockedCount={blocklist.uids.length}
         studioCount={visibleItems.length}
         feedbackCount={feedbackCount}
-        onOpenLearningInspector={() => setLearningDrawerOpen(true)}
+        onOpenLearningInspector={handleOpenLearningDrawer}
         onUploadFiles={(files) => void handleUploadFiles(files, "upload")}
         searchQuery={searchQuery}
         onSearchSubmit={(q) => dispatchDiscoveryCommand({ kind: "search", query: q })}
@@ -1049,6 +1478,8 @@ export default function WallroomPage() {
           setRecentSearches([]);
         }}
         onResetHome={() => dispatchDiscoveryCommand({ kind: "reset_home" })}
+        mobileSearchOpen={mobileSearchOpen}
+        onMobileSearchOpenChange={handleMobileSearchOpenChange}
       />
 
       {/* Primary View: Discovery-First 4K Gallery (pauses worker queue when hidden!) */}
@@ -1060,6 +1491,8 @@ export default function WallroomPage() {
           pins={pins}
           blocklist={blocklist}
           externalCommand={discoveryCommand}
+          historyRouteEvent={historyRouteEvent}
+          onDiscoveryRouteChange={handleDiscoveryRouteChange}
           onActiveSearchChange={setSearchQuery}
           onRecentSearchesChange={setRecentSearches}
           onTogglePin={(cand, score, dhash, profile) =>
@@ -1090,7 +1523,7 @@ export default function WallroomPage() {
             )
           }
           onFeedbackRecorded={refreshFeedbackCount}
-          onNotify={(msg) => showToast(msg)}
+          onNotify={showToast}
         />
       </div>
 
@@ -1098,9 +1531,13 @@ export default function WallroomPage() {
         <SavedView
           pins={pins}
           blocklist={blocklist}
+          externalPreviewUid={savedPreviewUid}
+          onPreviewPinChange={handleSavedPreviewPinChange}
           onDownloadPinned={handleDownloadPinned}
           onOpenPinnedInDarkroom={(pin) => {
             if (!pin.remoteUrl) return;
+            setSavedPreviewUid(null);
+            savedPreviewUidRef.current = null;
             void loadRemoteIntoDarkroom({
               uid: pin.uid,
               name: pin.name,
@@ -1191,7 +1628,7 @@ export default function WallroomPage() {
       {/* Scrutable "What Wallroom Learned" Inspector Drawer */}
       <LearningInspectorDrawer
         open={learningDrawerOpen}
-        onClose={() => setLearningDrawerOpen(false)}
+        onClose={handleCloseLearningDrawer}
         onModelChanged={() => {
           refreshFeedbackCount();
           setLearningRevision((v) => v + 1);

@@ -35,7 +35,6 @@ import {
   getDailySeed,
   getDefaultCollectionForTab,
   getInterestTabLabel,
-  INTEREST_TABS,
   seededShuffle,
   type CuratedCollection,
   type ForYouMixSlot,
@@ -101,6 +100,13 @@ import {
   ASPECT_RATIO_BOUNDS,
   computeSmartCropRect,
 } from "@/lib/smartCrop";
+import {
+  commitWallroomHistory,
+  extractWikimediaShareFilename,
+  getCurrentHistoryRoute,
+  parseWallroomSearchParams,
+  type WallroomRouteState,
+} from "@/lib/navigationHistory";
 import { auditBlobWithPreviewInWorker } from "@/lib/workerClient";
 import type {
   AspectRatioId,
@@ -125,6 +131,25 @@ export type DiscoveryExternalCommand =
   | { seq: number; kind: "mood"; collectionId: string }
   | { seq: number; kind: "reset_home" };
 
+export interface CuratorDiscoveryRouteSnapshot {
+  mode: "collection" | "search" | "similar";
+  tab: InterestTabId;
+  collectionId: string;
+  searchQuery: string;
+  aspect: AspectRatioId;
+  minRes: ResolutionTier;
+  tone: ToneFilter | null;
+  color: string;
+  wp: string | null;
+  wf: string | null;
+  similarUid?: string | null;
+}
+
+export interface HistoryRouteEvent {
+  state: WallroomRouteState;
+  seq: number;
+}
+
 interface CuratorViewProps {
   isActive: boolean;
   learningRevision: number;
@@ -132,6 +157,8 @@ interface CuratorViewProps {
   pins: PinnedRecord[];
   blocklist: BlocklistState;
   externalCommand?: DiscoveryExternalCommand | null;
+  historyRouteEvent?: HistoryRouteEvent | null;
+  onDiscoveryRouteChange?: (route: CuratorDiscoveryRouteSnapshot) => void;
   onActiveSearchChange?: (query: string) => void;
   onRecentSearchesChange?: (searches: string[]) => void;
   onTogglePin: (
@@ -174,12 +201,29 @@ interface SimilarContextState {
   seedTitle: string;
   seedKnnVec: number[];
   prior: PriorGallerySnapshot;
+  fromLightbox?: boolean;
 }
 
-const VALID_TABS = new Set<InterestTabId>(INTEREST_TABS.map((t) => t.id));
-const VALID_ASPECTS = new Set<AspectRatioId>(["16:9", "16:10", "21:9", "9:19.5"]);
-const VALID_RESOLUTIONS = new Set<ResolutionTier>(["4k", "2k"]);
-const VALID_TONES = new Set<ToneFilter>(["any", "dark", "oled", "light"]);
+const VALID_PROVIDER_IDS = new Set<ProviderId>([
+  "wallhaven",
+  "wikimedia",
+  "nasa",
+  "pexels",
+  "unsplash",
+  "cleveland",
+  "konachan",
+  "esa",
+  "blenderartists",
+  "pixabay",
+  "flickr",
+]);
+
+function getWikimediaShareFilenameForCandidate(
+  cand: DiscoveryCandidate
+): string | null {
+  if (cand.provider !== "wikimedia") return null;
+  return extractWikimediaShareFilename(cand.sourceUrl, cand.url);
+}
 
 const RESOLUTION_MIN_DIMS: Record<
   ResolutionTier,
@@ -607,6 +651,8 @@ export function CuratorView({
   pins,
   blocklist,
   externalCommand,
+  historyRouteEvent,
+  onDiscoveryRouteChange,
   onActiveSearchChange,
   onRecentSearchesChange,
   onTogglePin,
@@ -660,6 +706,8 @@ export function CuratorView({
   // UI overlays & smooth curation wave state
   const [showSkippedDrawer, setShowSkippedDrawer] = useState(false);
   const [lightboxUid, setLightboxUid] = useState<string | null>(null);
+  const [deepLinkItem, setDeepLinkItem] = useState<CuratedCardItem | null>(null);
+  const [deepLinkLoading, setDeepLinkLoading] = useState(false);
   const [downloadingUid, setDownloadingUid] = useState<string | null>(null);
   const [mlScanningUid, setMlScanningUid] = useState<string | null>(null);
   const [isHydratingBatch, setIsHydratingBatch] = useState(false);
@@ -681,10 +729,29 @@ export function CuratorView({
   isActiveRef.current = isActive;
   const resolvedProfileRef = useRef<MediaProfile>(resolvedProfile);
   resolvedProfileRef.current = resolvedProfile;
+  const activeTabRef = useRef<InterestTabId>(activeTab);
+  activeTabRef.current = activeTab;
   const viewModeRef = useRef<"collection" | "search" | "similar">(viewMode);
   viewModeRef.current = viewMode;
   const activeCollectionIdRef = useRef<string>(activeCollectionId);
   activeCollectionIdRef.current = activeCollectionId;
+  const activeSearchQueryRef = useRef<string>(activeSearchQuery);
+  activeSearchQueryRef.current = activeSearchQuery;
+  const lightboxUidRef = useRef<string | null>(lightboxUid);
+  lightboxUidRef.current = lightboxUid;
+  const deepLinkItemRef = useRef<CuratedCardItem | null>(deepLinkItem);
+  deepLinkItemRef.current = deepLinkItem;
+  const deepLinkAbortRef = useRef<AbortController | null>(null);
+  const isApplyingPopStateRef = useRef(false);
+  const similarCtxRef = useRef<SimilarContextState | null>(similarCtx);
+  similarCtxRef.current = similarCtx;
+  const similarCtxCacheRef = useRef<Map<string, SimilarContextState>>(new Map());
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const onDiscoveryRouteChangeRef = useRef(onDiscoveryRouteChange);
+  onDiscoveryRouteChangeRef.current = onDiscoveryRouteChange;
+  const onActiveSearchChangeRef = useRef(onActiveSearchChange);
+  onActiveSearchChangeRef.current = onActiveSearchChange;
   const pageRef = useRef<number>(page);
   pageRef.current = page;
   const hasMoreRef = useRef<boolean>(hasMore);
@@ -973,6 +1040,11 @@ export function CuratorView({
       setCards((prev) =>
         prev.map((c) => (c.candidate.uid === uid ? updater(c) : c))
       );
+      if (deepLinkItemRef.current?.candidate.uid === uid) {
+        const nextDeep = updater(deepLinkItemRef.current);
+        deepLinkItemRef.current = nextDeep;
+        setDeepLinkItem(nextDeep);
+      }
     },
     []
   );
@@ -1074,6 +1146,7 @@ export function CuratorView({
     void refreshAutoFilteredEntities();
     return () => {
       verifyAbortRef.current?.abort();
+      deepLinkAbortRef.current?.abort();
       clearBlobLru();
       impressionObserverRef.current?.disconnect();
       if (rerankTimerRef.current !== null) {
@@ -1279,17 +1352,19 @@ export function CuratorView({
       const signal = verifyAbortRef.current?.signal;
       if (!signal || signal.aborted || searchGenRef.current !== gen) return;
 
-      const card = cardsRef.current.find((c) => c.candidate.uid === uid);
+      const card =
+        cardsRef.current.find((c) => c.candidate.uid === uid) ??
+        (deepLinkItemRef.current?.candidate.uid === uid
+          ? deepLinkItemRef.current
+          : undefined);
       if (!card || card.status !== "pending") return;
 
       const cand = card.candidate;
-      setCards((prev) =>
-        prev.map((c) =>
-          c.candidate.uid === uid
-            ? { ...c, status: "verifying", rejectReason: undefined }
-            : c
-        )
-      );
+      updateCardByUid(uid, (c) => ({
+        ...c,
+        status: "verifying",
+        rejectReason: undefined,
+      }));
 
       try {
         // L1b IndexedDB audit_cache fast-path (skips full-res download; ignores context-dependent tone/resolution rejections)
@@ -1436,7 +1511,11 @@ export function CuratorView({
           i--;
           continue;
         }
-        const card = cardsRef.current.find((c) => c.candidate.uid === uid);
+        const card =
+          cardsRef.current.find((c) => c.candidate.uid === uid) ??
+          (deepLinkItemRef.current?.candidate.uid === uid
+            ? deepLinkItemRef.current
+            : undefined);
         if (
           !card ||
           card.status !== "pending" ||
@@ -2315,38 +2394,233 @@ export function CuratorView({
     return cb;
   }, []);
 
-  // Sync clean shareable URL params (never writes user-private data!)
-  const syncUrlParams = useCallback(
-    (p: {
-      mode: "collection" | "search" | "similar";
-      tab: InterestTabId;
-      collectionId: string;
-      searchQuery: string;
-      aspect: AspectRatioId;
-      minRes: ResolutionTier;
-      tone: ToneFilter | null;
-      color: string;
-    }) => {
-      if (typeof window === "undefined") return;
-      const sp = new URLSearchParams();
-      if (p.mode === "search" && p.searchQuery.trim()) {
-        sp.set("q", p.searchQuery.trim());
-      } else if (p.mode === "collection") {
-        if (p.tab !== "for-you") sp.set("tab", p.tab);
-        const defCol = getDefaultCollectionForTab(p.tab);
-        if (p.collectionId !== defCol.id) {
-          sp.set("mood", p.collectionId);
-        }
-      }
-      if (p.aspect !== "16:9") sp.set("aspect", p.aspect);
-      if (p.minRes !== "4k") sp.set("res", p.minRes);
-      if (p.tone && p.tone !== "any") sp.set("tone", p.tone);
-      if (p.color) sp.set("color", p.color.replace(/^#/, ""));
-      const qs = sp.toString();
-      const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
-      window.history.replaceState(null, "", nextUrl);
+  // Commit clean, coordinated history state & notify parent (never writes user-private data!)
+  const commitDiscoveryHistory = useCallback(
+    (
+      p: {
+        mode: "collection" | "search" | "similar";
+        tab: InterestTabId;
+        collectionId: string;
+        searchQuery: string;
+        aspect: AspectRatioId;
+        minRes: ResolutionTier;
+        tone: ToneFilter | null;
+        color: string;
+        wp?: string | null;
+        wf?: string | null;
+        similarUid?: string | null;
+        overlayKind?: WallroomRouteState["overlayKind"];
+      },
+      action: "push" | "replace",
+      opts?: { forceWhenInactive?: boolean }
+    ) => {
+      const wpVal = p.wp ?? null;
+      const wfVal = wpVal && wpVal.startsWith("wm-") ? p.wf ?? null : null;
+      const snapshot: CuratorDiscoveryRouteSnapshot = {
+        mode: p.mode,
+        tab: p.tab,
+        collectionId: p.collectionId,
+        searchQuery: p.searchQuery,
+        aspect: p.aspect,
+        minRes: p.minRes,
+        tone: p.tone,
+        color: p.color,
+        wp: wpVal,
+        wf: wfVal,
+        similarUid: p.similarUid ?? null,
+      };
+      onDiscoveryRouteChangeRef.current?.(snapshot);
+
+      if (isApplyingPopStateRef.current) return;
+      if (!isActiveRef.current && !opts?.forceWhenInactive) return;
+
+      const curr = getCurrentHistoryRoute();
+      const effectiveAction: "push" | "replace" =
+        action === "push" && curr?.overlayKind === "mobile-search"
+          ? "replace"
+          : action;
+
+      commitWallroomHistory(
+        {
+          appTab: "curate",
+          drawer: null,
+          mode: p.mode,
+          tab: p.tab,
+          collectionId: p.collectionId,
+          searchQuery: p.searchQuery,
+          aspect: p.aspect,
+          minRes: p.minRes,
+          tone: p.tone,
+          color: p.color,
+          wp: wpVal,
+          wf: wfVal,
+          similarUid: p.similarUid ?? null,
+          overlayKind: p.overlayKind ?? null,
+        },
+        effectiveAction
+      );
     },
     []
+  );
+
+  const buildCandidateFromPin = useCallback(
+    (pin: PinnedRecord): DiscoveryCandidate | null => {
+      if (!pin.remoteUrl) return null;
+      const provider: ProviderId = VALID_PROVIDER_IDS.has(
+        pin.provider as ProviderId
+      )
+        ? (pin.provider as ProviderId)
+        : "wallhaven";
+      const safeStem =
+        pin.name.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 60) || pin.uid;
+      return {
+        uid: pin.uid,
+        title: pin.name,
+        filename: `${safeStem}.jpg`,
+        url: pin.remoteUrl,
+        thumbUrl: pin.thumbUrl || pin.remoteUrl,
+        provider,
+        resolutionHint:
+          pin.width && pin.height ? `${pin.width} × ${pin.height}` : "Original",
+        width: pin.width,
+        height: pin.height,
+        preScore: pin.totalScore ?? 80,
+        license: pin.license,
+        licenseUrl: pin.licenseUrl,
+        attribution: pin.attribution,
+        authorUrl: pin.authorUrl,
+        sourceUrl: pin.sourceUrl,
+        artistSourceUrl: pin.artistSourceUrl,
+        downloadLocation: pin.downloadLocation,
+        provenance: pin.mediaProfile
+          ? { detectedProfile: pin.mediaProfile }
+          : undefined,
+      };
+    },
+    []
+  );
+
+  // Resolve any shared `?wp=<uid>[&wf=<filename>]` URL into the Lightbox (0ms if already loaded, else `/api/wallpaper`)
+  const resolveAndOpenSharedWallpaper = useCallback(
+    async (uid: string, wf: string | null) => {
+      deepLinkAbortRef.current?.abort();
+      deepLinkAbortRef.current = null;
+
+      // 1. Check loaded gallery cards first (0ms)
+      const existingCard = cardsRef.current.find((c) => c.candidate.uid === uid);
+      if (existingCard) {
+        setDeepLinkLoading(false);
+        setLightboxUid(uid);
+        if (
+          filterStateRef.current.strictVerify &&
+          existingCard.status === "pending" &&
+          !existingCard.report &&
+          isDirectCorsUrl(existingCard.candidate.url)
+        ) {
+          enqueueUid(uid, true);
+        }
+        return;
+      }
+
+      // 2. Check cached deep-link item (0ms on Back/Forward)
+      if (deepLinkItemRef.current?.candidate.uid === uid) {
+        setDeepLinkLoading(false);
+        setLightboxUid(uid);
+        return;
+      }
+
+      // 3. Check local Saved pins for instant render while enriching via `/api/wallpaper`
+      const matchedPin = pinsRef.current.find(
+        (p) => p.uid === uid && Boolean(p.remoteUrl)
+      );
+      const pinCandidate = matchedPin ? buildCandidateFromPin(matchedPin) : null;
+      if (pinCandidate) {
+        const pinItem: CuratedCardItem = {
+          candidate: pinCandidate,
+          status: "pending",
+          curatedByMetadata: true,
+        };
+        deepLinkItemRef.current = pinItem;
+        setDeepLinkItem(pinItem);
+        setDeepLinkLoading(false);
+        setLightboxUid(uid);
+      } else {
+        setLightboxUid(uid);
+        setDeepLinkLoading(true);
+      }
+
+      const controller = new AbortController();
+      deepLinkAbortRef.current = controller;
+
+      try {
+        const params = new URLSearchParams({ uid });
+        if (wf && uid.startsWith("wm-")) {
+          params.set("wf", wf);
+        }
+        const res = await fetch(`/api/wallpaper?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as { candidate?: DiscoveryCandidate };
+        if (controller.signal.aborted) return;
+
+        if (!data?.candidate) {
+          throw new Error("Wallpaper not found");
+        }
+
+        const resolvedItem: CuratedCardItem = {
+          candidate: data.candidate,
+          status: "pending",
+          curatedByMetadata: true,
+        };
+        deepLinkItemRef.current = resolvedItem;
+        setDeepLinkItem(resolvedItem);
+        setDeepLinkLoading(false);
+        setLightboxUid(data.candidate.uid);
+
+        if (
+          filterStateRef.current.strictVerify &&
+          isDirectCorsUrl(data.candidate.url)
+        ) {
+          enqueueUid(data.candidate.uid, true);
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        if (pinCandidate) return;
+
+        setDeepLinkLoading(false);
+        setLightboxUid(null);
+        onNotifyRef.current("Shared wallpaper could not be loaded — showing gallery");
+
+        const curF = filterStateRef.current;
+        commitDiscoveryHistory(
+          {
+            mode: viewModeRef.current,
+            tab: activeTabRef.current,
+            collectionId: activeCollectionIdRef.current,
+            searchQuery: activeSearchQueryRef.current,
+            aspect: curF.aspectRatio,
+            minRes: curF.minResolution,
+            tone: curF.toneOverride,
+            color: curF.colorOverride,
+            wp: null,
+            wf: null,
+            similarUid: similarCtxRef.current?.seedUid ?? null,
+            overlayKind: null,
+          },
+          "replace"
+        );
+      } finally {
+        if (deepLinkAbortRef.current === controller) {
+          deepLinkAbortRef.current = null;
+        }
+      }
+    },
+    [buildCandidateFromPin, commitDiscoveryHistory, enqueueUid]
   );
 
   // Unified discovery feed loader supporting:
@@ -2371,6 +2645,7 @@ export function CuratorView({
       targetPage: number;
       append: boolean;
       mixShuffleOffset?: number;
+      historyAction?: "push" | "replace" | "none";
     }) => {
       const gen = opts.append ? searchGenRef.current : ++searchGenRef.current;
 
@@ -2407,16 +2682,26 @@ export function CuratorView({
         setShowSkippedDrawer(false);
         scrollContainerRef.current?.scrollTo({ top: 0 });
 
-        syncUrlParams({
-          mode: opts.mode,
-          tab: opts.tab,
-          collectionId: opts.collectionId,
-          searchQuery: opts.searchQuery,
-          aspect: opts.aspect,
-          minRes: opts.minRes,
-          tone: opts.toneOvr,
-          color: opts.colorOvr,
-        });
+        if (opts.historyAction !== "none") {
+          commitDiscoveryHistory(
+            {
+              mode: opts.mode,
+              tab: opts.tab,
+              collectionId: opts.collectionId,
+              searchQuery: opts.searchQuery,
+              aspect: opts.aspect,
+              minRes: opts.minRes,
+              tone: opts.toneOvr,
+              color: opts.colorOvr,
+              wp: null,
+              wf: null,
+              similarUid:
+                opts.mode === "similar" ? opts.similar?.seedUid ?? null : null,
+              overlayKind: null,
+            },
+            opts.historyAction ?? "replace"
+          );
+        }
       } else {
         if (!verifyAbortRef.current || verifyAbortRef.current.signal.aborted) {
           verifyAbortRef.current = new AbortController();
@@ -2912,10 +3197,10 @@ export function CuratorView({
     },
     [
       clearBlobLru,
+      commitDiscoveryHistory,
       hydrateAndQueueBatch,
       isCandidatePreBlocked,
       persistCollectionSnapshot,
-      syncUrlParams,
     ]
   );
 
@@ -2958,7 +3243,7 @@ export function CuratorView({
     viewMode,
   ]);
 
-  // Initial mount: hydrate DisplayPrefs (or auto-detect on first visit) + URL query sync
+  // Initial mount: hydrate DisplayPrefs (or auto-detect on first visit) + URL query & deep-link sync
   // StrictMode-safe: resets bootedRef on cleanup so Mount #2 re-runs after synthetic unmount abort.
   const bootedRef = useRef(false);
   useEffect(() => {
@@ -2966,43 +3251,16 @@ export function CuratorView({
     bootedRef.current = true;
     let cancelled = false;
 
-    const sp = new URLSearchParams(window.location.search);
-    const urlQ = (sp.get("q") || "").trim();
-    const urlTabRaw = sp.get("tab") as InterestTabId | null;
-    const urlMood = sp.get("mood") || "";
-    const urlType = sp.get("type") as MediaProfileFilter | null;
-    const rawAspect = sp.get("aspect");
-    const urlAspect =
-      rawAspect && VALID_ASPECTS.has(rawAspect as AspectRatioId)
-        ? (rawAspect as AspectRatioId)
-        : null;
-    const rawRes = sp.get("res");
-    const urlRes =
-      rawRes && VALID_RESOLUTIONS.has(rawRes as ResolutionTier)
-        ? (rawRes as ResolutionTier)
-        : null;
-    const rawTone = sp.get("tone");
-    const urlTone =
-      rawTone && VALID_TONES.has(rawTone as ToneFilter)
-        ? (rawTone as ToneFilter)
-        : null;
-    const rawColor = (sp.get("color") || "").trim().replace(/^#/, "").toLowerCase();
-    const urlColor = /^[0-9a-f]{6}$/.test(rawColor) ? `#${rawColor}` : "";
-
-    // Display prefs: URL param -> saved localStorage -> auto-detect screen on first visit!
     const savedPrefs = loadDisplayPrefs();
-    let bootAspect: AspectRatioId;
-    let bootRes: ResolutionTier;
-    if (urlAspect || urlRes) {
-      bootAspect = urlAspect || savedPrefs?.aspectRatio || "16:9";
-      bootRes = urlRes || savedPrefs?.minResolution || "4k";
-    } else if (savedPrefs) {
-      bootAspect = savedPrefs.aspectRatio;
-      bootRes = savedPrefs.minResolution;
+    let defaultAspect: AspectRatioId;
+    let defaultRes: ResolutionTier;
+    if (savedPrefs) {
+      defaultAspect = savedPrefs.aspectRatio;
+      defaultRes = savedPrefs.minResolution;
     } else {
       const detected = detectUserScreenProfile();
-      bootAspect = detected.aspect;
-      bootRes = detected.res;
+      defaultAspect = detected.aspect;
+      defaultRes = detected.res;
       saveDisplayPrefs({
         aspectRatio: detected.aspect,
         minResolution: detected.res,
@@ -3010,39 +3268,25 @@ export function CuratorView({
       });
     }
 
-    // Resolve initial tab & collection
-    let bootTab: InterestTabId = "for-you";
-    let bootCollectionId = "for-you-mix";
-    let bootMode: "collection" | "search" = "collection";
-    let bootToneOverride: ToneFilter | null = null;
+    const parsed = parseWallroomSearchParams(window.location.search, {
+      aspect: defaultAspect,
+      minRes: defaultRes,
+    });
 
-    if (urlQ) {
-      bootMode = "search";
-      bootToneOverride = urlTone && urlTone !== "any" ? urlTone : null;
-      onActiveSearchChange?.(urlQ);
-    } else {
-      if (urlMood) {
-        const foundCol = getCollectionById(urlMood);
-        if (foundCol) {
-          bootTab = foundCol.tab;
-          bootCollectionId = foundCol.id;
-        }
-      } else if (urlTabRaw && VALID_TABS.has(urlTabRaw)) {
-        bootTab = urlTabRaw;
-        bootCollectionId = getDefaultCollectionForTab(urlTabRaw).id;
-      } else if (urlType && urlType !== "auto") {
-        const mappedTab: InterestTabId = urlType;
-        if (VALID_TABS.has(mappedTab)) {
-          bootTab = mappedTab;
-          bootCollectionId = getDefaultCollectionForTab(mappedTab).id;
-        }
-      } else if (urlTone === "oled") {
-        bootTab = "oled";
-        bootCollectionId = getDefaultCollectionForTab("oled").id;
-      }
-      if (urlTone && urlTone !== "any" && bootTab !== "oled") {
-        bootToneOverride = urlTone;
-      }
+    const bootAspect = parsed.aspect;
+    const bootRes = parsed.minRes;
+    const bootTab = parsed.tab;
+    const bootCollectionId = parsed.collectionId;
+    const bootMode: "collection" | "search" =
+      parsed.mode === "search" ? "search" : "collection";
+    const bootQ = parsed.searchQuery;
+    const bootToneOverride = parsed.tone;
+    const bootColor = parsed.color;
+    const bootWp = parsed.appTab === "curate" ? parsed.wp : null;
+    const bootWf = parsed.appTab === "curate" ? parsed.wf : null;
+
+    if (bootMode === "search" && bootQ) {
+      onActiveSearchChangeRef.current?.(bootQ);
     }
 
     setAspectRatio(bootAspect);
@@ -3050,23 +3294,73 @@ export function CuratorView({
     setActiveTab(bootTab);
     setActiveCollectionId(bootCollectionId);
     setViewMode(bootMode);
-    setActiveSearchQuery(urlQ);
+    setActiveSearchQuery(bootQ);
     setToneOverride(bootToneOverride);
-    setColorOverride(urlColor);
+    setColorOverride(bootColor);
 
+    activeTabRef.current = bootTab;
     viewModeRef.current = bootMode;
     activeCollectionIdRef.current = bootCollectionId;
+    activeSearchQueryRef.current = bootQ;
     filterStateRef.current = {
       aspectRatio: bootAspect,
       minResolution: bootRes,
       toneOverride: bootToneOverride,
-      colorOverride: urlColor,
+      colorOverride: bootColor,
       sourceFilter: "all",
       allowSketchy: false,
       strictVerify: true,
     };
     if (bootMode === "collection") {
       setLastCollectionForTab(bootTab, bootCollectionId);
+    }
+
+    if (parsed.appTab === "curate") {
+      const existingHist = getCurrentHistoryRoute();
+      const preservedOverlayKind =
+        existingHist &&
+        existingHist.depth > 0 &&
+        existingHist.appTab === "curate" &&
+        existingHist.wp === bootWp
+          ? existingHist.overlayKind ?? null
+          : null;
+
+      commitDiscoveryHistory(
+        {
+          mode: bootMode,
+          tab: bootTab,
+          collectionId: bootCollectionId,
+          searchQuery: bootQ,
+          aspect: bootAspect,
+          minRes: bootRes,
+          tone: bootToneOverride,
+          color: bootColor,
+          wp: bootWp,
+          wf: bootWf,
+          similarUid: null,
+          overlayKind: preservedOverlayKind,
+        },
+        "replace",
+        { forceWhenInactive: true }
+      );
+
+      if (bootWp) {
+        void resolveAndOpenSharedWallpaper(bootWp, bootWf);
+      }
+    } else {
+      onDiscoveryRouteChangeRef.current?.({
+        mode: bootMode,
+        tab: bootTab,
+        collectionId: bootCollectionId,
+        searchQuery: bootQ,
+        aspect: bootAspect,
+        minRes: bootRes,
+        tone: bootToneOverride,
+        color: bootColor,
+        wp: null,
+        wf: null,
+        similarUid: null,
+      });
     }
 
     void refreshAutoFilteredEntities().then(() => {
@@ -3076,25 +3370,32 @@ export function CuratorView({
         mode: bootMode,
         tab: bootTab,
         collectionId: bootCollectionId,
-        searchQuery: urlQ,
+        searchQuery: bootQ,
         similar: null,
         aspect: bootAspect,
         minRes: bootRes,
         toneOvr: bootToneOverride,
-        colorOvr: urlColor,
+        colorOvr: bootColor,
         source: "all",
         strict: true,
         sketchy: false,
         targetPage: 1,
         append: false,
+        historyAction: "none",
       });
     });
 
     return () => {
       cancelled = true;
       bootedRef.current = false;
+      deepLinkAbortRef.current?.abort();
     };
-  }, [executeFeedLoad, onActiveSearchChange, refreshAutoFilteredEntities]);
+  }, [
+    commitDiscoveryHistory,
+    executeFeedLoad,
+    refreshAutoFilteredEntities,
+    resolveAndOpenSharedWallpaper,
+  ]);
 
   // Helper to reload current view with selective state overrides
   const reloadWithOverrides = useCallback(
@@ -3113,6 +3414,7 @@ export function CuratorView({
       sketchy?: boolean;
       targetPage?: number;
       mixShuffleOffset?: number;
+      historyAction?: "push" | "replace" | "none";
     }) => {
       const nextMode = overrides?.mode ?? viewMode;
       const nextTab = overrides?.tab ?? activeTab;
@@ -3143,6 +3445,7 @@ export function CuratorView({
         targetPage: overrides?.targetPage ?? 1,
         append: false,
         mixShuffleOffset: overrides?.mixShuffleOffset,
+        historyAction: overrides?.historyAction,
       });
     },
     [
@@ -3175,10 +3478,15 @@ export function CuratorView({
       strict?: boolean;
       sketchy?: boolean;
       skipSaveCurrent?: boolean;
+      historyAction?: "push" | "replace" | "none";
+      fromHistory?: boolean;
     }) => {
       if (!opts.skipSaveCurrent) {
         saveCurrentViewSnapshotIfReady();
       }
+
+      const effectiveHistoryAction: "push" | "replace" | "none" =
+        opts.fromHistory ? "none" : opts.historyAction ?? "replace";
 
       const nextAspect = opts.aspect ?? aspectRatio;
       const nextMinRes = opts.minRes ?? minResolution;
@@ -3215,8 +3523,10 @@ export function CuratorView({
       onActiveSearchChange?.("");
 
       // Sync refs immediately so back-to-back calls see the target collection state
+      activeTabRef.current = opts.tab;
       viewModeRef.current = "collection";
       activeCollectionIdRef.current = opts.collectionId;
+      activeSearchQueryRef.current = "";
       filterStateRef.current = {
         aspectRatio: nextAspect,
         minResolution: nextMinRes,
@@ -3308,16 +3618,25 @@ export function CuratorView({
           setIsHydratingBatch(false);
           setShowSkippedDrawer(false);
 
-          syncUrlParams({
-            mode: "collection",
-            tab: opts.tab,
-            collectionId: opts.collectionId,
-            searchQuery: "",
-            aspect: nextAspect,
-            minRes: nextMinRes,
-            tone: nextToneOvr,
-            color: nextColorOvr,
-          });
+          if (effectiveHistoryAction !== "none") {
+            commitDiscoveryHistory(
+              {
+                mode: "collection",
+                tab: opts.tab,
+                collectionId: opts.collectionId,
+                searchQuery: "",
+                aspect: nextAspect,
+                minRes: nextMinRes,
+                tone: nextToneOvr,
+                color: nextColorOvr,
+                wp: null,
+                wf: null,
+                similarUid: null,
+                overlayKind: null,
+              },
+              effectiveHistoryAction
+            );
+          }
 
           const targetScrollTop = pruned.scrollTop;
           pendingScrollRestoreRef.current = { gen, targetScrollTop };
@@ -3408,12 +3727,14 @@ export function CuratorView({
         source: nextSource,
         strict: nextStrict,
         sketchy: nextSketchy,
+        historyAction: effectiveHistoryAction,
       });
     },
     [
       allowSketchy,
       aspectRatio,
       colorOverride,
+      commitDiscoveryHistory,
       minResolution,
       onActiveSearchChange,
       pumpQueue,
@@ -3422,27 +3743,30 @@ export function CuratorView({
       scoreQueuedCandidate,
       sourceFilter,
       strictVerify,
-      syncUrlParams,
       toneOverride,
     ]
   );
 
   // Route display/filter overrides through the snapshot cache when viewing a collection
   const applyCollectionAwareOverrides = useCallback(
-    (overrides: {
-      aspect?: AspectRatioId;
-      minRes?: ResolutionTier;
-      toneOvr?: ToneFilter | null;
-      colorOvr?: string;
-      source?: ProviderId | "all";
-      strict?: boolean;
-      sketchy?: boolean;
-    }) => {
+    (
+      overrides: {
+        aspect?: AspectRatioId;
+        minRes?: ResolutionTier;
+        toneOvr?: ToneFilter | null;
+        colorOvr?: string;
+        source?: ProviderId | "all";
+        strict?: boolean;
+        sketchy?: boolean;
+      },
+      historyAction: "push" | "replace" = "replace"
+    ) => {
       if (viewModeRef.current === "collection") {
         enterCollectionView({
           tab: activeTab,
           collectionId: activeCollectionId,
           ...overrides,
+          historyAction,
         });
         return;
       }
@@ -3453,7 +3777,7 @@ export function CuratorView({
       if (overrides.source !== undefined) setSourceFilter(overrides.source);
       if (overrides.strict !== undefined) setStrictVerify(overrides.strict);
       if (overrides.sketchy !== undefined) setAllowSketchy(overrides.sketchy);
-      reloadWithOverrides(overrides);
+      reloadWithOverrides({ ...overrides, historyAction });
     },
     [activeCollectionId, activeTab, enterCollectionView, reloadWithOverrides]
   );
@@ -3476,6 +3800,31 @@ export function CuratorView({
           !error &&
           cardsRef.current.length > 0
         ) {
+          const currHist = getCurrentHistoryRoute();
+          if (
+            !currHist ||
+            currHist.appTab !== "curate" ||
+            currHist.drawer !== null ||
+            currHist.wp !== null
+          ) {
+            commitDiscoveryHistory(
+              {
+                mode: "collection",
+                tab,
+                collectionId: defCol.id,
+                searchQuery: "",
+                aspect: aspectRatio,
+                minRes: minResolution,
+                tone: null,
+                color: "",
+                wp: null,
+                wf: null,
+                similarUid: null,
+                overlayKind: null,
+              },
+              "push"
+            );
+          }
           if ((scrollContainerRef.current?.scrollTop ?? 0) > 0) {
             scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
           }
@@ -3488,6 +3837,7 @@ export function CuratorView({
           toneOvr: null,
           colorOvr: "",
           source: "all",
+          historyAction: "push",
         });
         return;
       }
@@ -3507,15 +3857,19 @@ export function CuratorView({
         toneOvr: null,
         colorOvr: "",
         source: "all",
+        historyAction: "push",
       });
     },
     [
       activeCollectionId,
       activeTab,
+      aspectRatio,
       colorOverride,
+      commitDiscoveryHistory,
       enterCollectionView,
       error,
       loading,
+      minResolution,
       sourceFilter,
       toneOverride,
       viewMode,
@@ -3545,6 +3899,31 @@ export function CuratorView({
         !error &&
         cardsRef.current.length > 0
       ) {
+        const currHist = getCurrentHistoryRoute();
+        if (
+          !currHist ||
+          currHist.appTab !== "curate" ||
+          currHist.drawer !== null ||
+          currHist.wp !== null
+        ) {
+          commitDiscoveryHistory(
+            {
+              mode: "collection",
+              tab: targetCol.tab,
+              collectionId: targetCol.id,
+              searchQuery: "",
+              aspect: aspectRatio,
+              minRes: minResolution,
+              tone: null,
+              color: "",
+              wp: null,
+              wf: null,
+              similarUid: null,
+              overlayKind: null,
+            },
+            "push"
+          );
+        }
         if ((scrollContainerRef.current?.scrollTop ?? 0) > 0) {
           scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         }
@@ -3558,14 +3937,18 @@ export function CuratorView({
         toneOvr: null,
         colorOvr: "",
         source: "all",
+        historyAction: "push",
       });
     },
     [
       activeCollectionId,
+      aspectRatio,
       colorOverride,
+      commitDiscoveryHistory,
       enterCollectionView,
       error,
       loading,
+      minResolution,
       sourceFilter,
       toneOverride,
       viewMode,
@@ -3589,11 +3972,13 @@ export function CuratorView({
       setViewMode("search");
       viewModeRef.current = "search";
       setActiveSearchQuery(cleaned);
+      activeSearchQueryRef.current = cleaned;
       setSimilarCtx(null);
       reloadWithOverrides({
         mode: "search",
         searchQuery: cleaned,
         similar: null,
+        historyAction: "push",
       });
     },
     [
@@ -3608,7 +3993,7 @@ export function CuratorView({
   );
 
   const handleSelectColorFilter = useCallback(
-    (hex: string) => {
+    (hex: string, historyAction: "push" | "replace" = "replace") => {
       const clean = hex.trim();
       const normalized = clean.replace(/^#/, "").toLowerCase();
       const isBlackSwatch = normalized === "000000";
@@ -3623,7 +4008,10 @@ export function CuratorView({
         }
       }
 
-      applyCollectionAwareOverrides({ colorOvr: clean, toneOvr: nextToneOvr });
+      applyCollectionAwareOverrides(
+        { colorOvr: clean, toneOvr: nextToneOvr },
+        historyAction
+      );
     },
     [applyCollectionAwareOverrides, effectiveTone, toneOverride]
   );
@@ -3634,12 +4022,16 @@ export function CuratorView({
     if (!externalCommand || externalCommand.seq === lastCmdSeqRef.current) return;
     lastCmdSeqRef.current = externalCommand.seq;
 
+    deepLinkAbortRef.current?.abort();
+    setDeepLinkLoading(false);
+    setLightboxUid(null);
+
     switch (externalCommand.kind) {
       case "search":
         handleSubmitSearch(externalCommand.query);
         break;
       case "color":
-        handleSelectColorFilter(externalCommand.hex);
+        handleSelectColorFilter(externalCommand.hex, "push");
         break;
       case "mood": {
         const col = getCollectionById(externalCommand.collectionId);
@@ -3662,7 +4054,9 @@ export function CuratorView({
 
   // Multi-provider More Like This + Visual RBF-kNN Re-Rank + Are.na Back-Breadcrumb
   const handleMoreLikeThis = useCallback(
-    (item: CuratedCardItem) => {
+    (item: CuratedCardItem, opts?: { fromLightbox?: boolean }) => {
+      deepLinkAbortRef.current?.abort();
+      setDeepLinkLoading(false);
       setLightboxUid(null);
       if (viewMode === "collection") {
         saveCurrentViewSnapshotIfReady();
@@ -3686,8 +4080,10 @@ export function CuratorView({
         seedTitle: item.candidate.title,
         seedKnnVec,
         prior,
+        fromLightbox: Boolean(opts?.fromLightbox),
       };
 
+      similarCtxCacheRef.current.set(item.candidate.uid, nextCtx);
       setSimilarCtx(nextCtx);
       setViewMode("similar");
       viewModeRef.current = "similar";
@@ -3702,6 +4098,7 @@ export function CuratorView({
         toneOvr: null,
         colorOvr: "",
         source: "all",
+        historyAction: "push",
       });
     },
     [
@@ -3714,8 +4111,21 @@ export function CuratorView({
     ]
   );
 
-  // Restore prior view instantaneously from in-memory snapshot cache (or L1a cache for search)
+  // Restore prior view via browser Back when applicable, or directly from snapshot cache / L1a cache
   const handleBreadcrumbBack = useCallback(() => {
+    const curr = getCurrentHistoryRoute();
+    if (
+      curr &&
+      curr.depth > 0 &&
+      ((viewMode === "search" && Boolean(searchPrior)) ||
+        (viewMode === "similar" &&
+          Boolean(similarCtx) &&
+          !similarCtx?.fromLightbox))
+    ) {
+      window.history.back();
+      return;
+    }
+
     const target =
       viewMode === "similar"
         ? similarCtx?.prior ?? null
@@ -3737,15 +4147,18 @@ export function CuratorView({
         colorOvr: target.colorOverride,
         source: target.sourceFilter,
         skipSaveCurrent: true,
+        historyAction: "push",
       });
       return;
     }
 
     setActiveTab(target.tab);
+    activeTabRef.current = target.tab;
     setActiveCollectionId(target.collectionId);
     setViewMode(target.viewMode);
     viewModeRef.current = target.viewMode;
     setActiveSearchQuery(target.searchQuery);
+    activeSearchQueryRef.current = target.searchQuery;
     setSimilarCtx(null);
     setSearchPrior(null);
     setToneOverride(target.toneOverride);
@@ -3762,6 +4175,7 @@ export function CuratorView({
       toneOvr: target.toneOverride,
       colorOvr: target.colorOverride,
       source: target.sourceFilter,
+      historyAction: "push",
     });
   }, [
     enterCollectionView,
@@ -3771,6 +4185,191 @@ export function CuratorView({
     searchPrior,
     similarCtx,
     viewMode,
+  ]);
+
+  // Apply browser Back / Forward route events forwarded from page.tsx (guarded against re-push!)
+  const lastHistorySeqRef = useRef(-1);
+  useEffect(() => {
+    if (!historyRouteEvent || historyRouteEvent.seq === lastHistorySeqRef.current) {
+      return;
+    }
+    lastHistorySeqRef.current = historyRouteEvent.seq;
+    const target = historyRouteEvent.state;
+
+    if (!target.wp || target.appTab !== "curate") {
+      deepLinkAbortRef.current?.abort();
+      setDeepLinkLoading(false);
+    }
+
+    if (target.appTab !== "curate") {
+      setLightboxUid(null);
+      return;
+    }
+
+    isApplyingPopStateRef.current = true;
+    try {
+      const curMode = viewModeRef.current;
+      const curTab = activeTabRef.current;
+      const curCol = activeCollectionIdRef.current;
+      const curSearch = activeSearchQueryRef.current;
+      const curF = filterStateRef.current;
+      const curSimilarUid = similarCtxRef.current?.seedUid ?? null;
+
+      const filtersChanged =
+        curF.aspectRatio !== target.aspect ||
+        curF.minResolution !== target.minRes ||
+        curF.toneOverride !== target.tone ||
+        curF.colorOverride !== target.color;
+
+      if (target.mode === "collection") {
+        const collectionChanged =
+          curMode !== "collection" ||
+          curTab !== target.tab ||
+          curCol !== target.collectionId ||
+          filtersChanged;
+        if (collectionChanged) {
+          setLastCollectionForTab(target.tab, target.collectionId);
+          enterCollectionView({
+            tab: target.tab,
+            collectionId: target.collectionId,
+            aspect: target.aspect,
+            minRes: target.minRes,
+            toneOvr: target.tone,
+            colorOvr: target.color,
+            fromHistory: true,
+          });
+        }
+      } else if (target.mode === "search") {
+        const searchChanged =
+          curMode !== "search" ||
+          curSearch !== target.searchQuery ||
+          filtersChanged;
+        if (searchChanged) {
+          if (curMode === "collection") {
+            saveCurrentViewSnapshotIfReady();
+          }
+          setActiveTab(target.tab);
+          activeTabRef.current = target.tab;
+          setActiveCollectionId(target.collectionId);
+          activeCollectionIdRef.current = target.collectionId;
+          setViewMode("search");
+          viewModeRef.current = "search";
+          setActiveSearchQuery(target.searchQuery);
+          activeSearchQueryRef.current = target.searchQuery;
+          setSimilarCtx(null);
+          setAspectRatio(target.aspect);
+          setMinResolution(target.minRes);
+          setToneOverride(target.tone);
+          setColorOverride(target.color);
+          onActiveSearchChange?.(target.searchQuery);
+          filterStateRef.current = {
+            ...curF,
+            aspectRatio: target.aspect,
+            minResolution: target.minRes,
+            toneOverride: target.tone,
+            colorOverride: target.color,
+          };
+          reloadWithOverrides({
+            mode: "search",
+            tab: target.tab,
+            collectionId: target.collectionId,
+            searchQuery: target.searchQuery,
+            similar: null,
+            aspect: target.aspect,
+            minRes: target.minRes,
+            toneOvr: target.tone,
+            colorOvr: target.color,
+            historyAction: "none",
+          });
+        }
+      } else if (target.mode === "similar") {
+        const targetSimilarUid = target.similarUid ?? null;
+        const cachedSimilar = targetSimilarUid
+          ? similarCtxCacheRef.current.get(targetSimilarUid) ?? null
+          : null;
+        if (
+          cachedSimilar &&
+          (curMode !== "similar" ||
+            curSimilarUid !== targetSimilarUid ||
+            filtersChanged)
+        ) {
+          if (curMode === "collection") {
+            saveCurrentViewSnapshotIfReady();
+          }
+          setSimilarCtx(cachedSimilar);
+          setViewMode("similar");
+          viewModeRef.current = "similar";
+          setAspectRatio(target.aspect);
+          setMinResolution(target.minRes);
+          setToneOverride(target.tone);
+          setColorOverride(target.color);
+          onActiveSearchChange?.("");
+          filterStateRef.current = {
+            ...curF,
+            aspectRatio: target.aspect,
+            minResolution: target.minRes,
+            toneOverride: target.tone,
+            colorOverride: target.color,
+          };
+          reloadWithOverrides({
+            mode: "similar",
+            similar: cachedSimilar,
+            aspect: target.aspect,
+            minRes: target.minRes,
+            toneOvr: target.tone,
+            colorOvr: target.color,
+            historyAction: "none",
+          });
+        } else if (!cachedSimilar && curMode !== "collection") {
+          enterCollectionView({
+            tab: target.tab,
+            collectionId: target.collectionId,
+            aspect: target.aspect,
+            minRes: target.minRes,
+            toneOvr: target.tone,
+            colorOvr: target.color,
+            fromHistory: true,
+          });
+        }
+      }
+
+      if (!target.wp) {
+        if (
+          lightboxUidRef.current &&
+          !lightboxEngagedUidsRef.current.has(lightboxUidRef.current)
+        ) {
+          lightboxClosedUidsRef.current.add(lightboxUidRef.current);
+        }
+        setLightboxUid(null);
+        setDeepLinkLoading(false);
+      } else if (target.wp !== lightboxUidRef.current) {
+        void resolveAndOpenSharedWallpaper(target.wp, target.wf ?? null);
+      }
+
+      onDiscoveryRouteChange?.({
+        mode: target.mode,
+        tab: target.tab,
+        collectionId: target.collectionId,
+        searchQuery: target.searchQuery,
+        aspect: target.aspect,
+        minRes: target.minRes,
+        tone: target.tone,
+        color: target.color,
+        wp: target.wp,
+        wf: target.wf,
+        similarUid: target.similarUid ?? null,
+      });
+    } finally {
+      isApplyingPopStateRef.current = false;
+    }
+  }, [
+    enterCollectionView,
+    historyRouteEvent,
+    onActiveSearchChange,
+    onDiscoveryRouteChange,
+    reloadWithOverrides,
+    resolveAndOpenSharedWallpaper,
+    saveCurrentViewSnapshotIfReady,
   ]);
 
   // Dedicated Shuffle fresh-deal trigger: invalidates the current view snapshot first, then deals locally or fetches next page
@@ -4764,6 +5363,110 @@ export function CuratorView({
     [onFeedbackRecorded, onNotify, persistCollectionSnapshot, updateCardByUid]
   );
 
+  const openCardLightbox = useCallback(
+    (item: CuratedCardItem) => {
+      deepLinkAbortRef.current?.abort();
+      setDeepLinkLoading(false);
+      setLightboxUid(item.candidate.uid);
+      if (
+        strictVerify &&
+        item.status === "pending" &&
+        !item.report &&
+        isDirectCorsUrl(item.candidate.url)
+      ) {
+        enqueueUid(item.candidate.uid, true);
+      }
+      const curF = filterStateRef.current;
+      commitDiscoveryHistory(
+        {
+          mode: viewModeRef.current,
+          tab: activeTabRef.current,
+          collectionId: activeCollectionIdRef.current,
+          searchQuery: activeSearchQueryRef.current,
+          aspect: curF.aspectRatio,
+          minRes: curF.minResolution,
+          tone: curF.toneOverride,
+          color: curF.colorOverride,
+          wp: item.candidate.uid,
+          wf: getWikimediaShareFilenameForCandidate(item.candidate),
+          similarUid: similarCtxRef.current?.seedUid ?? null,
+          overlayKind: "lightbox",
+        },
+        "push"
+      );
+    },
+    [commitDiscoveryHistory, enqueueUid, strictVerify]
+  );
+
+  const stepLightboxToItem = useCallback(
+    (nextItem: CuratedCardItem) => {
+      setLightboxUid(nextItem.candidate.uid);
+      if (
+        strictVerify &&
+        nextItem.status === "pending" &&
+        !nextItem.report &&
+        isDirectCorsUrl(nextItem.candidate.url)
+      ) {
+        enqueueUid(nextItem.candidate.uid, true);
+      }
+      const curF = filterStateRef.current;
+      const currHist = getCurrentHistoryRoute();
+      commitDiscoveryHistory(
+        {
+          mode: viewModeRef.current,
+          tab: activeTabRef.current,
+          collectionId: activeCollectionIdRef.current,
+          searchQuery: activeSearchQueryRef.current,
+          aspect: curF.aspectRatio,
+          minRes: curF.minResolution,
+          tone: curF.toneOverride,
+          color: curF.colorOverride,
+          wp: nextItem.candidate.uid,
+          wf: getWikimediaShareFilenameForCandidate(nextItem.candidate),
+          similarUid: similarCtxRef.current?.seedUid ?? null,
+          overlayKind: currHist?.overlayKind ?? null,
+        },
+        "replace"
+      );
+    },
+    [commitDiscoveryHistory, enqueueUid, strictVerify]
+  );
+
+  const closeCardLightbox = useCallback(() => {
+    deepLinkAbortRef.current?.abort();
+    setDeepLinkLoading(false);
+    if (
+      lightboxUidRef.current &&
+      !lightboxEngagedUidsRef.current.has(lightboxUidRef.current)
+    ) {
+      lightboxClosedUidsRef.current.add(lightboxUidRef.current);
+    }
+    const curr = getCurrentHistoryRoute();
+    if (curr && curr.overlayKind === "lightbox" && curr.depth > 0) {
+      window.history.back();
+      return;
+    }
+    setLightboxUid(null);
+    const curF = filterStateRef.current;
+    commitDiscoveryHistory(
+      {
+        mode: viewModeRef.current,
+        tab: activeTabRef.current,
+        collectionId: activeCollectionIdRef.current,
+        searchQuery: activeSearchQueryRef.current,
+        aspect: curF.aspectRatio,
+        minRes: curF.minResolution,
+        tone: curF.toneOverride,
+        color: curF.colorOverride,
+        wp: null,
+        wf: null,
+        similarUid: similarCtxRef.current?.seedUid ?? null,
+        overlayKind: null,
+      },
+      "replace"
+    );
+  }, [commitDiscoveryHistory]);
+
   const handleBlockWithReason = useCallback(
     (
       item: CuratedCardItem,
@@ -4774,15 +5477,17 @@ export function CuratorView({
       const curVisIdx = visibleCards.findIndex(
         (c) => c.candidate.uid === item.candidate.uid
       );
-      const nextLightboxUid =
+      const nextLightboxItem =
         autoAdvanceLightbox && curVisIdx >= 0
-          ? visibleCards[curVisIdx + 1]?.candidate.uid ??
-            visibleCards[curVisIdx - 1]?.candidate.uid ??
-            null
+          ? visibleCards[curVisIdx + 1] ?? visibleCards[curVisIdx - 1] ?? null
           : null;
 
       if (autoAdvanceLightbox) {
-        setLightboxUid(nextLightboxUid);
+        if (nextLightboxItem) {
+          stepLightboxToItem(nextLightboxItem);
+        } else {
+          closeCardLightbox();
+        }
       }
 
       void recordExplicitFeedback({
@@ -4843,7 +5548,15 @@ export function CuratorView({
         });
       }
     },
-    [activeSearchQuery, onBlock, onFeedbackRecorded, onNotify, visibleCards]
+    [
+      activeSearchQuery,
+      closeCardLightbox,
+      onBlock,
+      onFeedbackRecorded,
+      onNotify,
+      stepLightboxToItem,
+      visibleCards,
+    ]
   );
 
   const handleHideFromCard = useCallback(
@@ -4860,28 +5573,6 @@ export function CuratorView({
     [handleDownloadCard]
   );
 
-  const openCardLightbox = useCallback(
-    (item: CuratedCardItem) => {
-      setLightboxUid(item.candidate.uid);
-      if (
-        strictVerify &&
-        item.status === "pending" &&
-        !item.report &&
-        isDirectCorsUrl(item.candidate.url)
-      ) {
-        enqueueUid(item.candidate.uid, true);
-      }
-    },
-    [enqueueUid, strictVerify]
-  );
-
-  const closeCardLightbox = useCallback(() => {
-    if (lightboxUid && !lightboxEngagedUidsRef.current.has(lightboxUid)) {
-      lightboxClosedUidsRef.current.add(lightboxUid);
-    }
-    setLightboxUid(null);
-  }, [lightboxUid]);
-
   const lightboxIdx = useMemo(
     () =>
       lightboxUid
@@ -4889,7 +5580,26 @@ export function CuratorView({
         : -1,
     [lightboxUid, visibleCards]
   );
-  const lightboxItem = lightboxIdx >= 0 ? visibleCards[lightboxIdx] : null;
+  const lightboxItem = useMemo(() => {
+    if (!lightboxUid) return null;
+    if (lightboxIdx >= 0) return visibleCards[lightboxIdx];
+    const inAllCards = cards.find((c) => c.candidate.uid === lightboxUid);
+    if (inAllCards) return inAllCards;
+    if (deepLinkItem && deepLinkItem.candidate.uid === lightboxUid) {
+      return deepLinkItem;
+    }
+    return null;
+  }, [cards, deepLinkItem, lightboxIdx, lightboxUid, visibleCards]);
+
+  // Allow Escape key to cancel a pending deep-link wallpaper load
+  useEffect(() => {
+    if (!deepLinkLoading || lightboxItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeCardLightbox();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [closeCardLightbox, deepLinkLoading, lightboxItem]);
 
   // Baymard removable active-filter chips & brass indicator dot state
   const activeFilterChips: ActiveFilterChip[] = useMemo(() => {
@@ -5659,6 +6369,34 @@ export function CuratorView({
         </button>
       </div>
 
+      {/* Sleek Frosted Loading Modal for Deep-Linked Shareable Wallpapers */}
+      {deepLinkLoading && !lightboxItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Loading shared wallpaper"
+          onClick={closeCardLightbox}
+          className="wr-lightbox-enter fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-stage)]/94 p-6 backdrop-blur-md"
+        >
+          <button
+            type="button"
+            onClick={closeCardLightbox}
+            aria-label="Close shared wallpaper"
+            title="Close (Esc)"
+            className="wr-press fixed top-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95"
+          >
+            <X className="h-4 w-4" strokeWidth={1.65} />
+          </button>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="wr-glass-dock flex items-center gap-3 rounded-full border border-white/15 px-5 py-3 text-[13px] text-[#F4F1EC] shadow-[var(--popover-shadow)]"
+          >
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-brass)]" />
+            <span>Loading shared wallpaper…</span>
+          </div>
+        </div>
+      )}
+
       {/* Full-Screen Viewing Room Lightbox */}
       {lightboxItem && (
         <WallpaperLightbox
@@ -5673,16 +6411,7 @@ export function CuratorView({
               if (!lightboxEngagedUidsRef.current.has(lightboxItem.candidate.uid)) {
                 lightboxClosedUidsRef.current.add(lightboxItem.candidate.uid);
               }
-              const prevItem = visibleCards[lightboxIdx - 1];
-              setLightboxUid(prevItem.candidate.uid);
-              if (
-                strictVerify &&
-                prevItem.status === "pending" &&
-                !prevItem.report &&
-                isDirectCorsUrl(prevItem.candidate.url)
-              ) {
-                enqueueUid(prevItem.candidate.uid, true);
-              }
+              stepLightboxToItem(visibleCards[lightboxIdx - 1]);
             }
           }}
           onNext={() => {
@@ -5690,16 +6419,7 @@ export function CuratorView({
               if (!lightboxEngagedUidsRef.current.has(lightboxItem.candidate.uid)) {
                 lightboxClosedUidsRef.current.add(lightboxItem.candidate.uid);
               }
-              const nextItem = visibleCards[lightboxIdx + 1];
-              setLightboxUid(nextItem.candidate.uid);
-              if (
-                strictVerify &&
-                nextItem.status === "pending" &&
-                !nextItem.report &&
-                isDirectCorsUrl(nextItem.candidate.url)
-              ) {
-                enqueueUid(nextItem.candidate.uid, true);
-              }
+              stepLightboxToItem(visibleCards[lightboxIdx + 1]);
             }
           }}
           onClose={closeCardLightbox}
@@ -5723,13 +6443,10 @@ export function CuratorView({
             handleGreatCard(it, zoomMs);
           }}
           onVerifyNow={(it) => {
-            setCards((prev) =>
-              prev.map((c) =>
-                c.candidate.uid === it.candidate.uid
-                  ? { ...c, status: "pending" }
-                  : c
-              )
-            );
+            updateCardByUid(it.candidate.uid, (c) => ({
+              ...c,
+              status: "pending",
+            }));
             window.setTimeout(() => enqueueUid(it.candidate.uid, true), 10);
           }}
           onScanWithMl={(it) => {
@@ -5738,20 +6455,27 @@ export function CuratorView({
           }}
           onMoreLikeThis={(it) => {
             lightboxEngagedUidsRef.current.add(it.candidate.uid);
-            handleMoreLikeThis(it);
+            handleMoreLikeThis(it, { fromLightbox: true });
           }}
           onClickTag={(tag) => {
             lightboxEngagedUidsRef.current.add(lightboxItem.candidate.uid);
+            deepLinkAbortRef.current?.abort();
+            setDeepLinkLoading(false);
             setLightboxUid(null);
             handleSubmitSearch(tag);
           }}
           onClickColor={(hex) => {
             lightboxEngagedUidsRef.current.add(lightboxItem.candidate.uid);
+            deepLinkAbortRef.current?.abort();
+            setDeepLinkLoading(false);
             setLightboxUid(null);
-            handleSelectColorFilter(hex);
+            handleSelectColorFilter(hex, "push");
           }}
           onOpenInDarkroom={(it) => {
             lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            deepLinkAbortRef.current?.abort();
+            setDeepLinkLoading(false);
+            setLightboxUid(null);
             void recordImplicitFeedback({
               candidate: it.candidate,
               report: it.report,
@@ -5762,6 +6486,7 @@ export function CuratorView({
               blobLruRef.current.get(it.candidate.uid)?.blob
             );
           }}
+          onShareCopied={() => onNotify("Shareable link copied")}
         />
       )}
     </div>

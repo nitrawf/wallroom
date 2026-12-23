@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Download,
   ExternalLink,
@@ -16,6 +16,8 @@ import type { BlocklistState, PinnedRecord } from "@/lib/types";
 export interface SavedViewProps {
   pins: PinnedRecord[];
   blocklist: BlocklistState;
+  externalPreviewUid?: string | null;
+  onPreviewPinChange?: (pin: PinnedRecord | null) => void;
   onDownloadPinned: (pin: PinnedRecord) => Promise<void>;
   onOpenPinnedInDarkroom: (pin: PinnedRecord) => void;
   onRemovePin: (uid: string) => void;
@@ -419,6 +421,8 @@ function formatReasonLabel(reason?: string): string {
 export function SavedView({
   pins,
   blocklist,
+  externalPreviewUid,
+  onPreviewPinChange,
   onDownloadPinned,
   onOpenPinnedInDarkroom,
   onRemovePin,
@@ -426,7 +430,32 @@ export function SavedView({
   onUnblockDhash,
 }: SavedViewProps) {
   const [downloadingUid, setDownloadingUid] = useState<string | null>(null);
-  const [previewPin, setPreviewPin] = useState<PinnedRecord | null>(null);
+  const [internalPreviewUid, setInternalPreviewUid] = useState<string | null>(
+    null
+  );
+
+  const isPreviewControlled = externalPreviewUid !== undefined;
+  const activePreviewUid = isPreviewControlled
+    ? externalPreviewUid
+    : internalPreviewUid;
+
+  const previewPin = useMemo(
+    () =>
+      activePreviewUid
+        ? pins.find((p) => p.uid === activePreviewUid) ?? null
+        : null,
+    [activePreviewUid, pins]
+  );
+
+  const setPreviewPin = useCallback(
+    (pin: PinnedRecord | null) => {
+      if (!isPreviewControlled) {
+        setInternalPreviewUid(pin?.uid ?? null);
+      }
+      onPreviewPinChange?.(pin);
+    },
+    [isPreviewControlled, onPreviewPinChange]
+  );
 
   const entries = blocklist.entries ?? [];
   const coveredUids = new Set(entries.map((e) => e.uid));
@@ -441,7 +470,7 @@ export function SavedView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [previewPin]);
+  }, [previewPin, setPreviewPin]);
 
   const hiddenCount = entries.length + legacyUids.length + orphanDhashes.length;
 
@@ -906,7 +935,9 @@ export function SavedView({
                   type="button"
                   onClick={() => {
                     const target = previewPin;
-                    setPreviewPin(null);
+                    if (!isPreviewControlled) {
+                      setInternalPreviewUid(null);
+                    }
                     onOpenPinnedInDarkroom(target);
                   }}
                   className="wr-press flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"

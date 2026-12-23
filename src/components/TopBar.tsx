@@ -55,6 +55,8 @@ export interface TopBarProps {
   onClearRecentSearches?: () => void;
   onResetHome?: () => void;
   scrolled?: boolean;
+  mobileSearchOpen?: boolean;
+  onMobileSearchOpenChange?: (open: boolean) => void;
 }
 
 const useIsomorphicLayoutEffect =
@@ -223,6 +225,8 @@ export function TopBar({
   onClearRecentSearches,
   onResetHome,
   scrolled: scrolledProp,
+  mobileSearchOpen: mobileSearchOpenProp,
+  onMobileSearchOpenChange,
 }: TopBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const desktopSearchContainerRef = useRef<HTMLDivElement>(null);
@@ -235,12 +239,27 @@ export function TopBar({
 
   const [draft, setDraft] = useState(searchQuery ?? "");
   const [desktopSheetOpen, setDesktopSheetOpen] = useState(false);
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [internalMobileSearchOpen, setInternalMobileSearchOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [detectedScrolled, setDetectedScrolled] = useState(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>("dark");
   const [modeIndicator, setModeIndicator] =
     useState<ModePillGeometry>(EMPTY_MODE_PILL);
+
+  const isMobileSearchControlled = mobileSearchOpenProp !== undefined;
+  const mobileSearchOpen = isMobileSearchControlled
+    ? mobileSearchOpenProp
+    : internalMobileSearchOpen;
+
+  const setMobileSearchOpen = useCallback(
+    (next: boolean) => {
+      if (!isMobileSearchControlled) {
+        setInternalMobileSearchOpen(next);
+      }
+      onMobileSearchOpenChange?.(next);
+    },
+    [isMobileSearchControlled, onMobileSearchOpenChange]
+  );
 
   const moods = quickMoods && quickMoods.length > 0 ? quickMoods : DEFAULT_QUICK_MOODS;
   const isScrolled = scrolledProp ?? detectedScrolled;
@@ -426,7 +445,7 @@ export function TopBar({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [desktopSheetOpen, mobileMenuOpen, mobileSearchOpen]);
+  }, [desktopSheetOpen, mobileMenuOpen, mobileSearchOpen, setMobileSearchOpen]);
 
   // Close desktop search sheet & mobile menu on outside pointerdown (works on touch & iOS Safari)
   useEffect(() => {
@@ -466,59 +485,85 @@ export function TopBar({
       const cleaned = raw.trim();
       setDraft(cleaned);
       setDesktopSheetOpen(false);
-      setMobileSearchOpen(false);
+      if (!isMobileSearchControlled) {
+        setInternalMobileSearchOpen(false);
+      }
       desktopInputRef.current?.blur();
-      if (activeTab !== "curate") {
+      if (cleaned) {
+        if (onSearchSubmit) {
+          onSearchSubmit(cleaned);
+        } else if (activeTab !== "curate") {
+          onTabChange("curate");
+        }
+      } else if (onResetHome) {
+        onResetHome();
+      } else if (activeTab !== "curate") {
         onTabChange("curate");
       }
-      if (cleaned) {
-        onSearchSubmit?.(cleaned);
-      } else {
-        onResetHome?.();
-      }
     },
-    [activeTab, onResetHome, onSearchSubmit, onTabChange]
+    [
+      activeTab,
+      isMobileSearchControlled,
+      onResetHome,
+      onSearchSubmit,
+      onTabChange,
+    ]
   );
 
   const handleSelectColor = useCallback(
     (hex: string) => {
       setDesktopSheetOpen(false);
-      setMobileSearchOpen(false);
+      if (!isMobileSearchControlled) {
+        setInternalMobileSearchOpen(false);
+      }
       desktopInputRef.current?.blur();
-      if (activeTab !== "curate") {
+      if (onSelectColorSearch) {
+        onSelectColorSearch(hex);
+      } else if (activeTab !== "curate") {
         onTabChange("curate");
       }
-      onSelectColorSearch?.(hex);
     },
-    [activeTab, onSelectColorSearch, onTabChange]
+    [activeTab, isMobileSearchControlled, onSelectColorSearch, onTabChange]
   );
 
   const handleSelectMood = useCallback(
     (mood: TopBarQuickMood) => {
       setDraft("");
       setDesktopSheetOpen(false);
-      setMobileSearchOpen(false);
-      desktopInputRef.current?.blur();
-      if (activeTab !== "curate") {
-        onTabChange("curate");
+      if (!isMobileSearchControlled) {
+        setInternalMobileSearchOpen(false);
       }
+      desktopInputRef.current?.blur();
       if (onSelectQuickMood) {
         onSelectQuickMood(mood.id);
       } else if (mood.query && onSearchSubmit) {
         onSearchSubmit(mood.query);
+      } else if (activeTab !== "curate") {
+        onTabChange("curate");
       }
     },
-    [activeTab, onSearchSubmit, onSelectQuickMood, onTabChange]
+    [
+      activeTab,
+      isMobileSearchControlled,
+      onSearchSubmit,
+      onSelectQuickMood,
+      onTabChange,
+    ]
   );
 
   const handleWordmarkClick = useCallback(() => {
     setDraft("");
     setDesktopSheetOpen(false);
-    setMobileSearchOpen(false);
+    if (!isMobileSearchControlled) {
+      setInternalMobileSearchOpen(false);
+    }
     setMobileMenuOpen(false);
-    onTabChange("curate");
-    onResetHome?.();
-  }, [onResetHome, onTabChange]);
+    if (onResetHome) {
+      onResetHome();
+    } else {
+      onTabChange("curate");
+    }
+  }, [isMobileSearchControlled, onResetHome, onTabChange]);
 
   const themeToggleLabel =
     themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode";

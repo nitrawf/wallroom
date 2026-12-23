@@ -5,6 +5,7 @@ import {
   Ban,
   Bookmark,
   BookmarkCheck,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   ExternalLink,
   Flag,
   Heart,
+  Link2,
   Loader2,
   Monitor,
   ShieldAlert,
@@ -86,6 +88,7 @@ export interface WallpaperLightboxProps {
   onClickTag: (tag: string) => void;
   onClickColor: (hex: string) => void;
   onOpenInDarkroom: (item: CuratedCardItem) => void;
+  onShareCopied?: () => void;
 }
 
 const HIDE_REASONS: Array<{ id: ExplicitFeedbackReason; label: string }> = [
@@ -714,6 +717,7 @@ export function WallpaperLightbox({
   onClickTag,
   onClickColor,
   onOpenInDarkroom,
+  onShareCopied,
 }: WallpaperLightboxProps) {
   const { candidate, report, status, learningAdj } = item;
   const width = report?.width || candidate.width;
@@ -734,6 +738,64 @@ export function WallpaperLightbox({
   const [markedGreat, setMarkedGreat] = useState(false);
   const [activePromptAnswered, setActivePromptAnswered] = useState(false);
   const [controlsIdle, setControlsIdle] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const handleCopyShareLink = useCallback(async () => {
+    const url = typeof window !== "undefined" ? window.location.href : "";
+    if (!url) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-9999px";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setLinkCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setLinkCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
+      onShareCopied?.();
+    }
+  }, [onShareCopied]);
+
+  useEffect(() => {
+    setLinkCopied(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [item.candidate.uid]);
 
   // Trigger a crisp `.wr-pop` burst only when isPinned transitions false -> true for the current wallpaper
   const prevPinRef = useRef<{ uid: string; pinned: boolean }>({
@@ -1149,7 +1211,6 @@ export function WallpaperLightbox({
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         onMoreLikeThis(item);
-        onClose();
       } else if (e.key === "?") {
         e.preventDefault();
         setShowHotkeys((v) => !v);
@@ -1429,6 +1490,28 @@ export function WallpaperLightbox({
             <span>{zoom100 ? "Fit" : "1:1"}</span>
           </button>
 
+          {/* Copy Shareable Link Trigger */}
+          <button
+            type="button"
+            onClick={() => void handleCopyShareLink()}
+            aria-label={linkCopied ? "Link copied" : "Copy shareable link"}
+            title={linkCopied ? "Link copied!" : "Copy shareable link"}
+            className={`wr-press flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md sm:w-auto sm:px-2.5 ${
+              linkCopied
+                ? "border-[var(--ok)]/55 bg-[#11100F]/92 text-[var(--ok)]"
+                : "border-white/15 bg-[#11100F]/80 text-[#F4F1EC]/85 hover:border-white/30 hover:bg-[#11100F]/95 hover:text-[#F4F1EC]"
+            }`}
+          >
+            {linkCopied ? (
+              <Check className="h-3.5 w-3.5 shrink-0 wr-pop" strokeWidth={2} />
+            ) : (
+              <Link2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+            )}
+            <span className="hidden sm:inline">
+              {linkCopied ? "Copied" : "Copy link"}
+            </span>
+          </button>
+
           {/* Close Trigger */}
           <button
             type="button"
@@ -1522,15 +1605,24 @@ export function WallpaperLightbox({
             )}
           </div>
         ) : (
-          <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-3 pt-2 pb-4 sm:px-6 sm:pt-3 sm:pb-6 lg:px-10 lg:pt-3 lg:pb-9">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) onClose();
+            }}
+            className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-3 pt-2 pb-4 sm:px-6 sm:pt-3 sm:pb-6 lg:px-10 lg:pt-3 lg:pb-9"
+          >
             <div
               ref={stageViewportRef}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) onClose();
+              }}
               className="flex h-full w-full items-center justify-center"
             >
               <div
                 key={candidate.uid}
                 style={fittedBoxStyle}
                 data-ambient={ambientVisible ? "true" : "false"}
+                onClick={(e) => e.stopPropagation()}
                 className="wr-lightbox-image-enter wr-lightbox-artwork-frame relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-[12px] ring-1 ring-white/15 sm:rounded-[14px]"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1737,7 +1829,6 @@ export function WallpaperLightbox({
                 type="button"
                 onClick={() => {
                   onMoreLikeThis(item);
-                  onClose();
                 }}
                 className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                 title="Find visually similar wallpapers (F)"
@@ -1804,7 +1895,6 @@ export function WallpaperLightbox({
                         type="button"
                         onClick={() => {
                           onClickColor(hex);
-                          onClose();
                         }}
                         aria-label={`Browse wallpapers matching ${hex}`}
                         title={`Browse ${hex}`}
@@ -1849,7 +1939,6 @@ export function WallpaperLightbox({
                         type="button"
                         onClick={() => {
                           onClickTag(tag);
-                          onClose();
                         }}
                         className="wr-press-sm text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
                         title={`Browse "${tag}"`}
@@ -2176,7 +2265,6 @@ export function WallpaperLightbox({
                     type="button"
                     onClick={() => {
                       onOpenInDarkroom(item);
-                      onClose();
                     }}
                     className="wr-press flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                   >
