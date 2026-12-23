@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Analytics } from "@vercel/analytics/next";
 import { IBM_Plex_Mono, Instrument_Sans, Newsreader } from "next/font/google";
 import "./globals.css";
 
@@ -49,6 +50,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] antialiased transition-colors duration-300 selection:bg-[var(--accent-brass-dim)] selection:text-[var(--ink-primary)]">
         {children}
+        <Analytics />
       </body>
     </html>
   );
