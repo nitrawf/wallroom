@@ -9,13 +9,14 @@ import type {
   FeedbackEventRecord,
   LearnedProfileModel,
   MediaProfile,
+  MlEmbeddingRecord,
   PairwisePrefRecord,
   PinnedRecord,
   QualityReport,
 } from "./types";
 
 const DB_NAME = "wallroom-db";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const STORE_PINS = "pins";
 const STORE_BLOCKLIST = "blocklist";
@@ -24,6 +25,7 @@ const STORE_PAIRWISE_PREFS = "pairwise_prefs";
 const STORE_ENTITY_REPUTATION = "entity_reputation";
 const STORE_LEARNED_MODELS = "learned_models";
 const STORE_AUDIT_CACHE = "audit_cache";
+const STORE_ML_EMBEDDINGS = "ml_embeddings";
 
 const BLOCKLIST_RECORD_ID = "default";
 
@@ -39,6 +41,7 @@ const MAX_FEEDBACK_EVENTS = 2000;
 const MAX_PAIRWISE_PREFS = 1500;
 const MAX_AUDIT_CACHE_ENTRIES = 1000;
 const AUDIT_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const MAX_ML_EMBEDDINGS = 600;
 
 const VALID_DISPLAY_ASPECTS = new Set<AspectRatioId>(["16:9", "16:10", "21:9", "9:19.5"]);
 
@@ -50,6 +53,7 @@ const memoryPairwisePrefs = new Map<string, PairwisePrefRecord>();
 const memoryEntityReputations = new Map<string, EntityReputationRecord>();
 const memoryLearnedModels = new Map<MediaProfile | "global_taste", LearnedProfileModel>();
 const memoryAuditCache = new Map<string, CachedAuditRecord>();
+const memoryMlEmbeddings = new Map<string, MlEmbeddingRecord>();
 
 let storageResetEpoch = 0;
 
@@ -247,6 +251,10 @@ function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(STORE_AUDIT_CACHE)) {
           const auditStore = db.createObjectStore(STORE_AUDIT_CACHE, { keyPath: "uid" });
           auditStore.createIndex("cachedAt", "cachedAt", { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_ML_EMBEDDINGS)) {
+          const mlStore = db.createObjectStore(STORE_ML_EMBEDDINGS, { keyPath: "uid" });
+          mlStore.createIndex("updatedAt", "updatedAt", { unique: false });
         }
       };
       req.onblocked = () => {
@@ -1269,6 +1277,135 @@ export async function clearAuditCache(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// ML Visual Embeddings & AI Vision Cache (IndexedDB + memory fallback, 600 LRU)
+// ---------------------------------------------------------------------------
+
+function cloneMlEmbeddingRecord(record: MlEmbeddingRecord): MlEmbeddingRecord {
+  return {
+    uid: record.uid.trim(),
+    modelId: record.modelId,
+    vector: Array.isArray(record.vector)
+      ? record.vector.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : 0))
+      : [],
+    ...(record.mlAi ? { mlAi: { ...record.mlAi } } : {}),
+    updatedAt:
+      typeof record.updatedAt === "number" && Number.isFinite(record.updatedAt)
+        ? record.updatedAt
+        : Date.now(),
+  };
+}
+
+export async function loadMlEmbedding(uid: string): Promise<MlEmbeddingRecord | null> {
+  const cleanUid = (uid ?? "").trim();
+  if (!cleanUid) return null;
+
+  if (hasIndexedDB()) {
+    try {
+      const row = await withStore<MlEmbeddingRecord | undefined>(
+        STORE_ML_EMBEDDINGS,
+        "readonly",
+        (s) => s.get(cleanUid),
+      );
+      return row ? cloneMlEmbeddingRecord(row) : null;
+    } catch {
+      // fall through to memory fallback
+    }
+  }
+
+  const mem = memoryMlEmbeddings.get(cleanUid);
+  return mem ? cloneMlEmbeddingRecord(mem) : null;
+}
+
+export async function saveMlEmbedding(record: MlEmbeddingRecord): Promise<void> {
+  const cleanUid = (record?.uid ?? "").trim();
+  if (!cleanUid) return;
+
+  return enqueueWrite(async () => {
+    const entry = cloneMlEmbeddingRecord({
+      ...record,
+      uid: cleanUid,
+      updatedAt:
+        typeof record.updatedAt === "number" && Number.isFinite(record.updatedAt) && record.updatedAt > 0
+          ? record.updatedAt
+          : Date.now(),
+    });
+
+    if (hasIndexedDB()) {
+      try {
+        await withStoresTx([STORE_ML_EMBEDDINGS], "readwrite", (tx) => {
+          const store = tx.objectStore(STORE_ML_EMBEDDINGS);
+          store.put(entry);
+          const countReq = store.count();
+          countReq.onsuccess = () => {
+            const excess = (countReq.result ?? 0) - MAX_ML_EMBEDDINGS;
+            if (excess <= 0) return;
+            let removed = 0;
+            const idx = store.index("updatedAt");
+            const cursorReq = idx.openKeyCursor(null, "next");
+            cursorReq.onsuccess = () => {
+              const cursor = cursorReq.result;
+              if (!cursor || removed >= excess) return;
+              store.delete(cursor.primaryKey);
+              removed++;
+              cursor.continue();
+            };
+          };
+        });
+        return;
+      } catch {
+        // fall through to memory fallback
+      }
+    }
+
+    memoryMlEmbeddings.delete(cleanUid);
+    memoryMlEmbeddings.set(cleanUid, entry);
+    if (memoryMlEmbeddings.size > MAX_ML_EMBEDDINGS) {
+      const ordered = Array.from(memoryMlEmbeddings.values()).sort(
+        (a, b) => a.updatedAt - b.updatedAt,
+      );
+      const excess = ordered.length - MAX_ML_EMBEDDINGS;
+      for (let i = 0; i < excess; i++) {
+        memoryMlEmbeddings.delete(ordered[i].uid);
+      }
+    }
+  });
+}
+
+export async function loadAllMlEmbeddings(): Promise<MlEmbeddingRecord[]> {
+  if (hasIndexedDB()) {
+    try {
+      const rows = await withStore<MlEmbeddingRecord[]>(
+        STORE_ML_EMBEDDINGS,
+        "readonly",
+        (s) => s.getAll(),
+      );
+      return (Array.isArray(rows) ? rows : [])
+        .map(cloneMlEmbeddingRecord)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    } catch {
+      // fall through to memory fallback
+    }
+  }
+
+  return Array.from(memoryMlEmbeddings.values())
+    .map(cloneMlEmbeddingRecord)
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+}
+
+export async function clearMlEmbeddings(): Promise<void> {
+  return enqueueWrite(async () => {
+    if (hasIndexedDB()) {
+      try {
+        await withStore(STORE_ML_EMBEDDINGS, "readwrite", (s) => s.clear());
+      } catch {
+        // fall through to clear memory fallback too
+      }
+    }
+    memoryMlEmbeddings.clear();
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Display Preferences (localStorage with safe SSR/Node guards)
 // ---------------------------------------------------------------------------
 
@@ -1386,5 +1523,6 @@ export function resetMemoryStorage(): void {
   memoryEntityReputations.clear();
   memoryLearnedModels.clear();
   memoryAuditCache.clear();
+  memoryMlEmbeddings.clear();
   storageResetEpoch++;
 }

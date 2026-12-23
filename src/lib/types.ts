@@ -97,6 +97,8 @@ export type RejectGateId =
   | "ai_slop"
   | "museum_border"
   | "entity_reputation"
+  | "ml_ai"
+  | "crowd_consensus"
   | "duplicate"
   | "blocklist";
 
@@ -149,6 +151,45 @@ export interface AiSubScores {
   hdrGlare: number;
 }
 
+export interface MlClassificationResult {
+  aiProbability: number; // 0..1
+  realProbability: number; // 0..1
+  modelId: string;
+  device: "webgpu" | "wasm";
+  inferenceMs: number;
+  analyzedAt: number;
+}
+
+export interface MlEmbeddingRecord {
+  uid: string;
+  modelId: string;
+  vector: number[]; // L2-normalized DINOv2-small 384-dim embedding (empty if classification-only)
+  mlAi?: MlClassificationResult;
+  updatedAt: number;
+}
+
+export type CrowdVoteKind =
+  | "ai_slop"
+  | "blurry_upscaled"
+  | "compression_artifacts"
+  | "clean";
+
+export interface CrowdSignalSummary {
+  key: string;
+  aiVotes: number;
+  lowTechVotes: number;
+  cleanVotes: number;
+  totalVotes: number;
+  distinctSessions: number;
+  distinctSubnets: number;
+  distinctDays: number;
+  wilsonAiLb95: number;
+  wilsonDefectLb95: number;
+  crowdAutoCaution: boolean;
+  crowdAutoFilter: boolean;
+  label?: string;
+}
+
 export interface QualityReport {
   width: number;
   height: number;
@@ -186,6 +227,7 @@ export interface QualityReport {
   warmCoolBias?: number;
   humanQualityScore?: number;
   forensics?: ForensicsReport;
+  mlAi?: MlClassificationResult;
   verdict?: "verified" | "caution" | "rejected";
   verdictReasons?: string[];
   rejectedByGate?: RejectGateId;
@@ -203,7 +245,11 @@ export type ProviderId =
   | "pexels"
   | "unsplash"
   | "cleveland"
-  | "konachan";
+  | "konachan"
+  | "esa"
+  | "blenderartists"
+  | "pixabay"
+  | "flickr";
 
 export interface DiscoveryCandidate {
   uid: string;
@@ -225,6 +271,8 @@ export interface DiscoveryCandidate {
   sourceUrl?: string;
   artistSourceUrl?: string;
   downloadLocation?: string;
+  thumbDhash?: string;
+  thumbCenterDhash?: string;
   provenance?: ProvenanceInfo;
 }
 
@@ -269,6 +317,8 @@ export interface DiscoverResponse {
     wallhavenKey: boolean;
     pexels: boolean;
     unsplash: boolean;
+    pixabay?: boolean;
+    flickr?: boolean;
   };
   warnings: string[];
   page?: number;
@@ -480,6 +530,8 @@ export interface LearningRankingAdjustment {
   entityRisk: number;
   entityAutoReject: boolean;
   entityCautionNote?: string;
+  dinoTasteDelta?: number;
+  crowdSignal?: CrowdSignalSummary;
   activeUncertainty: number;
   activePromptQuestion?: {
     kind: "sharpness" | "ai_authenticity";

@@ -22,8 +22,12 @@ const VALID_PROVIDERS = new Set<ProviderId>([
   "wallhaven",
   "wikimedia",
   "nasa",
+  "esa",
+  "blenderartists",
   "pexels",
   "unsplash",
+  "pixabay",
+  "flickr",
   "cleveland",
   "konachan",
 ]);

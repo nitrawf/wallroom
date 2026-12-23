@@ -28,6 +28,10 @@ const PROVIDER_DISPLAY_NAMES: Record<ProviderId, string> = {
   unsplash: "Unsplash",
   cleveland: "Cleveland Museum",
   konachan: "Konachan",
+  esa: "ESA / ESO",
+  blenderartists: "Blender Artists",
+  pixabay: "Pixabay",
+  flickr: "Flickr",
 };
 
 const CAMERA_BRAND_MAP: Record<string, string> = {

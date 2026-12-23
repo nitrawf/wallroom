@@ -230,6 +230,8 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
     "wallhaven",
     "wikimedia",
     "nasa",
+    "esa",
+    "blenderartists",
     "cleveland",
     "konachan",
   ]);
@@ -311,10 +313,12 @@ describe("collections.ts — Curated Discovery Taxonomy & Recipes", () => {
       }
       expect(col.recipe.sources.length).toBeGreaterThan(0);
 
-      // Strict zero-key invariant: NEVER burn Unsplash or Pexels on curated browse tabs
+      // Strict zero-key invariant: NEVER burn Unsplash, Pexels, Pixabay, or Flickr on curated browse tabs
       for (const src of col.recipe.sources) {
         expect(src).not.toBe("unsplash");
         expect(src).not.toBe("pexels");
+        expect(src).not.toBe("pixabay");
+        expect(src).not.toBe("flickr");
         expect(ZERO_KEY_PROVIDERS.has(src)).toBe(true);
       }
 
@@ -534,7 +538,7 @@ describe("collections.ts — buildForYouMixPlan", () => {
 // 3. Multi-Provider "More Like This" Builder
 // ---------------------------------------------------------------------------
 
-describe("collections.ts — buildMoreLikeThisRecipe (all 7 providers)", () => {
+describe("collections.ts — buildMoreLikeThisRecipe (all 11 providers)", () => {
   it("handles Wallhaven via native likeWallhavenId", () => {
     const recipe = buildMoreLikeThisRecipe({
       candidate: makeCandidate({
@@ -604,7 +608,7 @@ describe("collections.ts — buildMoreLikeThisRecipe (all 7 providers)", () => {
     expect(wikiArtRecipe.sources).toEqual(["cleveland", "wikimedia", "wallhaven"]);
   });
 
-  it("handles NASA candidates with celestial terms and OLED/dark tone", () => {
+  it("handles NASA & ESA/ESO candidates with celestial terms and OLED/dark tone", () => {
     const recipe = buildMoreLikeThisRecipe({
       candidate: makeCandidate({
         uid: "nasa-jwst-carina",
@@ -616,9 +620,40 @@ describe("collections.ts — buildMoreLikeThisRecipe (all 7 providers)", () => {
     expect(recipe.profile).toBe("photo");
     expect(recipe.tone).toBe("oled");
     expect(recipe.colorHex).toBe("#000000");
-    expect(recipe.sources).toEqual(["nasa", "wallhaven", "wikimedia"]);
+    expect(recipe.sources).toEqual(["nasa", "esa", "wallhaven", "wikimedia"]);
     expect(recipe.query).toContain("nebula");
     expect(recipe.query).toContain("webb");
+
+    const esaWebbRecipe = buildMoreLikeThisRecipe({
+      candidate: makeCandidate({
+        uid: "esa-webb-weic2623a",
+        provider: "esa",
+        title: "Webb Captures Spiral Galaxy Starbirth",
+        provenance: { providerCategory: "space", detectedProfile: "photo" },
+      }),
+      report: makeReport({ pureBlackPct: 16, darkRatio: 0.82, meanLuma: 0.14 }),
+    });
+    expect(esaWebbRecipe.profile).toBe("photo");
+    expect(esaWebbRecipe.tone).toBe("oled");
+    expect(esaWebbRecipe.colorHex).toBe("#000000");
+    expect(esaWebbRecipe.sources).toEqual(["nasa", "esa", "wallhaven", "wikimedia"]);
+    expect(esaWebbRecipe.query).toContain("galaxy");
+    expect(esaWebbRecipe.query).toContain("webb");
+
+    const esoParanalRecipe = buildMoreLikeThisRecipe({
+      candidate: makeCandidate({
+        uid: "esa-eso-eso2616d",
+        provider: "esa",
+        title: "Milky Way Arch over Paranal Observatory",
+        provenance: { providerCategory: "space", detectedProfile: "photo" },
+      }),
+      report: makeReport({ pureBlackPct: 4, darkRatio: 0.58, meanLuma: 0.28 }),
+    });
+    expect(esoParanalRecipe.profile).toBe("photo");
+    expect(esoParanalRecipe.tone).toBe("dark");
+    expect(esoParanalRecipe.sources).toEqual(["nasa", "esa", "wallhaven", "wikimedia"]);
+    expect(esoParanalRecipe.query).toContain("galaxy");
+    expect(esoParanalRecipe.query).toContain("eso");
   });
 
   it("handles Photo/Wikimedia/Unsplash/Pexels nouns + snapped colorHex ONLY when meanChroma > 0.08", () => {
@@ -662,6 +697,49 @@ describe("collections.ts — buildMoreLikeThisRecipe (all 7 providers)", () => {
     expect(mutedPexels.tone).toBe("dark");
     expect(mutedPexels.colorHex).toBeUndefined(); // meanChroma <= 0.08 -> no color constraint
     expect(mutedPexels.sources).toEqual(["wallhaven", "wikimedia"]);
+  });
+
+  it("handles Blender Artists, Pixabay & Flickr candidates with strictly zero-key curated recipes", () => {
+    const baRecipe = buildMoreLikeThisRecipe({
+      candidate: makeCandidate({
+        uid: "ba-1543210",
+        provider: "blenderartists",
+        title: "Obsidian Glass Monolith 3D Render",
+        provenance: { detectedProfile: "digital" },
+      }),
+      report: makeReport({ mediaProfile: "digital", meanChroma: 0.04, darkRatio: 0.72, meanLuma: 0.26 }),
+    });
+    expect(baRecipe.profile).toBe("digital");
+    expect(baRecipe.tone).toBe("dark");
+    expect(baRecipe.sources).toEqual(["blenderartists", "wallhaven"]);
+    expect(baRecipe.query).toBe("obsidian glass");
+
+    const pixabayDigital = buildMoreLikeThisRecipe({
+      candidate: makeCandidate({
+        uid: "pxb-987654",
+        provider: "pixabay",
+        title: "Geometric Prism Abstract",
+        provenance: { tags: ["prism", "geometric"], detectedProfile: "digital" },
+      }),
+      report: makeReport({ mediaProfile: "digital", meanChroma: 0.05, meanLuma: 0.45, darkRatio: 0.4 }),
+    });
+    expect(pixabayDigital.profile).toBe("digital");
+    expect(pixabayDigital.sources).toEqual(["wallhaven", "blenderartists"]);
+    expect(pixabayDigital.query).toBe("prism geometric");
+
+    const flickrPhoto = buildMoreLikeThisRecipe({
+      candidate: makeCandidate({
+        uid: "flk-53123456",
+        provider: "flickr",
+        title: "Lofoten Basalt Dusk",
+        provenance: { tags: ["lofoten", "fjord"], detectedProfile: "photo" },
+      }),
+      report: makeReport({ mediaProfile: "photo", meanChroma: 0.05, darkRatio: 0.65, meanLuma: 0.25 }),
+    });
+    expect(flickrPhoto.profile).toBe("photo");
+    expect(flickrPhoto.tone).toBe("dark");
+    expect(flickrPhoto.sources).toEqual(["wallhaven", "wikimedia"]);
+    expect(flickrPhoto.query).toBe("lofoten fjord");
   });
 });
 
@@ -730,6 +808,7 @@ describe("clientCache.ts — Canonical URL, L1a LRU/TTL, Ring Buffer & Recent Se
       allowSketchy: true,
       colorHex: "#0066CC",
       likeWallhavenId: "ab12cd",
+      sources: ["nasa", "esa", "blenderartists", "pixabay", "flickr"],
       intent: "search",
     });
     expect(customUrl).toContain("allowSketchy=true");
@@ -739,6 +818,7 @@ describe("clientCache.ts — Canonical URL, L1a LRU/TTL, Ring Buffer & Recent Se
     expect(customUrl).toContain("likeWallhavenId=ab12cd");
     expect(customUrl).toContain("minResolution=2k");
     expect(customUrl).toContain("page=3");
+    expect(customUrl).toContain("sources=blenderartists%2Cesa%2Cflickr%2Cnasa%2Cpixabay");
     expect(customUrl).toContain("strictAiFilter=false");
   });
 

@@ -16,12 +16,15 @@ const PROXY_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 3;
 const MAGIC_PEEK_BYTES = 16;
 
-// Only CC0 / Wikimedia Commons / NASA open-access hosts may be cached publicly on shared CDN edges.
+// Only CC0 / CC BY 4.0 / Wikimedia Commons / NASA / ESA & ESO open-access hosts may be cached publicly on shared CDN edges.
 // Hotlink-restricted or third-party copyrighted hosts must always return `private, no-store`.
 const PUBLIC_CACHE_PROXY_HOSTS: ReadonlySet<string> = new Set([
   "upload.wikimedia.org",
   "openaccess-cdn.clevelandart.org",
   "images-assets.nasa.gov",
+  "cdn.esawebb.org",
+  "cdn.esahubble.org",
+  "cdn.eso.org",
 ]);
 
 function fireUnsplashTrackPing(trackParam: string | null): void {

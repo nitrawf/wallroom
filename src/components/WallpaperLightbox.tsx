@@ -37,6 +37,7 @@ import type {
   ExplicitFeedbackReason,
   LearningRankingAdjustment,
   MediaProfile,
+  MlClassificationResult,
   ProviderId,
   QualityReport,
 } from "@/lib/types";
@@ -45,6 +46,7 @@ export interface CuratedCardItem {
   candidate: DiscoveryCandidate;
   status: "pending" | "verifying" | "verified" | "caution" | "rejected" | "error";
   report?: QualityReport;
+  mlAi?: MlClassificationResult;
   learningAdj?: LearningRankingAdjustment;
   objectUrl?: string;
   previewUrl?: string;
@@ -58,6 +60,7 @@ export interface WallpaperLightboxProps {
   item: CuratedCardItem;
   isPinned: boolean;
   downloading: boolean;
+  mlScanning?: boolean;
   hasPrev: boolean;
   hasNext: boolean;
   onPrev: () => void;
@@ -78,6 +81,7 @@ export interface WallpaperLightboxProps {
   ) => void;
   onGreatWallpaper: (item: CuratedCardItem, zoom1to1Ms?: number) => void;
   onVerifyNow: (item: CuratedCardItem) => void;
+  onScanWithMl?: (item: CuratedCardItem) => void;
   onMoreLikeThis: (item: CuratedCardItem) => void;
   onClickTag: (tag: string) => void;
   onClickColor: (hex: string) => void;
@@ -114,6 +118,10 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   pexels: "Pexels",
   konachan: "Konachan",
   cleveland: "Cleveland Museum",
+  esa: "ESA / ESO",
+  blenderartists: "Blender Artists",
+  pixabay: "Pixabay",
+  flickr: "Flickr",
 };
 
 const UNSPLASH_HOME_URL =
@@ -362,6 +370,155 @@ function renderLightboxAttribution(candidate: DiscoveryCandidate): React.ReactNo
       ]);
     }
 
+    case "esa": {
+      const credit = candidate.attribution?.trim() || "ESA / ESO";
+      return joinWithMidDot([
+        <span key="credit">
+          Credit{" "}
+          <span className="text-[var(--ink-secondary)]">{credit}</span>
+        </span>,
+        <a
+          key="ccby"
+          href={candidate.licenseUrl || "https://creativecommons.org/licenses/by/4.0/"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          CC BY 4.0
+        </a>,
+        <a
+          key="esa-src"
+          href={candidate.sourceUrl || "https://esawebb.org"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Archive
+        </a>,
+      ]);
+    }
+
+    case "blenderartists": {
+      const artist = candidate.attribution?.trim() || candidate.provenance?.uploader?.trim();
+      const parts: React.ReactNode[] = [];
+      if (artist) {
+        parts.push(
+          <span key="artist">
+            3D render by{" "}
+            {candidate.authorUrl ? (
+              <a
+                href={candidate.authorUrl}
+                target="_blank"
+                rel="noopener"
+                className={linkClass}
+              >
+                {artist}
+              </a>
+            ) : (
+              <span className="text-[var(--ink-secondary)]">{artist}</span>
+            )}
+          </span>
+        );
+      }
+      parts.push(
+        <a
+          key="ba-src"
+          href={candidate.sourceUrl || "https://blenderartists.org"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Blender Artists
+        </a>
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "pixabay": {
+      const author = candidate.attribution?.trim();
+      return joinWithMidDot([
+        <span key="pxb-author">
+          {author ? (
+            <>
+              By <span className="text-[var(--ink-secondary)]">{author}</span> on{" "}
+            </>
+          ) : (
+            "Image on "
+          )}
+          <a
+            href={candidate.sourceUrl || "https://pixabay.com"}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Pixabay
+          </a>
+        </span>,
+        <a
+          key="pxb-lic"
+          href={candidate.licenseUrl || "https://pixabay.com/service/license-summary/"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Pixabay License
+        </a>,
+      ]);
+    }
+
+    case "flickr": {
+      const author = candidate.attribution?.trim();
+      const parts: React.ReactNode[] = [];
+      if (author) {
+        parts.push(
+          <span key="flk-author">
+            Photo by{" "}
+            {candidate.authorUrl ? (
+              <a
+                href={candidate.authorUrl}
+                target="_blank"
+                rel="noopener"
+                className={linkClass}
+              >
+                {author}
+              </a>
+            ) : (
+              <span className="text-[var(--ink-secondary)]">{author}</span>
+            )}
+          </span>
+        );
+      }
+      if (candidate.license) {
+        parts.push(
+          candidate.licenseUrl ? (
+            <a
+              key="flk-lic"
+              href={candidate.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {candidate.license}
+            </a>
+          ) : (
+            <span key="flk-lic">{candidate.license}</span>
+          )
+        );
+      }
+      parts.push(
+        <a
+          key="flk-src"
+          href={candidate.sourceUrl || "https://www.flickr.com"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Flickr
+        </a>
+      );
+      return joinWithMidDot(parts);
+    }
+
     case "konachan":
     case "wallhaven": {
       const uploader =
@@ -508,6 +665,7 @@ export function WallpaperLightbox({
   item,
   isPinned,
   downloading,
+  mlScanning = false,
   hasPrev,
   hasNext,
   onPrev,
@@ -519,6 +677,7 @@ export function WallpaperLightbox({
   onBlockWithReason,
   onGreatWallpaper,
   onVerifyNow,
+  onScanWithMl,
   onMoreLikeThis,
   onClickTag,
   onClickColor,
@@ -1492,6 +1651,12 @@ export function WallpaperLightbox({
                   </p>
                 )}
 
+                {learningAdj?.crowdSignal?.label && (
+                  <p className="rounded-[4px] border border-[var(--warn)]/30 bg-[var(--warn)]/8 px-2.5 py-1.5 text-[11px] text-[var(--warn)]">
+                    {learningAdj.crowdSignal.label}
+                  </p>
+                )}
+
                 {report ? (
                   <dl className="space-y-2">
                     {(() => {
@@ -1540,27 +1705,90 @@ export function WallpaperLightbox({
                         </div>
                       );
                     })()}
+
+                    {(() => {
+                      const mlAiRes = report.mlAi ?? item.mlAi;
+                      if (!mlAiRes) return null;
+                      return (
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="text-[var(--ink-muted)]">AI Vision</dt>
+                          <dd
+                            className={`text-right ${
+                              mlAiRes.aiProbability >= 0.86
+                                ? "text-[var(--danger)]"
+                                : mlAiRes.aiProbability >= 0.65
+                                  ? "text-[var(--warn)]"
+                                  : "text-[var(--ok)]"
+                            }`}
+                          >
+                            {mlAiRes.aiProbability >= 0.65
+                              ? `Likely synthetic (${Math.round(mlAiRes.aiProbability * 100)}%)`
+                              : `Authentic (${Math.round(mlAiRes.realProbability * 100)}%)`}{" "}
+                            · {mlAiRes.device.toUpperCase()}
+                          </dd>
+                        </div>
+                      );
+                    })()}
                   </dl>
                 ) : (
-                  <div className="flex items-center justify-between gap-2 text-[var(--ink-muted)]">
-                    <span>
-                      {status === "verifying"
-                        ? "Inspecting native pixels & headers…"
-                        : item.curatedByMetadata && candidate.provider === "cleveland"
-                          ? "CC0 museum archive · run 1:1 pixel check on demand."
-                          : item.curatedByMetadata
-                            ? "Pre-screened for resolution, density & AI tags · run 1:1 pixel check on demand."
-                            : "Native pixel inspection not yet run."}
-                    </span>
-                    {status !== "verifying" && (
-                      <button
-                        type="button"
-                        onClick={() => onVerifyNow(item)}
-                        className="shrink-0 text-[12px] text-[var(--accent-brass)] underline-offset-4 hover:underline"
-                      >
-                        Verify 1:1
-                      </button>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[var(--ink-muted)]">
+                      <span>
+                        {status === "verifying"
+                          ? "Inspecting native pixels & headers…"
+                          : item.curatedByMetadata && candidate.provider === "cleveland"
+                            ? "CC0 museum archive · run 1:1 pixel check on demand."
+                            : item.curatedByMetadata
+                              ? "Pre-screened for resolution, density & AI tags · run 1:1 pixel check on demand."
+                              : "Native pixel inspection not yet run."}
+                      </span>
+                      {status !== "verifying" && (
+                        <button
+                          type="button"
+                          onClick={() => onVerifyNow(item)}
+                          className="shrink-0 text-[12px] text-[var(--accent-brass)] underline-offset-4 hover:underline"
+                        >
+                          Verify 1:1
+                        </button>
+                      )}
+                    </div>
+                    {item.mlAi && (
+                      <div className="flex items-start justify-between gap-3 pt-1">
+                        <span className="text-[var(--ink-muted)]">AI Vision</span>
+                        <span
+                          className={`text-right ${
+                            item.mlAi.aiProbability >= 0.86
+                              ? "text-[var(--danger)]"
+                              : item.mlAi.aiProbability >= 0.65
+                                ? "text-[var(--warn)]"
+                                : "text-[var(--ok)]"
+                          }`}
+                        >
+                          {item.mlAi.aiProbability >= 0.65
+                            ? `Likely synthetic (${Math.round(item.mlAi.aiProbability * 100)}%)`
+                            : `Authentic (${Math.round(item.mlAi.realProbability * 100)}%)`}{" "}
+                          · {item.mlAi.device.toUpperCase()}
+                        </span>
+                      </div>
                     )}
+                  </div>
+                )}
+
+                {onScanWithMl && !(report?.mlAi ?? item.mlAi) && (
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--ink-muted)]">
+                    <span>
+                      {mlScanning
+                        ? "Running on-device AI Vision…"
+                        : "Check stripped-JPEG AI artifacts locally"}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={mlScanning}
+                      onClick={() => onScanWithMl(item)}
+                      className="shrink-0 text-[12px] text-[var(--accent-brass)] underline-offset-4 hover:underline disabled:opacity-50"
+                    >
+                      {mlScanning ? "Scanning…" : "AI Vision"}
+                    </button>
                   </div>
                 )}
 

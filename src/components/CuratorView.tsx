@@ -60,6 +60,18 @@ import {
   extractEntityKeysFromCandidate,
 } from "@/lib/learning/reputation";
 import {
+  fetchCrowdConsensusBatch,
+  isCrowdShieldEnabled,
+  submitCrowdTechnicalVote,
+} from "@/lib/crowd/crowdClient";
+import { deduplicateCandidatesPerceptually } from "@/lib/discovery/dedup";
+import {
+  classifyBlobWithMl,
+  extractDinoEmbeddingFromBlob,
+  loadMlPrefs,
+} from "@/lib/ml/mlClient";
+import { evaluateMlAiVerdict } from "@/lib/ml/scoring";
+import {
   hammingDistance,
   isEntryBlocked,
   loadCachedAuditReport,
@@ -68,6 +80,7 @@ import {
   loadPins,
   saveCachedAuditReport,
   saveDisplayPrefs,
+  saveMlEmbedding,
 } from "@/lib/storage";
 import { getMinResolutionTierLabels } from "@/lib/resolution";
 import {
@@ -190,6 +203,10 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   unsplash: "Unsplash",
   cleveland: "Cleveland Museum",
   konachan: "Konachan",
+  esa: "ESA / ESO",
+  blenderartists: "Blender Artists",
+  pixabay: "Pixabay",
+  flickr: "Flickr",
 };
 
 const MAX_BLOB_LRU = 5;
@@ -603,16 +620,25 @@ export function CuratorView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [shuffling, setShuffling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [keyedAvailable, setKeyedAvailable] = useState({
+  const [keyedAvailable, setKeyedAvailable] = useState<{
+    wallhavenKey: boolean;
+    pexels: boolean;
+    unsplash: boolean;
+    pixabay?: boolean;
+    flickr?: boolean;
+  }>({
     wallhavenKey: false,
     pexels: false,
     unsplash: false,
+    pixabay: false,
+    flickr: false,
   });
 
   // UI overlays & smooth curation wave state
   const [showSkippedDrawer, setShowSkippedDrawer] = useState(false);
   const [lightboxUid, setLightboxUid] = useState<string | null>(null);
   const [downloadingUid, setDownloadingUid] = useState<string | null>(null);
+  const [mlScanningUid, setMlScanningUid] = useState<string | null>(null);
   const [isHydratingBatch, setIsHydratingBatch] = useState(false);
   const [waveVersion, setWaveVersion] = useState(0);
 
@@ -796,7 +822,9 @@ export function CuratorView({
   }, []);
 
   const isCandidatePreBlocked = useCallback((c: DiscoveryCandidate): boolean => {
-    if (isEntryBlocked(blocklistRef.current, { uid: c.uid })) return true;
+    if (isEntryBlocked(blocklistRef.current, { uid: c.uid, dhash: c.thumbDhash })) {
+      return true;
+    }
     const autoFiltered = autoFilteredEntitiesRef.current;
     if (autoFiltered.size === 0) return false;
     const keys = extractEntityKeysFromCandidate(c);
@@ -1163,6 +1191,40 @@ export function CuratorView({
         });
 
         if (signal.aborted || searchGenRef.current !== gen) return;
+
+        // Opt-in Phase 5A: On-Device WebGPU/WASM AI Vision for stripped-JPEG detection
+        const mlPrefs = loadMlPrefs();
+        if (mlPrefs.aiVisionEnabled && !report.rejected) {
+          try {
+            const mlAi = await classifyBlobWithMl(blob, {
+              modelMode: mlPrefs.modelMode,
+            });
+            if (signal.aborted || searchGenRef.current !== gen) return;
+            report.mlAi = mlAi;
+            const mlVerdict = evaluateMlAiVerdict(mlAi, {
+              hasVerifiedCameraExif: Boolean(
+                report.forensics?.camera || cand.provenance?.camera
+              ),
+              isPreAiEra: Boolean(
+                report.forensics?.isPreAiExif || cand.provenance?.isPreAiEra
+              ),
+            });
+            if (mlVerdict.autoReject) {
+              report.rejected = true;
+              report.verdict = "rejected";
+              report.rejectedByGate = "ml_ai";
+              report.rejectReason =
+                mlVerdict.note || "ML Vision detected likely AI generation";
+            } else if (mlVerdict.caution && report.verdict !== "rejected") {
+              report.verdict = "caution";
+              if (mlVerdict.note) {
+                report.hygieneNotes = [...(report.hygieneNotes || []), mlVerdict.note];
+              }
+            }
+          } catch {
+            // Non-fatal: keep heuristic/forensic verdict if ML worker fails
+          }
+        }
 
         // Persist JSON QualityReport ONLY (never Blobs, and never context-dependent tone/resolution rejections!)
         if (!isContextDependentRejection(report)) {
@@ -1925,7 +1987,7 @@ export function CuratorView({
             mixNetworkPageOffsetRef.current = pageOffset;
 
             const remainingBuffered = opts.append ? poolBufferRef.current.splice(0) : [];
-            const interleaved = [
+            const rawInterleaved = [
               ...remainingBuffered,
               ...interleaveWeightedSlots(streams),
             ].filter(
@@ -1933,6 +1995,16 @@ export function CuratorView({
                 arr.findIndex((x) => x.uid === c.uid) === idx &&
                 !existingUids.has(c.uid) &&
                 !isCandidatePreBlocked(c)
+            );
+            const existingHashes = opts.append
+              ? cardsRef.current.map((x) => ({
+                  fullDhash: x.report?.dhash ?? x.candidate.thumbDhash,
+                  centerDhash: x.candidate.thumbCenterDhash,
+                }))
+              : [];
+            const interleaved = deduplicateCandidatesPerceptually(
+              rawInterleaved,
+              existingHashes
             );
 
             const ordered = opts.append
@@ -2094,6 +2166,18 @@ export function CuratorView({
 
         if (searchGenRef.current !== gen) return;
 
+        // Deduplicate exact re-uploads & slightly cropped variants against already-loaded cards
+        const existingCardHashes = opts.append
+          ? cardsRef.current.map((x) => ({
+              fullDhash: x.report?.dhash ?? x.candidate.thumbDhash,
+              centerDhash: x.candidate.thumbCenterDhash,
+            }))
+          : [];
+        mergedCandidates = deduplicateCandidatesPerceptually(
+          mergedCandidates,
+          existingCardHashes
+        );
+
         if (nextKeyed) setKeyedAvailable(nextKeyed);
         setHasMore(nextHasMore);
         setPage(effectivePage);
@@ -2117,6 +2201,66 @@ export function CuratorView({
         // Hydrate from L1b audit_cache immediately & queue initial verified-first wave (zero gap before setLoading(false))
         if (opts.strict && mergedCandidates.length > 0) {
           void hydrateAndQueueBatch(mergedCandidates, gen, vp, opts.append);
+        }
+
+        // Opt-in Phase 5B: Non-blocking Crowd Technical Consensus enrichment (0 calls when disabled/unconfigured)
+        if (isCrowdShieldEnabled() && mergedCandidates.length > 0) {
+          const uids = mergedCandidates.map((c) => c.uid);
+          const entities = Array.from(
+            new Set(
+              mergedCandidates.flatMap((c) =>
+                extractEntityKeysFromCandidate(c).map((k) => k.entityKey)
+              )
+            )
+          ).slice(0, 30);
+          const exifUids = mergedCandidates
+            .filter((c) => Boolean(c.provenance?.camera))
+            .map((c) => c.uid);
+
+          void fetchCrowdConsensusBatch({ uids, entities, exifUids }).then((signals) => {
+            if (searchGenRef.current !== gen || Object.keys(signals).length === 0) return;
+            setCards((prev) =>
+              prev.map((card) => {
+                const uidSig = signals[`uid:${card.candidate.uid}`];
+                const entKeys = extractEntityKeysFromCandidate(card.candidate);
+                const entSig = entKeys
+                  .map((k) => signals[`entity:${k.entityKey}`])
+                  .find((s) => s && (s.crowdAutoFilter || s.crowdAutoCaution));
+                const activeSig =
+                  uidSig && (uidSig.crowdAutoFilter || uidSig.crowdAutoCaution)
+                    ? uidSig
+                    : entSig;
+                if (!activeSig) return card;
+
+                const nextAdj = {
+                  ...(card.learningAdj ?? {
+                    calibratedTechScore: card.report?.humanQualityScore ?? card.candidate.preScore,
+                    tasteDelta: 0,
+                    finalRankScore: card.candidate.preScore,
+                    entityRisk: 0,
+                    entityAutoReject: false,
+                    activeUncertainty: 0,
+                  }),
+                  crowdSignal: activeSig,
+                };
+                if (activeSig.crowdAutoFilter && !card.userRestored) {
+                  return {
+                    ...card,
+                    status: "rejected",
+                    learningAdj: nextAdj,
+                    rejectReason:
+                      activeSig.label || "Filtered by community AI consensus",
+                  };
+                }
+                return {
+                  ...card,
+                  status:
+                    card.status === "verified" ? "caution" : card.status,
+                  learningAdj: nextAdj,
+                };
+              })
+            );
+          });
         }
       } catch (err) {
         if (signal.aborted) return;
@@ -3376,6 +3520,25 @@ export function CuratorView({
           zoom1to1Ms,
         }).then(onFeedbackRecorded);
         emitPairwiseForWinner(item);
+
+        // Opt-in Phase 5A: Index DINOv2-small 384-dim visual embedding for saved wallpapers
+        if (loadMlPrefs().dinoEnabled) {
+          const cached = blobLruRef.current.get(item.candidate.uid)?.blob;
+          if (cached || isDirectCorsUrl(item.candidate.url)) {
+            void (cached ? Promise.resolve(cached) : fetchCandidateBlob(item.candidate.url))
+              .then((b) => extractDinoEmbeddingFromBlob(b))
+              .then((emb) =>
+                saveMlEmbedding({
+                  uid: item.candidate.uid,
+                  modelId: emb.modelId,
+                  vector: emb.vector,
+                  mlAi: item.report?.mlAi,
+                  updatedAt: Date.now(),
+                })
+              )
+              .catch(() => {});
+          }
+        }
       }
     },
     [
@@ -3400,8 +3563,120 @@ export function CuratorView({
         onNotify("Saved to your taste profile");
       });
       emitPairwiseForWinner(item);
+
+      if (isCrowdShieldEnabled()) {
+        const entityKeys = extractEntityKeysFromCandidate(item.candidate)
+          .filter((k) => k.kind === "uploader" || k.kind === "domain")
+          .map((k) => k.entityKey);
+        void submitCrowdTechnicalVote({
+          uid: item.candidate.uid,
+          entityKeys,
+          kind: "clean",
+          hasVerifiedExif: Boolean(
+            item.report?.forensics?.camera || item.candidate.provenance?.camera
+          ),
+        });
+      }
+
+      if (loadMlPrefs().dinoEnabled) {
+        const cached = blobLruRef.current.get(item.candidate.uid)?.blob;
+        if (cached || isDirectCorsUrl(item.candidate.url)) {
+          void (cached ? Promise.resolve(cached) : fetchCandidateBlob(item.candidate.url))
+            .then((b) => extractDinoEmbeddingFromBlob(b))
+            .then((emb) =>
+              saveMlEmbedding({
+                uid: item.candidate.uid,
+                modelId: emb.modelId,
+                vector: emb.vector,
+                mlAi: item.report?.mlAi,
+                updatedAt: Date.now(),
+              })
+            )
+            .catch(() => {});
+        }
+      }
     },
     [activeSearchQuery, emitPairwiseForWinner, onFeedbackRecorded, onNotify]
+  );
+
+  const handleScanWithMl = useCallback(
+    async (item: CuratedCardItem) => {
+      const uid = item.candidate.uid;
+      setMlScanningUid(uid);
+      try {
+        const mlPrefs = loadMlPrefs();
+        const cached = blobLruRef.current.get(uid)?.blob;
+        const blob = cached ?? (await fetchCandidateBlob(item.candidate.url));
+        const mlAi = await classifyBlobWithMl(blob, {
+          modelMode: mlPrefs.modelMode,
+        });
+        const mlVerdict = evaluateMlAiVerdict(mlAi, {
+          hasVerifiedCameraExif: Boolean(
+            item.report?.forensics?.camera || item.candidate.provenance?.camera
+          ),
+          isPreAiEra: Boolean(
+            item.report?.forensics?.isPreAiExif || item.candidate.provenance?.isPreAiEra
+          ),
+        });
+
+        setCards((prev) =>
+          prev.map((c) => {
+            if (c.candidate.uid !== uid) return c;
+            if (!c.report) {
+              return {
+                ...c,
+                mlAi,
+                status: mlVerdict.caution || mlVerdict.autoReject ? "caution" : c.status,
+              };
+            }
+            const nextReport: QualityReport = {
+              ...c.report,
+              mlAi,
+              ...(mlVerdict.autoReject
+                ? {
+                    verdict: "caution",
+                    hygieneNotes: [
+                      ...(c.report.hygieneNotes || []),
+                      mlVerdict.note || "ML Vision detected likely synthetic generation",
+                    ],
+                  }
+                : {}),
+            };
+            void saveCachedAuditReport(uid, nextReport);
+            return {
+              ...c,
+              mlAi,
+              report: nextReport,
+              status:
+                mlVerdict.autoReject || mlVerdict.caution ? "caution" : c.status,
+            };
+          })
+        );
+
+        void saveMlEmbedding({
+          uid,
+          modelId: mlAi.modelId,
+          vector: [],
+          mlAi,
+          updatedAt: Date.now(),
+        }).catch(() => {});
+
+        onNotify(
+          mlAi.aiProbability >= 0.65
+            ? `AI Vision: likely synthetic (${Math.round(mlAi.aiProbability * 100)}%) · ${mlAi.device.toUpperCase()}`
+            : `AI Vision: authentic (${Math.round(mlAi.realProbability * 100)}%) · ${mlAi.device.toUpperCase()}`
+        );
+      } catch (err) {
+        onNotify(
+          err instanceof Error
+            ? `AI Vision scan failed: ${err.message}`
+            : "AI Vision scan failed"
+        );
+      } finally {
+        setMlScanningUid((cur) => (cur === uid ? null : cur));
+      }
+    },
+    [onNotify]
   );
 
   const handleRestoreRejected = useCallback(
@@ -3461,7 +3736,7 @@ export function CuratorView({
       }).then((ev) => {
         onFeedbackRecorded();
         onBlock(item.candidate, {
-          dhash: item.report?.dhash,
+          dhash: item.report?.dhash ?? item.candidate.thumbDhash,
           reason,
           feedbackEventId: ev.id,
           onUpgradeReason: (upgradedReason) => {
@@ -3469,9 +3744,46 @@ export function CuratorView({
               onFeedbackRecorded();
               onNotify("Taste filter updated");
             });
+            if (
+              isCrowdShieldEnabled() &&
+              (upgradedReason === "ai_slop" ||
+                upgradedReason === "blurry_upscaled" ||
+                upgradedReason === "compression_artifacts")
+            ) {
+              const entityKeys = extractEntityKeysFromCandidate(item.candidate)
+                .filter((k) => k.kind === "uploader" || k.kind === "domain")
+                .map((k) => k.entityKey);
+              void submitCrowdTechnicalVote({
+                uid: item.candidate.uid,
+                entityKeys,
+                kind: upgradedReason,
+                hasVerifiedExif: Boolean(
+                  item.report?.forensics?.camera || item.candidate.provenance?.camera
+                ),
+              });
+            }
           },
         });
       });
+
+      if (
+        isCrowdShieldEnabled() &&
+        (reason === "ai_slop" ||
+          reason === "blurry_upscaled" ||
+          reason === "compression_artifacts")
+      ) {
+        const entityKeys = extractEntityKeysFromCandidate(item.candidate)
+          .filter((k) => k.kind === "uploader" || k.kind === "domain")
+          .map((k) => k.entityKey);
+        void submitCrowdTechnicalVote({
+          uid: item.candidate.uid,
+          entityKeys,
+          kind: reason,
+          hasVerifiedExif: Boolean(
+            item.report?.forensics?.camera || item.candidate.provenance?.camera
+          ),
+        });
+      }
     },
     [activeSearchQuery, onBlock, onFeedbackRecorded, onNotify, visibleCards]
   );
@@ -4064,6 +4376,7 @@ export function CuratorView({
           item={lightboxItem}
           isPinned={pinnedUids.has(lightboxItem.candidate.uid)}
           downloading={downloadingUid === lightboxItem.candidate.uid}
+          mlScanning={mlScanningUid === lightboxItem.candidate.uid}
           hasPrev={lightboxIdx > 0}
           hasNext={lightboxIdx >= 0 && lightboxIdx < visibleCards.length - 1}
           onPrev={() => {
@@ -4129,6 +4442,10 @@ export function CuratorView({
               )
             );
             window.setTimeout(() => enqueueUid(it.candidate.uid, true), 10);
+          }}
+          onScanWithMl={(it) => {
+            lightboxEngagedUidsRef.current.add(it.candidate.uid);
+            void handleScanWithMl(it);
           }}
           onMoreLikeThis={(it) => {
             lightboxEngagedUidsRef.current.add(it.candidate.uid);

@@ -35,10 +35,14 @@ import {
   buildWallhavenQueryString,
   clearDiscoveryCache,
   clearWallhavenMetaCache,
+  collectBlenderArtistsCandidates,
   collectClevelandCandidates,
+  collectEsaCandidates,
+  collectFlickrCandidates,
   collectKonachanCandidates,
   collectNasaCandidates,
   collectPexelsCandidates,
+  collectPixabayCandidates,
   collectUnsplashCandidates,
   collectWikimediaCandidates,
   computeWallhavenAuditBudget,
@@ -51,6 +55,7 @@ import {
   interleaveRoundRobin,
   isKonachanInCooldown,
   isPexelsInCooldown,
+  isPixabayInCooldown,
   isUnsplashInCooldown,
   isWikimediaInCooldown,
   oklabPreScoreSwatches,
@@ -84,6 +89,13 @@ describe("filters: isAllowedProxyUrl", () => {
       "https://openaccess-cdn.clevelandart.org/1916.1034/1916.1034_print.jpg",
       "https://konachan.net/image/abc123/Konachan.com%20-%2012345.jpg",
       "https://konachan.com/image/abc123/Konachan.com%20-%2012345.png",
+      "https://cdn.esawebb.org/archives/images/large/weic2623a.jpg",
+      "https://cdn.esahubble.org/archives/images/large/heic2501a.jpg",
+      "https://cdn.eso.org/images/large/eso2616d.jpg",
+      "https://blenderartists.org/uploads/default/original/4X/a/b/c/render.jpeg",
+      "https://cdn.pixabay.com/photo/2025/01/01/12/00/mountain-123456.jpg",
+      "https://pixabay.com/get/g1234567890_1920.jpg",
+      "https://live.staticflickr.com/65535/53123456789_abc_o.jpg",
     ];
     for (const raw of allowed) {
       const res = isAllowedProxyUrl(raw);
@@ -2840,6 +2852,12 @@ describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, an
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
+      if (url.includes("blenderartists.org/c/artwork/finished-projects/18/l/top.json")) {
+        return new Response(JSON.stringify({ topic_list: { topics: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
       return new Response("Not Found", { status: 404 });
     });
 
@@ -2849,7 +2867,7 @@ describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, an
     });
 
     expect(res.resolvedMediaProfile).toBe("digital");
-    expect(res.enabledProviders).toEqual(["wallhaven"]);
+    expect(res.enabledProviders).toEqual(["wallhaven", "blenderartists"]);
     expect(requestedUrls.some((u) => u.includes("commons.wikimedia.org"))).toBe(false);
     const whUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search"))!;
     expect(new URL(whUrl).searchParams.get("q")).toContain("3d abstract");
@@ -4181,6 +4199,9 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
       "https://upload.wikimedia.org/wikipedia/commons/a/aa/Mountain.png",
       "https://openaccess-cdn.clevelandart.org/1916.1034/1916.1034_print.png",
       "https://images-assets.nasa.gov/image/PIA25000/PIA25000~orig.png",
+      "https://cdn.esawebb.org/archives/images/large/weic2623a.png",
+      "https://cdn.esahubble.org/archives/images/large/heic2501a.png",
+      "https://cdn.eso.org/images/large/eso2616d.png",
     ];
     for (const target of publicHosts) {
       const res = await proxyGet(
@@ -4199,6 +4220,10 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
       "https://konachan.com/image/abc123/Konachan.com%20-%2012345.png",
       "https://w.wallhaven.cc/full/ab/wallhaven-ab1234.png",
       "https://th.wallhaven.cc/lg/ab/ab1234.png",
+      "https://blenderartists.org/uploads/default/original/4X/a/b/c/render.png",
+      "https://cdn.pixabay.com/photo/2025/01/01/12/00/mountain.png",
+      "https://pixabay.com/get/g123456.png",
+      "https://live.staticflickr.com/65535/53123456789_abc_o.png",
     ];
     for (const target of privateNoStoreHosts) {
       const res = await proxyGet(
@@ -4424,21 +4449,40 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
     }
   });
 
-  it("directCors allows only the 4 verified open-CORS hosts, excludes w.wallhaven.cc & non-CORS hosts, and never falls back to /api/proxy on upstream HTTP 404/429", async () => {
-    expect(DIRECT_CORS_HOSTS.size).toBe(4);
+  it("directCors allows all 11 verified open-CORS hosts (including ESA, Blender Artists, Pixabay & Flickr), excludes w.wallhaven.cc & non-CORS hosts, and never falls back to /api/proxy on upstream HTTP 404/429", async () => {
+    expect(DIRECT_CORS_HOSTS.size).toBe(11);
     expect(DIRECT_CORS_HOSTS.has("upload.wikimedia.org")).toBe(true);
     expect(DIRECT_CORS_HOSTS.has("images-assets.nasa.gov")).toBe(true);
     expect(DIRECT_CORS_HOSTS.has("images.unsplash.com")).toBe(true);
     expect(DIRECT_CORS_HOSTS.has("images.pexels.com")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("cdn.esawebb.org")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("cdn.esahubble.org")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("cdn.eso.org")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("blenderartists.org")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("cdn.pixabay.com")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("pixabay.com")).toBe(true);
+    expect(DIRECT_CORS_HOSTS.has("live.staticflickr.com")).toBe(true);
     expect(DIRECT_CORS_HOSTS.has("w.wallhaven.cc")).toBe(false);
     expect(DIRECT_CORS_HOSTS.has("openaccess-cdn.clevelandart.org")).toBe(false);
     expect(DIRECT_CORS_HOSTS.has("konachan.net")).toBe(false);
     expect(DIRECT_CORS_HOSTS.has("konachan.com")).toBe(false);
 
     const wikiUrl = "https://upload.wikimedia.org/wikipedia/commons/a/aa/Mountain.png";
+    const esaUrl = "https://cdn.esawebb.org/archives/images/large/weic2623a.jpg";
+    const hubbleUrl = "https://cdn.esahubble.org/archives/images/large/heic2501a.jpg";
+    const esoUrl = "https://cdn.eso.org/images/large/eso2616d.jpg";
+    const blenderUrl = "https://blenderartists.org/uploads/default/original/4X/a/b/c/render.jpeg";
+    const pixabayUrl = "https://cdn.pixabay.com/photo/2025/01/01/12/00/mountain.jpg";
+    const flickrUrl = "https://live.staticflickr.com/65535/53123456789_abc_o.jpg";
     const whUrl = "https://w.wallhaven.cc/full/ab/wallhaven-ab1234.jpg";
 
     expect(isDirectCorsUrl(wikiUrl)).toBe(true);
+    expect(isDirectCorsUrl(esaUrl)).toBe(true);
+    expect(isDirectCorsUrl(hubbleUrl)).toBe(true);
+    expect(isDirectCorsUrl(esoUrl)).toBe(true);
+    expect(isDirectCorsUrl(blenderUrl)).toBe(true);
+    expect(isDirectCorsUrl(pixabayUrl)).toBe(true);
+    expect(isDirectCorsUrl(flickrUrl)).toBe(true);
     expect(
       isDirectCorsUrl("http://upload.wikimedia.org/wikipedia/commons/a/aa/Mountain.png"),
     ).toBe(false);
@@ -4555,5 +4599,792 @@ describe("API compliance: attribution metadata, UTM, headers, pacing, governors 
     expect(items[0].uid).toBe("kn-777001");
     expect(items[0].url).toBe("https://konachan.net/jpeg/a1/Konachan.com%20-%20777001.jpg");
     expect(items[0].fileSize).toBe(2_400_000);
+  });
+});
+
+describe("Provider 8: ESA Webb, ESA Hubble & ESO Observatories (Direct-CORS CC BY 4.0)", () => {
+  const MOCK_WEBB_RSS = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESA/Webb Images</title>
+  <item>
+    <title><![CDATA[Webb Captures Carina Nebula &amp; Cosmic Cliffs]]></title>
+    <link>https://esawebb.org/images/weic2623a/</link>
+    <pubDate>Tue, 18 Mar 2026 14:00:00 +0000</pubDate>
+    <description><![CDATA[<p>Infrared view of a massive star-forming nebula captured by JWST NIRCam.</p>]]></description>
+  </item>
+  <item>
+    <title>Transmission Spectrum of Exoplanet WASP-39 b (Chart)</title>
+    <link>https://esawebb.org/images/weic2623b/</link>
+    <pubDate>Mon, 17 Mar 2026 12:00:00 +0000</pubDate>
+    <description>Graph comparing atmospheric spectra.</description>
+  </item>
+  <item>
+    <title>Carina Nebula Compass Image (Annotated)</title>
+    <link>https://esawebb.org/images/weic2623c/</link>
+    <pubDate>Sun, 16 Mar 2026 12:00:00 +0000</pubDate>
+    <description>Annotated compass orientation reference.</description>
+  </item>
+  <item>
+    <title>Deep Spiral Galaxy NGC 628</title>
+    <link>https://esawebb.org/images/weic2620a/</link>
+    <pubDate>Fri, 14 Mar 2026 10:00:00 +0000</pubDate>
+    <description>Dust filaments inside a grand-design spiral galaxy.</description>
+  </item>
+</channel></rss>`;
+
+  const MOCK_HUBBLE_RSS = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESA/Hubble Images</title>
+  <item>
+    <title>Orion Nebula Pillars in Visible Light</title>
+    <link>https://esahubble.org/images/heic2501a/</link>
+    <pubDate>Thu, 19 Mar 2026 09:00:00 +0000</pubDate>
+    <description>Towering clouds of gas and newborn stars in the Orion Nebula.</description>
+  </item>
+  <item>
+    <title>Infographic: Hubble Mirror Diagram</title>
+    <link>https://esahubble.org/images/heic2501b/</link>
+    <pubDate>Wed, 18 Mar 2026 09:00:00 +0000</pubDate>
+    <description>Diagram explaining the primary mirror optics.</description>
+  </item>
+</channel></rss>`;
+
+  const MOCK_ESO_RSS = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESO Images</title>
+  <item>
+    <title>Milky Way Arch Over Paranal Observatory</title>
+    <link>https://www.eso.org/public/images/eso2616d/</link>
+    <pubDate>Fri, 20 Mar 2026 16:00:00 +0000</pubDate>
+    <description>The glowing Milky Way rises above the Very Large Telescope in the Atacama desert.</description>
+  </item>
+  <item>
+    <title>Artist&#39;s Impression of a Binary Quasar</title>
+    <link>https://www.eso.org/public/images/eso2616e/</link>
+    <pubDate>Thu, 19 Mar 2026 16:00:00 +0000</pubDate>
+    <description>An artist's impression showing two black holes.</description>
+  </item>
+  <item>
+    <title>Lagoon Nebula Glowing Clouds</title>
+    <link>https://www.eso.org/public/images/eso2610a/</link>
+    <pubDate>Tue, 10 Mar 2026 12:00:00 +0000</pubDate>
+    <description>VLT wide-field view of cosmic dust and starbirth.</description>
+  </item>
+</channel></rss>`;
+
+  const installMockEsaFeeds = (opts?: { failHubble?: boolean }) => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === "https://esawebb.org/images/feed/") {
+        return new Response(MOCK_WEBB_RSS, {
+          status: 200,
+          headers: { "content-type": "application/rss+xml" },
+        });
+      }
+      if (url === "https://esahubble.org/images/feed/") {
+        if (opts?.failHubble) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+        return new Response(MOCK_HUBBLE_RSS, {
+          status: 200,
+          headers: { "content-type": "application/rss+xml" },
+        });
+      }
+      if (url === "https://www.eso.org/public/images/feed/") {
+        return new Response(MOCK_ESO_RSS, {
+          status: 200,
+          headers: { "content-type": "application/rss+xml" },
+        });
+      }
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(JSON.stringify({ query: { pages: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("images-api.nasa.gov/search")) {
+        return new Response(JSON.stringify({ collection: { items: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+    return requestedUrls;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+  });
+
+  it("parses ESA/Webb, ESA/Hubble & ESO RSS XML, filters diagrams/charts/spectra/annotated/impressions, and emits verified direct-CORS URLs", async () => {
+    const requestedUrls = installMockEsaFeeds();
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+
+    const items = await collectEsaCandidates({ query: "" }, 12, undefined, stats);
+    expect(requestedUrls).toHaveLength(3);
+    // 9 total items across 3 feeds: 4 filtered (spectrum/chart, compass/annotated, infographic/diagram, artist's impression) -> 5 clean photos
+    expect(stats.totalScanned).toBe(9);
+    expect(stats.nonWallpaper).toBe(4);
+    expect(items).toHaveLength(5);
+
+    const webb = items.find((c) => c.uid === "esa-webb-weic2623a")!;
+    expect(webb).toBeDefined();
+    expect(webb.title).toBe("Webb Captures Carina Nebula & Cosmic Cliffs");
+    expect(webb.provider).toBe("esa");
+    expect(webb.url).toBe("https://cdn.esawebb.org/archives/images/large/weic2623a.jpg");
+    expect(webb.thumbUrl).toBe("https://cdn.esawebb.org/archives/images/screen/weic2623a.jpg");
+    expect(webb.resolutionHint).toBe("4K+ Space");
+    expect(webb.license).toBe("CC BY 4.0");
+    expect(webb.licenseUrl).toBe("https://creativecommons.org/licenses/by/4.0/");
+    expect(webb.attribution).toBe("ESA/Webb, NASA & CSA");
+    expect(webb.sourceUrl).toBe("https://esawebb.org/images/weic2623a/");
+    expect(webb.provenance).toEqual({
+      createdYear: 2026,
+      isPreAiEra: false,
+      isHumanJuried: true,
+      providerCategory: "space",
+      detectedProfile: "photo",
+    });
+
+    const hubble = items.find((c) => c.uid === "esa-hubble-heic2501a")!;
+    expect(hubble.url).toBe("https://cdn.esahubble.org/archives/images/large/heic2501a.jpg");
+    expect(hubble.thumbUrl).toBe("https://cdn.esahubble.org/archives/images/screen/heic2501a.jpg");
+    expect(hubble.attribution).toBe("ESA/Hubble & NASA");
+
+    const eso = items.find((c) => c.uid === "esa-eso-eso2616d")!;
+    expect(eso.url).toBe("https://cdn.eso.org/images/large/eso2616d.jpg");
+    expect(eso.thumbUrl).toBe("https://cdn.eso.org/images/screen/eso2616d.jpg");
+    expect(eso.attribution).toBe("ESO");
+
+    // 30-min in-memory RSS feed cache serves repeat queries with 0 extra network requests
+    const cachedSecond = await collectEsaCandidates({ query: "webb nebula" }, 12);
+    expect(requestedUrls).toHaveLength(3);
+    expect(cachedSecond[0].uid).toBe("esa-webb-weic2623a");
+    expect(cachedSecond.map((c) => c.uid)).toContain("esa-hubble-heic2501a");
+    expect(cachedSecond.map((c) => c.uid)).toContain("esa-eso-eso2610a");
+
+    // Agency + phrase matching ("eso paranal", "milky way") ranks ESO Paranal Milky Way #1
+    const paranal = await collectEsaCandidates({ query: "eso paranal" }, 12);
+    expect(paranal[0].uid).toBe("esa-eso-eso2616d");
+    expect(paranal.every((c) => c.uid.startsWith("esa-eso-"))).toBe(true);
+
+    const milkyWay = await collectEsaCandidates({ query: "milky way" }, 12);
+    expect(milkyWay.map((c) => c.uid)).toEqual(["esa-eso-eso2616d"]);
+
+    // Unrelated specific planet not in recent RSS returns empty cleanly (no off-topic galaxies)
+    const saturn = await collectEsaCandidates({ query: "saturn rings" }, 12);
+    expect(saturn).toEqual([]);
+
+    // Pagination slices cleanly without overlap
+    const p1 = await collectEsaCandidates({ query: "", page: 1 }, 2);
+    const p2 = await collectEsaCandidates({ query: "", page: 2 }, 2);
+    expect(p1).toHaveLength(2);
+    expect(p2).toHaveLength(2);
+    expect(p1.map((c) => c.uid).some((id) => p2.some((c) => c.uid === id))).toBe(false);
+
+    // clearDiscoveryCache() clears the ESA feed cache so next call fetches upstream again
+    clearDiscoveryCache();
+    await collectEsaCandidates({ query: "" }, 12);
+    expect(requestedUrls).toHaveLength(6);
+  });
+
+  it("degrades gracefully when one ESA/ESO feed fails and routes cleanly through discoverWallpapers & GET /api/discover", async () => {
+    const requestedUrls = installMockEsaFeeds({ failHubble: true });
+
+    // 1. Partial feed outage (Hubble 503) still returns Webb + ESO candidates cleanly
+    const partial = await collectEsaCandidates({ query: "deep space nebula" }, 12);
+    expect(partial.some((c) => c.uid === "esa-webb-weic2623a")).toBe(true);
+    expect(partial.some((c) => c.uid === "esa-eso-eso2610a")).toBe(true);
+    expect(partial.some((c) => c.uid.startsWith("esa-hubble-"))).toBe(false);
+
+    // 2. Non-space query skips ESA completely in discoverWallpapers
+    clearDiscoveryCache();
+    requestedUrls.length = 0;
+    const forestRes = await discoverWallpapers({
+      query: "misty forest",
+      limit: 12,
+    });
+    expect(forestRes.enabledProviders).not.toContain("esa");
+    expect(requestedUrls.some((u) => u.includes("esawebb.org") || u.includes("eso.org"))).toBe(
+      false,
+    );
+
+    // 3. Space query automatically invokes ESA alongside NASA/Wallhaven/Wikimedia
+    clearDiscoveryCache();
+    requestedUrls.length = 0;
+    const spaceRes = await discoverWallpapers({
+      query: "webb nebula",
+      limit: 12,
+    });
+    expect(spaceRes.enabledProviders).toContain("esa");
+    expect(spaceRes.enabledProviders).toContain("nasa");
+    expect(spaceRes.candidates.some((c) => c.provider === "esa")).toBe(true);
+
+    // 4. Explicit GET /api/discover?sources=esa works with an empty query
+    clearDiscoveryCache();
+    const apiRes = await discoverGet(new NextRequest("http://localhost/api/discover?sources=esa"));
+    expect(apiRes.status).toBe(200);
+    const apiJson = await apiRes.json();
+    expect(apiJson.enabledProviders).toEqual(["esa"]);
+    expect(apiJson.candidates.length).toBeGreaterThanOrEqual(4);
+    expect(apiJson.candidates.every((c: DiscoveryCandidate) => c.provider === "esa")).toBe(true);
+  });
+});
+
+describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digital Search Routing", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+  });
+
+  it("collectBlenderArtistsCandidates parses Discourse top/search + HTML lightboxes, picks largest matching render, filters AI/small renders, and caches topics", async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.includes("blenderartists.org/c/artwork/finished-projects/18/l/top.json")) {
+        return new Response(
+          JSON.stringify({
+            topic_list: {
+              topics: [
+                {
+                  id: 150001,
+                  title: "Obsidian Glass Monolith",
+                  slug: "obsidian-glass-monolith",
+                  image_url:
+                    "https://blenderartists.org/uploads/default/optimized/4X/1/2/3/mono_thumb.jpeg",
+                  like_count: 240,
+                  created_at: "2025-11-01T12:00:00.000Z",
+                },
+                {
+                  id: 150002,
+                  title: "Midjourney AI Generated Castle",
+                  slug: "midjourney-ai-castle",
+                  like_count: 50,
+                  created_at: "2025-11-02T12:00:00.000Z",
+                },
+                {
+                  id: 150003,
+                  title: "Low Res Clay Viewport Study",
+                  slug: "low-res-clay",
+                  like_count: 80,
+                  created_at: "2025-11-03T12:00:00.000Z",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("blenderartists.org/search.json")) {
+        return new Response(
+          JSON.stringify({
+            topics: [
+              {
+                id: 150099,
+                title: "Brutalist Orbital Monolith",
+                slug: "brutalist-orbital-monolith",
+                like_count: 190,
+                created_at: "2026-01-15T09:00:00.000Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/t/150001.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 150001,
+            title: "Obsidian Glass Monolith",
+            slug: "obsidian-glass-monolith",
+            like_count: 240,
+            post_stream: {
+              posts: [
+                {
+                  username: "maya_3d",
+                  name: "Maya Lind",
+                  created_at: "2025-11-01T12:00:00.000Z",
+                  cooked: `
+                    <div class="lightbox-wrapper">
+                      <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/1/2/3/small_preview.jpeg">
+                        <img src="https://blenderartists.org/uploads/default/optimized/4X/1/2/3/small_preview_2_690x388.jpeg" />
+                        <span class="informations">1920×1080 620 KB</span>
+                      </a>
+                    </div>
+                    <div class="lightbox-wrapper">
+                      <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/1/2/3/monolith_4k.jpeg">
+                        <img src="https://blenderartists.org/uploads/default/optimized/4X/1/2/3/monolith_4k_2_690x388.jpeg" />
+                        <span class="informations">3840×2160 3.2 MB</span>
+                      </a>
+                    </div>
+                  `,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/t/150003.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 150003,
+            title: "Low Res Clay Viewport Study",
+            slug: "low-res-clay",
+            like_count: 80,
+            post_stream: {
+              posts: [
+                {
+                  username: "clay_artist",
+                  created_at: "2025-11-03T12:00:00.000Z",
+                  cooked: `<a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/9/9/9/tiny.png"><span class="informations">1280×720 400 KB</span></a>`,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.endsWith("/t/150099.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 150099,
+            title: "Brutalist Orbital Monolith",
+            slug: "brutalist-orbital-monolith",
+            like_count: 190,
+            post_stream: {
+              posts: [
+                {
+                  username: "arch_cycles",
+                  name: "Soren Cycles",
+                  created_at: "2026-01-15T09:00:00.000Z",
+                  cooked: `<a class="lightbox" href="/uploads/default/original/4X/7/7/7/orbital_3k.png"><img src="/uploads/default/optimized/4X/7/7/7/orbital_thumb.jpeg" /><span class="informations">2880 x 1620 4.1 MB</span></a>`,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // 1. Empty query hits top.json?period=yearly&page=0, picks 3840x2160 render, blocks AI & low-res
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const topRes = await collectBlenderArtistsCandidates(
+      { query: "", aspectRatio: "16:9", minResolution: "4k" },
+      12,
+      undefined,
+      stats,
+    );
+    expect(requestedUrls[0]).toBe(
+      "https://blenderartists.org/c/artwork/finished-projects/18/l/top.json?period=yearly&page=0",
+    );
+    expect(topRes).toHaveLength(1);
+    expect(topRes[0].uid).toBe("ba-150001");
+    expect(topRes[0].provider).toBe("blenderartists");
+    expect(topRes[0].url).toBe(
+      "https://blenderartists.org/uploads/default/original/4X/1/2/3/monolith_4k.jpeg",
+    );
+    expect(topRes[0].thumbUrl).toBe(
+      "https://blenderartists.org/uploads/default/optimized/4X/1/2/3/monolith_4k_2_690x388.jpeg",
+    );
+    expect(topRes[0].width).toBe(3840);
+    expect(topRes[0].height).toBe(2160);
+    expect(topRes[0].attribution).toBe("Maya Lind");
+    expect(topRes[0].authorUrl).toBe("https://blenderartists.org/u/maya_3d");
+    expect(topRes[0].sourceUrl).toBe("https://blenderartists.org/t/obsidian-glass-monolith/150001");
+    expect(topRes[0].license).toBe("Artist Portfolio (Blender Artists)");
+    expect(topRes[0].provenance?.uploader).toBe("maya_3d");
+    expect(topRes[0].provenance?.createdYear).toBe(2025);
+    expect(topRes[0].provenance?.isHumanJuried).toBe(true);
+    expect(topRes[0].provenance?.detectedProfile).toBe("digital");
+    expect(stats.aiBlocked).toBe(1);
+    expect(stats.lowResOrDensity).toBe(1);
+
+    // 2. Repeat call hits 30-min top cache + topic LRU cache (0 new HTTP requests!)
+    const callsBeforeRepeat = requestedUrls.length;
+    const cachedTop = await collectBlenderArtistsCandidates({ query: "" }, 12);
+    expect(cachedTop).toHaveLength(1);
+    expect(requestedUrls.length).toBe(callsBeforeRepeat);
+
+    // 3. Specific search queries search.json with #artwork:finished-projects AND supplements from cached top matching "monolith"
+    const searchRes = await collectBlenderArtistsCandidates({ query: "monolith" }, 12);
+    expect(
+      requestedUrls.some(
+        (u) =>
+          u.includes("blenderartists.org/search.json") &&
+          u.includes("monolith") &&
+          u.includes("%23artwork%3Afinished-projects"),
+      ),
+    ).toBe(true);
+    expect(searchRes.map((c) => c.uid).sort()).toEqual(["ba-150001", "ba-150099"]);
+    const orbital = searchRes.find((c) => c.uid === "ba-150099")!;
+    expect(orbital.url).toBe("https://blenderartists.org/uploads/default/original/4X/7/7/7/orbital_3k.png");
+    expect(orbital.width).toBe(2880);
+    expect(orbital.height).toBe(1620);
+  });
+
+  it("collectPixabayCandidates filters resolution/aspect/AI, falls back from editors_choice when < 4 hits, handles digital/oled params, and respects 429 cooldown", async () => {
+    // Missing key or empty query -> []
+    expect(await collectPixabayCandidates({ query: "mountains" }, "")).toEqual([]);
+    expect(await collectPixabayCandidates({ query: "" }, "pxb-key")).toEqual([]);
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const sp = new URL(url).searchParams;
+      if (sp.get("editors_choice") === "true") {
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                id: 1001,
+                pageURL: "https://pixabay.com/illustrations/obsidian-prism-1001/",
+                tags: "obsidian, geometric, prism, abstract",
+                imageURL: "https://cdn.pixabay.com/photo/2025/05/01/obsidian-prism-1001.jpg",
+                webformatURL: "https://pixabay.com/get/obsidian_640.jpg",
+                imageWidth: 3840,
+                imageHeight: 2160,
+                imageSize: 2_800_000,
+                likes: 420,
+                user: "prism_maker",
+              },
+              {
+                id: 1002,
+                pageURL: "https://pixabay.com/illustrations/ai-gen-1002/",
+                tags: "ai generated, midjourney, abstract",
+                imageURL: "https://cdn.pixabay.com/photo/2025/05/01/ai-1002.jpg",
+                imageWidth: 3840,
+                imageHeight: 2160,
+                likes: 100,
+                user: "ai_spam",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      // Fallback pass without editors_choice
+      return new Response(
+        JSON.stringify({
+          hits: [
+            {
+              id: 1003,
+              pageURL: "https://pixabay.com/illustrations/dark-glass-1003/",
+              tags: "dark, glass, waves",
+              largeImageURL: "https://pixabay.com/get/dark_glass_1003.jpg",
+              imageWidth: 4096,
+              imageHeight: 2304,
+              imageSize: 3_100_000,
+              likes: 180,
+              user: "glass_craft",
+            },
+            {
+              id: 1004,
+              pageURL: "https://pixabay.com/illustrations/tiny-1004/",
+              tags: "abstract",
+              imageURL: "https://cdn.pixabay.com/photo/2025/05/01/tiny-1004.jpg",
+              imageWidth: 1920,
+              imageHeight: 1080,
+              likes: 50,
+              user: "small_res",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const items = await collectPixabayCandidates(
+      {
+        query: "obsidian glass",
+        mediaProfile: "digital",
+        tone: "oled",
+        aspectRatio: "16:9",
+        minResolution: "4k",
+      },
+      "test-pixabay-key",
+      12,
+      undefined,
+      stats,
+    );
+
+    expect(requestedUrls).toHaveLength(2);
+    const p1 = new URL(requestedUrls[0]).searchParams;
+    const p2 = new URL(requestedUrls[1]).searchParams;
+    expect(p1.get("image_type")).toBe("illustration");
+    expect(p1.get("colors")).toBe("black");
+    expect(p1.get("editors_choice")).toBe("true");
+    expect(p1.get("safesearch")).toBe("true");
+    expect(p2.get("editors_choice")).toBeNull();
+
+    expect(items.map((c) => c.uid)).toEqual(["pxb-1001", "pxb-1003"]);
+    expect(items[0].provider).toBe("pixabay");
+    expect(items[0].url).toBe("https://cdn.pixabay.com/photo/2025/05/01/obsidian-prism-1001.jpg");
+    expect(items[0].attribution).toBe("prism_maker");
+    expect(items[0].license).toBe("Pixabay Content License");
+    expect(items[0].licenseUrl).toBe("https://pixabay.com/service/license-summary/");
+    expect(stats.aiBlocked).toBe(1);
+    expect(stats.lowResOrDensity).toBe(1);
+
+    // HTTP 429 triggers Pixabay cooldown cleanly
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("Too Many Requests", { status: 429, headers: { "Retry-After": "60" } }),
+    );
+    expect(await collectPixabayCandidates({ query: "forest" }, "test-pixabay-key")).toEqual([]);
+    expect(isPixabayInCooldown()).toBe(true);
+  });
+
+  it("collectFlickrCandidates resolves url_o/url_k, enforces dimensions/aspect/AI checks, maps CC licenses, and detects pre-AI years", async () => {
+    expect(await collectFlickrCandidates({ query: "mountains" }, "")).toEqual([]);
+    expect(await collectFlickrCandidates({ query: "" }, "flk-key")).toEqual([]);
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          stat: "ok",
+          photos: {
+            photo: [
+              {
+                id: "53001",
+                owner: "998877@N01",
+                ownername: "Henrik Fjord",
+                title: "Lofoten Basalt Dusk",
+                license: "4",
+                tags: "lofoten norway dusk landscape",
+                datetaken: "2020-10-08 18:45:00",
+                url_o: "https://live.staticflickr.com/65535/53001_orig_o.jpg",
+                width_o: 5120,
+                height_o: 2880,
+                url_k: "https://live.staticflickr.com/65535/53001_k.jpg",
+                width_k: 2048,
+                height_k: 1152,
+                url_h: "https://live.staticflickr.com/65535/53001_h.jpg",
+              },
+              {
+                id: "53002",
+                owner: "112233@N02",
+                ownername: "Open Archive",
+                title: "Patagonia Granite Peak",
+                license: "9",
+                tags: "patagonia granite mountains",
+                datetaken: "2024-03-10 08:15:00",
+                url_o: "https://live.staticflickr.com/65535/53002_o.jpg",
+                width_o: 4000,
+                height_o: 2250,
+                url_h: "https://live.staticflickr.com/65535/53002_h.jpg",
+              },
+              {
+                id: "53003",
+                owner: "445566@N03",
+                ownername: "Bot Account",
+                title: "Alpine Peak",
+                license: "5",
+                tags: "stable_diffusion midjourney mountains",
+                datetaken: "2025-01-01 00:00:00",
+                url_o: "https://live.staticflickr.com/65535/53003_o.jpg",
+                width_o: 4096,
+                height_o: 2304,
+              },
+              {
+                id: "53004",
+                owner: "778899@N04",
+                ownername: "Small Upload",
+                title: "Small Mountain",
+                license: "10",
+                tags: "mountains",
+                url_k: "https://live.staticflickr.com/65535/53004_k.jpg",
+                width_k: 2048,
+                height_k: 1152,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const items = await collectFlickrCandidates(
+      { query: "lofoten mountains", aspectRatio: "16:9", minResolution: "4k" },
+      "test-flickr-key",
+      12,
+      undefined,
+      stats,
+    );
+
+    const sp = new URL(requestedUrls[0]).searchParams;
+    expect(sp.get("method")).toBe("flickr.photos.search");
+    expect(sp.get("license")).toBe("4,5,6,7,9,10");
+    expect(sp.get("content_type")).toBe("1");
+    expect(sp.get("safe_search")).toBe("1");
+
+    expect(items.map((c) => c.uid)).toEqual(["flk-53001", "flk-53002"]);
+    expect(items[0].provider).toBe("flickr");
+    expect(items[0].url).toBe("https://live.staticflickr.com/65535/53001_orig_o.jpg");
+    expect(items[0].thumbUrl).toBe("https://live.staticflickr.com/65535/53001_h.jpg");
+    expect(items[0].license).toBe("CC BY 2.0");
+    expect(items[0].licenseUrl).toBe("https://creativecommons.org/licenses/by/2.0/");
+    expect(items[0].attribution).toBe("Henrik Fjord");
+    expect(items[0].authorUrl).toBe("https://www.flickr.com/photos/998877%40N01/");
+    expect(items[0].sourceUrl).toBe("https://www.flickr.com/photos/998877%40N01/53001");
+    expect(items[0].provenance?.createdYear).toBe(2020);
+    expect(items[0].provenance?.isPreAiEra).toBe(true);
+
+    expect(items[1].license).toBe("CC0 1.0");
+    expect(items[1].licenseUrl).toBe("https://creativecommons.org/publicdomain/zero/1.0/");
+    expect(items[1].provenance?.createdYear).toBe(2024);
+    expect(items[1].provenance?.isPreAiEra).toBe(false);
+    expect(stats.aiBlocked).toBe(1);
+    expect(stats.lowResOrDensity).toBe(1);
+  });
+
+  it("digital profile routes wallhaven + blenderartists + unsplash + pixabay on search and /api/discover?health=1 reports pixabay & flickr availability", async () => {
+    const prevUnsplash = process.env.UNSPLASH_ACCESS_KEY;
+    const prevPixabay = process.env.PIXABAY_API_KEY;
+    const prevFlickr = process.env.FLICKR_API_KEY;
+    process.env.UNSPLASH_ACCESS_KEY = "test-un-key";
+    process.env.PIXABAY_API_KEY = "test-pxb-key";
+    process.env.FLICKR_API_KEY = "test-flk-key";
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("blenderartists.org/search.json")) {
+        return new Response(
+          JSON.stringify({
+            topics: [
+              { id: 160001, title: "Glass Ribbon 3D", slug: "glass-ribbon-3d", like_count: 150 },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("blenderartists.org/c/artwork/finished-projects/18/l/top.json")) {
+        return new Response(JSON.stringify({ topic_list: { topics: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/t/160001.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 160001,
+            title: "Glass Ribbon 3D",
+            slug: "glass-ribbon-3d",
+            post_stream: {
+              posts: [
+                {
+                  username: "glass_3d",
+                  created_at: "2026-01-01T00:00:00.000Z",
+                  cooked: `<a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/g/g/g/ribbon.jpeg"><span class="informations">3840×2160 2.2 MB</span></a>`,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("api.unsplash.com/search/photos")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: "un3d1",
+                width: 4000,
+                height: 2250,
+                alt_description: "Abstract glass ribbon 3d render",
+                urls: { raw: "https://images.unsplash.com/photo-un3d1" },
+                links: { html: "https://unsplash.com/photos/un3d1" },
+                user: { name: "3D Lens", username: "3dlens" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("pixabay.com/api/")) {
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                id: 9090,
+                pageURL: "https://pixabay.com/illustrations/glass-ribbon-9090/",
+                tags: "glass, ribbon, 3d",
+                imageURL: "https://cdn.pixabay.com/photo/2026/01/01/ribbon-9090.jpg",
+                imageWidth: 3840,
+                imageHeight: 2160,
+                likes: 90,
+                user: "ribbon_artist",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      const healthRes = await discoverGet(new NextRequest("http://localhost/api/discover?health=1"));
+      const healthJson = await healthRes.json();
+      expect(healthJson.keyedProvidersAvailable.pixabay).toBe(true);
+      expect(healthJson.keyedProvidersAvailable.flickr).toBe(true);
+
+      const digitalSearch = await discoverWallpapers({
+        query: "glass ribbon 3d render",
+        mediaProfile: "digital",
+        intent: "search",
+        limit: 12,
+      });
+
+      expect(digitalSearch.enabledProviders).toContain("wallhaven");
+      expect(digitalSearch.enabledProviders).toContain("blenderartists");
+      expect(digitalSearch.enabledProviders).toContain("unsplash");
+      expect(digitalSearch.enabledProviders).toContain("pixabay");
+      expect(digitalSearch.enabledProviders).not.toContain("wikimedia");
+      expect(digitalSearch.candidates.some((c) => c.provider === "blenderartists")).toBe(true);
+      expect(digitalSearch.candidates.some((c) => c.provider === "unsplash")).toBe(true);
+      expect(digitalSearch.candidates.some((c) => c.provider === "pixabay")).toBe(true);
+      expect(digitalSearch.keyedProvidersAvailable.pixabay).toBe(true);
+      expect(digitalSearch.keyedProvidersAvailable.flickr).toBe(true);
+    } finally {
+      if (prevUnsplash === undefined) delete process.env.UNSPLASH_ACCESS_KEY;
+      else process.env.UNSPLASH_ACCESS_KEY = prevUnsplash;
+      if (prevPixabay === undefined) delete process.env.PIXABAY_API_KEY;
+      else process.env.PIXABAY_API_KEY = prevPixabay;
+      if (prevFlickr === undefined) delete process.env.FLICKR_API_KEY;
+      else process.env.FLICKR_API_KEY = prevFlickr;
+    }
   });
 });

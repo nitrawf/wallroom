@@ -65,6 +65,8 @@ export interface DiscoveryNavProps {
     wallhavenKey: boolean;
     pexels: boolean;
     unsplash: boolean;
+    pixabay?: boolean;
+    flickr?: boolean;
   };
   skippedCount: number;
   showSkippedDrawer: boolean;
@@ -103,10 +105,12 @@ const TONE_OPTIONS: Array<{ id: ToneFilter; label: string }> = [
 const SOURCE_OPTIONS: Array<{ id: ProviderId | "all"; label: string }> = [
   { id: "all", label: "All Sources" },
   { id: "wallhaven", label: "Wallhaven" },
+  { id: "blenderartists", label: "Blender Artists (3D)" },
   { id: "wikimedia", label: "Wikimedia Commons" },
+  { id: "esa", label: "ESA Webb & ESO" },
+  { id: "nasa", label: "NASA Space" },
   { id: "konachan", label: "Konachan (Anime)" },
   { id: "cleveland", label: "Cleveland Museum" },
-  { id: "nasa", label: "NASA Space" },
 ];
 
 function aspectShortLabel(aspect: AspectRatioId): string {
@@ -440,6 +444,16 @@ export function DiscoveryNav({
             {keyedAvailable.unsplash && (
               <option value="unsplash" className="bg-[#181614] text-[#F3EFEA]">
                 Unsplash
+              </option>
+            )}
+            {keyedAvailable.pixabay && (
+              <option value="pixabay" className="bg-[#181614] text-[#F3EFEA]">
+                Pixabay
+              </option>
+            )}
+            {keyedAvailable.flickr && (
+              <option value="flickr" className="bg-[#181614] text-[#F3EFEA]">
+                Flickr
               </option>
             )}
           </select>

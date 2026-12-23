@@ -24,6 +24,23 @@ import {
   type LearningSummary,
 } from "@/lib/learning/engine";
 import { exportCalibrationJsonl } from "@/lib/learning/exportDataset";
+import {
+  fetchCrowdStatus,
+  isCrowdShieldEnabled,
+  setCrowdShieldEnabled,
+} from "@/lib/crowd/crowdClient";
+import {
+  getMlRuntimeState,
+  loadMlPrefs,
+  preloadDinoEmbeddings,
+  preloadMlVision,
+  saveMlPrefs,
+  subscribeMlState,
+  unloadMlWorker,
+  type MlPrefs,
+  type MlRuntimeState,
+} from "@/lib/ml/mlClient";
+import { clearMlEmbeddings, loadAllMlEmbeddings } from "@/lib/storage";
 import type { CalibratableGateId, MediaProfile } from "@/lib/types";
 
 export interface LearningInspectorDrawerProps {
@@ -61,21 +78,41 @@ export function LearningInspectorDrawer({
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [mlPrefs, setMlPrefs] = useState<MlPrefs>(() => loadMlPrefs());
+  const [mlRuntime, setMlRuntime] = useState<MlRuntimeState>(() => getMlRuntimeState());
+  const [embeddingCount, setEmbeddingCount] = useState(0);
+  const [crowdEnabled, setCrowdEnabled] = useState(false);
+  const [crowdBackendStatus, setCrowdBackendStatus] = useState<{
+    enabled: boolean;
+    mode: string;
+  } | null>(null);
 
   const refresh = useCallback(async () => {
-    const s = await getLearningSummary();
+    const [s, embs] = await Promise.all([
+      getLearningSummary(),
+      loadAllMlEmbeddings().catch(() => []),
+    ]);
     setSummary(s);
+    setEmbeddingCount(embs.length);
   }, []);
 
   useEffect(() => {
     if (!open) return;
     setConfirmClearAll(false);
+    setMlPrefs(loadMlPrefs());
+    setMlRuntime(getMlRuntimeState());
+    setCrowdEnabled(isCrowdShieldEnabled());
     void refresh();
+    void fetchCrowdStatus().then(setCrowdBackendStatus).catch(() => {});
+    const unsub = subscribeMlState(setMlRuntime);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      unsub();
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, onClose, refresh]);
 
   if (!open) return null;
@@ -434,6 +471,231 @@ export function LearningInspectorDrawer({
                   </div>
                 )}
               </div>
+
+              {/* Phase 5: Opt-In On-Device ML Vision, DINOv2 & Community AI Shield */}
+              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                  On-Device ML &amp; Community
+                </span>
+
+                {/* 1. AI Vision Stripped-JPEG Detector */}
+                <div className="space-y-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--ink-primary)]">
+                        <span>On-Device AI Vision</span>
+                        {mlRuntime.device && (
+                          <span className="font-mono-tabular rounded border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brass)] uppercase">
+                            {mlRuntime.device}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                        Catches stripped-JPEG AI images locally in your browser (
+                        {mlPrefs.modelMode === "accurate" ? "~50 MB" : "14.6 MB"} cached once).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={mlPrefs.aiVisionEnabled}
+                      aria-label="Toggle On-Device AI Vision"
+                      onClick={() => {
+                        const next = !mlPrefs.aiVisionEnabled;
+                        const updated = saveMlPrefs({ aiVisionEnabled: next });
+                        setMlPrefs(updated);
+                        if (next) {
+                          void preloadMlVision(updated.modelMode).catch((err) => {
+                            onNotify(
+                              err instanceof Error
+                                ? `AI Vision error: ${err.message}`
+                                : "Could not load AI Vision model"
+                            );
+                          });
+                        } else if (!updated.dinoEnabled) {
+                          void unloadMlWorker();
+                        }
+                      }}
+                      className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                        mlPrefs.aiVisionEnabled ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+                      }`}
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full transition-transform ${
+                          mlPrefs.aiVisionEnabled
+                            ? "translate-x-4 bg-[#11100F]"
+                            : "translate-x-0 bg-[#847D74]"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {mlPrefs.aiVisionEnabled && (
+                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                      <span className="text-[var(--ink-muted)]">Precision</span>
+                      <div className="flex items-center gap-1">
+                        {(
+                          [
+                            { id: "fast", label: "Fast · 15 MB" },
+                            { id: "accurate", label: "SMOGY · 50 MB" },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              const updated = saveMlPrefs({ modelMode: m.id });
+                              setMlPrefs(updated);
+                              void preloadMlVision(m.id).catch(() => {});
+                            }}
+                            className={`rounded-[4px] border px-2 py-0.5 text-[10.5px] transition-colors ${
+                              mlPrefs.modelMode === m.id
+                                ? "border-[var(--border-visible)] bg-[var(--bg-recessed)] font-medium text-[var(--ink-primary)]"
+                                : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {mlRuntime.aiStatus === "loading" && (
+                    <div className="space-y-1 pt-1">
+                      <div className="flex items-center justify-between text-[10.5px] text-[var(--ink-muted)]">
+                        <span className="truncate">
+                          Loading {mlRuntime.progressFile || "ONNX weights"}…
+                        </span>
+                        <span className="font-mono-tabular">{Math.round(mlRuntime.progressPct)}%</span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full bg-[var(--accent-brass)] transition-[width] duration-200"
+                          style={{ width: `${Math.max(5, Math.min(100, mlRuntime.progressPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {mlRuntime.aiStatus === "error" && mlRuntime.error && (
+                    <p className="text-[11px] text-[var(--danger)]">{mlRuntime.error}</p>
+                  )}
+                </div>
+
+                {/* 2. DINOv2 Visual Similarity & Taste */}
+                <div className="space-y-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--ink-primary)]">
+                        <span>DINOv2 Visual Memory</span>
+                        {embeddingCount > 0 && (
+                          <span className="font-mono-tabular text-[10.5px] text-[var(--ink-muted)]">
+                            {embeddingCount} indexed
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                        384-dim visual embeddings for richer Similar &amp; taste ranking (23.3 MB cached once).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={mlPrefs.dinoEnabled}
+                      aria-label="Toggle DINOv2 Visual Memory"
+                      onClick={() => {
+                        const next = !mlPrefs.dinoEnabled;
+                        const updated = saveMlPrefs({ dinoEnabled: next });
+                        setMlPrefs(updated);
+                        if (next) {
+                          void preloadDinoEmbeddings().catch((err) => {
+                            onNotify(
+                              err instanceof Error
+                                ? `DINOv2 error: ${err.message}`
+                                : "Could not load DINOv2 model"
+                            );
+                          });
+                        } else if (!updated.aiVisionEnabled) {
+                          void unloadMlWorker();
+                        }
+                      }}
+                      className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                        mlPrefs.dinoEnabled ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+                      }`}
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full transition-transform ${
+                          mlPrefs.dinoEnabled
+                            ? "translate-x-4 bg-[#11100F]"
+                            : "translate-x-0 bg-[#847D74]"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {mlRuntime.dinoStatus === "loading" && (
+                    <div className="space-y-1 pt-1">
+                      <div className="flex items-center justify-between text-[10.5px] text-[var(--ink-muted)]">
+                        <span className="truncate">
+                          Loading {mlRuntime.progressFile || "DINOv2 weights"}…
+                        </span>
+                        <span className="font-mono-tabular">{Math.round(mlRuntime.progressPct)}%</span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full bg-[var(--accent-brass)] transition-[width] duration-200"
+                          style={{ width: `${Math.max(5, Math.min(100, mlRuntime.progressPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. Community AI Shield (Opt-In Crowd Consensus) */}
+                <div className="space-y-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                        Community AI Shield
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
+                        Anonymous technical flags only (AI slop / blur / artifacts) with Wilson 95% quorum. Personal taste stays local.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={crowdEnabled}
+                      aria-label="Toggle Community AI Shield"
+                      onClick={() => {
+                        const next = !crowdEnabled;
+                        setCrowdShieldEnabled(next);
+                        setCrowdEnabled(next);
+                        onModelChanged();
+                      }}
+                      className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                        crowdEnabled ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+                      }`}
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full transition-transform ${
+                          crowdEnabled
+                            ? "translate-x-4 bg-[#11100F]"
+                            : "translate-x-0 bg-[#847D74]"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  <div className="font-mono-tabular text-[10.5px] text-[var(--ink-muted)]">
+                    {crowdBackendStatus === null
+                      ? "Checking sync status…"
+                      : crowdBackendStatus.enabled
+                        ? `Sync connected (${crowdBackendStatus.mode})`
+                        : "Local-only · add Upstash Redis env vars to enable shared sync"}
+                  </div>
+                </div>
+              </div>
             </>
           )}
         </div>
@@ -469,10 +731,10 @@ export function LearningInspectorDrawer({
                   type="button"
                   onClick={() => {
                     setConfirmClearAll(false);
-                    void wipeAllLearning().then(() => {
+                    void Promise.all([wipeAllLearning(), clearMlEmbeddings()]).then(() => {
                       void refresh();
                       onModelChanged();
-                      onNotify("Cleared all local taste preferences");
+                      onNotify("Cleared all local taste & visual memory");
                     });
                   }}
                   className="font-medium text-[var(--danger)] hover:underline"

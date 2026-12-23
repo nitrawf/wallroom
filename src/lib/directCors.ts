@@ -16,6 +16,13 @@ export const DIRECT_CORS_HOSTS: ReadonlySet<string> = new Set([
   "images-assets.nasa.gov",
   "images.unsplash.com",
   "images.pexels.com",
+  "cdn.esawebb.org",
+  "cdn.esahubble.org",
+  "cdn.eso.org",
+  "blenderartists.org",
+  "cdn.pixabay.com",
+  "pixabay.com",
+  "live.staticflickr.com",
 ]);
 
 export function isDirectCorsUrl(url: string): boolean {

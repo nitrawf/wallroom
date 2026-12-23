@@ -168,13 +168,13 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     id: "for-you-deep-cosmos",
     tab: "for-you",
     label: "Deep Cosmos",
-    subtitle: "JWST & Hubble true-black space",
+    subtitle: "JWST, Hubble & ESO true-black space",
     recipe: {
       query: "webb nebula",
       profile: "photo",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["nasa", "wallhaven", "wikimedia"],
+      sources: ["nasa", "esa", "wallhaven", "wikimedia"],
     },
   },
   {
@@ -280,12 +280,12 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     id: "photo-webb-cosmos",
     tab: "photo",
     label: "Webb & Cosmos",
-    subtitle: "Authentic NASA JWST, Hubble & ISS auroras",
+    subtitle: "Authentic NASA, ESA Webb, Hubble & ESO deep space",
     recipe: {
       query: "webb nebula",
       profile: "photo",
       tone: "dark",
-      sources: ["nasa", "wallhaven", "wikimedia"],
+      sources: ["nasa", "esa", "wallhaven", "wikimedia"],
     },
   },
   {
@@ -523,7 +523,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "",
       profile: "digital",
       tone: "any",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists"],
     },
   },
   {
@@ -535,7 +535,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "3d abstract",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists"],
     },
   },
   {
@@ -559,7 +559,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "sci-fi architecture",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists"],
     },
   },
   {
@@ -595,7 +595,7 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
       query: "digital art landscape",
       profile: "digital",
       tone: "dark",
-      sources: ["wallhaven"],
+      sources: ["wallhaven", "blenderartists"],
     },
   },
   {
@@ -643,13 +643,13 @@ export const CURATED_COLLECTIONS: readonly CuratedCollection[] = [
     id: "oled-deep-space-void",
     tab: "oled",
     label: "Deep Space Void",
-    subtitle: "Pitch-black JWST nebulae vanishing into bezels",
+    subtitle: "Pitch-black JWST & ESO nebulae vanishing into bezels",
     recipe: {
       query: "deep space nebula",
       profile: "photo",
       tone: "oled",
       colorHex: "#000000",
-      sources: ["nasa", "wallhaven"],
+      sources: ["nasa", "esa", "wallhaven"],
     },
   },
   {
@@ -865,6 +865,7 @@ function inferPinProfile(pin: PinnedRecord): MediaProfile {
   const prov = (pin.provider ?? "").toLowerCase();
   if (prov === "konachan") return "anime";
   if (prov === "cleveland") return "art";
+  if (prov === "blenderartists") return "digital";
   const probe = `${pin.name ?? ""} ${pin.themeId ?? ""}`.toLowerCase();
   if (/\b(?:anime|shinkai|ghibli|moescape|manga)\b/.test(probe)) return "anime";
   if (/\b(?:painting|ukiyo|woodblock|impressionist|watercolor|museum|monet|hokusai)\b/.test(probe)) {
@@ -1439,6 +1440,7 @@ const CANONICAL_SPACE_TERMS: ReadonlyArray<[RegExp, string]> = [
   [/saturn|jupiter|mars|planet|eclipse|lunar|moon/i, "planet"],
   [/webb|jwst/i, "webb"],
   [/hubble/i, "hubble"],
+  [/\beso\b|paranal|atacama|\bvlt\b/i, "eso"],
   [/supernova|pulsar|quasar|black\s+hole/i, "supernova"],
   [/starfield|stars|constellation|cluster/i, "starfield"],
   [/earth|orbital|iss|horizon/i, "earth from space"],
@@ -1469,6 +1471,7 @@ function resolveCandidateProfile(
   if (cat === "fine-art") return "art";
   if (candidate.provider === "konachan") return "anime";
   if (candidate.provider === "cleveland") return "art";
+  if (candidate.provider === "blenderartists") return "digital";
   return "photo";
 }
 
@@ -1596,8 +1599,13 @@ export function buildMoreLikeThisRecipe(item: {
     };
   }
 
-  // 4. NASA -> celestial terms + oled/dark tone
-  if (candidate.provider === "nasa" || candidate.uid.startsWith("nasa-")) {
+  // 4. NASA & ESA/ESO -> celestial terms + oled/dark tone
+  if (
+    candidate.provider === "nasa" ||
+    candidate.uid.startsWith("nasa-") ||
+    candidate.provider === "esa" ||
+    candidate.uid.startsWith("esa-")
+  ) {
     const probe = [candidate.title ?? "", ...(candidate.provenance?.tags ?? [])].join(" ");
     const terms: string[] = [];
     for (const [re, term] of CANONICAL_SPACE_TERMS) {
@@ -1615,14 +1623,39 @@ export function buildMoreLikeThisRecipe(item: {
       profile: "photo",
       tone: isOledSpace ? "oled" : "dark",
       ...(isOledSpace ? { colorHex: "#000000" } : {}),
-      sources: ["nasa", "wallhaven", "wikimedia"],
+      sources: ["nasa", "esa", "wallhaven", "wikimedia"],
       intent: "curated",
       limit: 36,
       label,
     };
   }
 
-  // 5. Photo / Wikimedia DSLR / Unsplash / Pexels / Digital fallback
+  // 4b. Blender Artists -> 3D / digital renders via Blender Artists + Wallhaven
+  if (candidate.provider === "blenderartists" || candidate.uid.startsWith("ba-")) {
+    const nouns = extractCleanNouns(candidate, 2);
+    const query = nouns.length > 0 ? nouns.join(" ") : "3d abstract";
+    let colorHex: string | undefined;
+    if (rawTone === "oled") {
+      colorHex = "#000000";
+    } else if (report && report.meanChroma > 0.08) {
+      const seedHex = report.dominantHex?.[0] ?? candidate.colors?.[0];
+      if (seedHex) {
+        colorHex = snapHexToWallhavenSwatch(seedHex);
+      }
+    }
+    return {
+      query,
+      profile: "digital",
+      tone: rawTone,
+      ...(colorHex ? { colorHex } : {}),
+      sources: ["blenderartists", "wallhaven"],
+      intent: "curated",
+      limit: 36,
+      label,
+    };
+  }
+
+  // 5. Photo / Wikimedia DSLR / Unsplash / Pexels / Pixabay / Flickr / Digital fallback
   const nouns = extractCleanNouns(candidate, 2);
   const fallbackQuery =
     profile === "digital" ? "minimalism abstract" : "misty mountains";
@@ -1639,9 +1672,11 @@ export function buildMoreLikeThisRecipe(item: {
   }
 
   const sources: ProviderId[] =
-    profile === "digital" || rawTone === "oled"
+    rawTone === "oled"
       ? ["wallhaven"]
-      : ["wallhaven", "wikimedia"];
+      : profile === "digital"
+        ? ["wallhaven", "blenderartists"]
+        : ["wallhaven", "wikimedia"];
 
   return {
     query,

@@ -42,7 +42,7 @@ export const BANNED_NAME_PATTERNS_ALLOW_PORTRAIT = new RegExp(
 export const PORTRAIT_TITLE_RE = /\b(\d{3,4})\s*[xX×]\s*(\d{3,4})\b/;
 
 const SPACE_QUERY_RE =
-  /\b(?:space|nebula|nebulae|galaxy|galaxies|starfield|milky\s+way|deep\s+space|jwst|webb|hubble|astronomy|astrophotography|cosmos|cosmic|aurora|eclipse|supernova|black\s+hole|planets?|saturn|jupiter|mars|lunar|orbit(?:al)?|astronauts?|rockets?|telescope|constellations?|apollo|iss|earth\s+from\s+space|night\s+sky)\b/i;
+  /\b(?:space|nebula|nebulae|galaxy|galaxies|starfield|milky\s+way|deep\s+space|jwst|webb|hubble|esa|eso|paranal|astronomy|astrophotography|cosmos|cosmic|aurora|eclipse|supernova|black\s+hole|planets?|saturn|jupiter|mars|lunar|orbit(?:al)?|astronauts?|rockets?|telescope|constellations?|apollo|iss|earth\s+from\s+space|night\s+sky)\b/i;
 
 export function isSpaceQuery(query: string): boolean {
   const trimmed = (query ?? "").trim();
@@ -165,6 +165,13 @@ export const ALLOWED_PROXY_HOSTS: ReadonlySet<string> = new Set([
   "openaccess-cdn.clevelandart.org",
   "konachan.net",
   "konachan.com",
+  "cdn.esawebb.org",
+  "cdn.esahubble.org",
+  "cdn.eso.org",
+  "blenderartists.org",
+  "cdn.pixabay.com",
+  "pixabay.com",
+  "live.staticflickr.com",
 ]);
 
 const EXPLICIT_PORT_RE = /^https?:\/\/[^/?#]*:\d+(?:[/?#]|$)/i;

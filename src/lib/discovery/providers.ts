@@ -11,6 +11,11 @@ import type {
   ResolutionTier,
   ToneFilter,
 } from "@/lib/types";
+import { deduplicateCandidatesPerceptually } from "./dedup";
+import {
+  clearThumbHashCache,
+  enrichAndDeduplicateCandidates,
+} from "./dedupServer";
 import {
   AI_SOURCE_HOST_PATTERNS,
   AI_TAG_PATTERNS,
@@ -50,11 +55,18 @@ export function getWallroomUserAgent(contactEmail?: string): string {
 export const WALLROOM_USER_AGENT = getWallroomUserAgent();
 
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
+const MAX_XML_BYTES = 4 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 10_000;
 const SUBREQUEST_TIMEOUT_MS = 6_000;
 const META_TIMEOUT_MS = 4_500;
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const CURATED_CACHE_TTL_MS = 15 * 60 * 1000;
+const ESA_FEED_CACHE_TTL_MS = 30 * 60 * 1000;
+const BLENDER_TOP_CACHE_TTL_MS = 30 * 60 * 1000;
+const BLENDER_TOPIC_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_BLENDER_TOPIC_CACHE_ENTRIES = 300;
+const PIXABAY_DEFAULT_COOLDOWN_MS = 60_000;
+const PIXABAY_MIN_REMAINING = 5;
 const MAX_CACHE_ENTRIES = 120;
 const WALLHAVEN_META_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_WALLHAVEN_META_ENTRIES = 2000;
@@ -222,6 +234,7 @@ function resolveMediaProfile(payload: DiscoverQueryPayload): MediaProfile {
   if (payload.sources && payload.sources.length === 1) {
     if (payload.sources[0] === "konachan") return "anime";
     if (payload.sources[0] === "cleveland") return "art";
+    if (payload.sources[0] === "blenderartists") return "digital";
   }
   return "photo";
 }
@@ -748,6 +761,66 @@ async function fetchJsonWithTimeout<T>(
   return data;
 }
 
+async function fetchTextWithTimeout(
+  url: string,
+  opts: {
+    headers?: Record<string, string>;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    maxBytes?: number;
+  } = {},
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? PROVIDER_TIMEOUT_MS;
+  const maxBytes = opts.maxBytes ?? MAX_XML_BYTES;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
+    timeoutMs,
+  );
+  const onParentAbort = () => controller.abort(opts.signal?.reason ?? new Error("Aborted"));
+  if (opts.signal) {
+    if (opts.signal.aborted) {
+      clearTimeout(timer);
+      throw new Error("Request aborted");
+    }
+    opts.signal.addEventListener("abort", onParentAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        "User-Agent": getWallroomUserAgent(),
+        Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
+        ...opts.headers,
+      },
+      signal: controller.signal,
+      cache: "no-store",
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    }
+
+    const clHeader = res.headers.get("content-length");
+    if (clHeader) {
+      const parsedLen = Number.parseInt(clHeader, 10);
+      if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+        throw new Error(`Text response exceeded size limit (${parsedLen})`);
+      }
+    }
+
+    const text = await res.text();
+    if (text.length > maxBytes) {
+      throw new Error(`Text payload exceeded ${maxBytes} bytes`);
+    }
+    return text;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
 async function mapWithConcurrency<T, R>(
   items: T[],
   limit: number,
@@ -795,6 +868,7 @@ const wallhavenRequestTimestamps: number[] = [];
 const unsplashRequestTimestamps: number[] = [];
 let unsplashCooldownUntil = 0;
 let pexelsCooldownUntil = 0;
+let pixabayCooldownUntil = 0;
 let wikimediaCooldownUntil = 0;
 let konachanLastRequestAt = 0;
 let konachanCooldownUntil = 0;
@@ -889,6 +963,14 @@ export function isPexelsInCooldown(now = Date.now()): boolean {
   return now < pexelsCooldownUntil;
 }
 
+function triggerPixabayCooldown(cooldownMs = PIXABAY_DEFAULT_COOLDOWN_MS, now = Date.now()): void {
+  pixabayCooldownUntil = Math.max(pixabayCooldownUntil, now + Math.max(1_000, cooldownMs));
+}
+
+export function isPixabayInCooldown(now = Date.now()): boolean {
+  return now < pixabayCooldownUntil;
+}
+
 function triggerWikimediaCooldown(retryAfterMs: number, now = Date.now()): void {
   const ms = Math.max(1_000, Math.min(WIKIMEDIA_MAX_COOLDOWN_MS, retryAfterMs));
   wikimediaCooldownUntil = Math.max(wikimediaCooldownUntil, now + ms);
@@ -916,6 +998,7 @@ export function resetProviderGovernors(): void {
   unsplashRequestTimestamps.length = 0;
   unsplashCooldownUntil = 0;
   pexelsCooldownUntil = 0;
+  pixabayCooldownUntil = 0;
   wikimediaCooldownUntil = 0;
   konachanLastRequestAt = 0;
   konachanCooldownUntil = 0;
@@ -1368,8 +1451,7 @@ export async function collectWallhavenCandidates(
   const isSingleProvider =
     opts?.isSingleProvider ??
     ((payload.sources?.length === 1 && payload.sources[0] === "wallhaven") ||
-      (!payload.sources?.length &&
-        (Boolean(likeId) || resolvedProfile === "digital")));
+      (!payload.sources?.length && Boolean(likeId)));
   const customQ = (payload.query ?? "").trim();
   const hasUserQuery = customQ.length > 0 || Boolean(likeId);
   const effectiveMinResolution: ResolutionTier = payload.minResolution === "2k" ? "2k" : "4k";
@@ -3318,6 +3400,1320 @@ export async function collectClevelandCandidates(
 }
 
 // ---------------------------------------------------------------------------
+// Provider 8: ESA/Webb, ESA/Hubble & ESO Observatories (Zero-Key, CC BY 4.0)
+// ---------------------------------------------------------------------------
+
+type EsaAgency = "webb" | "hubble" | "eso";
+
+interface EsaFeedSpec {
+  agency: EsaAgency;
+  feedUrl: string;
+  imageBase: string;
+  credit: string;
+}
+
+interface ParsedEsaRssItem {
+  agency: EsaAgency;
+  id: string;
+  title: string;
+  description: string;
+  sourceUrl: string;
+  imageBase: string;
+  credit: string;
+  createdYear?: number;
+  pubTimestamp: number;
+  feedIdx: number;
+}
+
+interface EsaFeedCacheEntry {
+  expiresAt: number;
+  items: ParsedEsaRssItem[];
+}
+
+const ESA_FEEDS: readonly EsaFeedSpec[] = [
+  {
+    agency: "webb",
+    feedUrl: "https://esawebb.org/images/feed/",
+    imageBase: "https://cdn.esawebb.org/archives/images",
+    credit: "ESA/Webb, NASA & CSA",
+  },
+  {
+    agency: "hubble",
+    feedUrl: "https://esahubble.org/images/feed/",
+    imageBase: "https://cdn.esahubble.org/archives/images",
+    credit: "ESA/Hubble & NASA",
+  },
+  {
+    agency: "eso",
+    feedUrl: "https://www.eso.org/public/images/feed/",
+    imageBase: "https://cdn.eso.org/images",
+    credit: "ESO",
+  },
+] as const;
+
+const esaFeedCache = new Map<EsaAgency, EsaFeedCacheEntry>();
+
+export function clearEsaFeedCache(): void {
+  esaFeedCache.clear();
+}
+
+const ESA_NON_WALLPAPER_TITLE_RE =
+  /\b(?:diagram|diagrams|chart|charts|graph|graphs|compass|spectrum|spectra|infographic|annotated|artist'?s?\s+impression|illustration|labeled|labelled|comparison\s+chart|poster|logo|press\s+conference|portrait\s+of)\b/i;
+
+const ESA_NON_WALLPAPER_DESC_LEAD_RE =
+  /^(?:an?\s+|this\s+)?(?:artist'?s?\s+impression|diagram|chart|graph|infographic|spectrum|annotated\s+image)\b/i;
+
+const ESA_BROAD_SPACE_TOKENS = new Set([
+  "space",
+  "deep",
+  "cosmos",
+  "cosmic",
+  "astronomy",
+  "astrophotography",
+  "universe",
+  "night",
+  "sky",
+  "oled",
+  "amoled",
+  "dark",
+  "black",
+  "pure",
+  "stars",
+  "starfield",
+  "telescope",
+  "esa",
+  "observatory",
+  "observatories",
+]);
+
+const ESA_TOKEN_STOPWORDS = new Set([
+  "way",
+  "from",
+  "into",
+  "over",
+  "under",
+  "near",
+  "view",
+  "new",
+  "our",
+  "its",
+  "by",
+]);
+
+const ESA_WEBB_TOKENS = new Set(["webb", "jwst"]);
+const ESA_HUBBLE_TOKENS = new Set(["hubble", "hst"]);
+const ESA_ESO_TOKENS = new Set(["eso", "paranal", "atacama", "vlt", "alma"]);
+
+function unwrapXmlCdata(raw: string): string {
+  return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+}
+
+function decodeBasicXmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'");
+}
+
+function extractXmlTag(block: string, tagName: string): string {
+  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, "i");
+  const m = re.exec(block);
+  return m ? m[1] : "";
+}
+
+function extractEsaImageId(link: string): string | null {
+  try {
+    const parsed = new URL(link);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    const m = /\/images\/([a-z0-9_-]{3,48})$/i.exec(cleanPath);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseRssPubDate(raw: string): { createdYear?: number; timestamp: number } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { timestamp: 0 };
+  const ms = Date.parse(trimmed);
+  if (Number.isFinite(ms)) {
+    const year = new Date(ms).getUTCFullYear();
+    return {
+      createdYear: year >= 1000 && year <= 2100 ? year : undefined,
+      timestamp: ms,
+    };
+  }
+  const m = /(?:^|\D)((?:19|20)\d{2})(?:\D|$)/.exec(trimmed);
+  if (m) {
+    const year = Number.parseInt(m[1], 10);
+    return { createdYear: year, timestamp: Date.UTC(year, 0, 1) };
+  }
+  return { timestamp: 0 };
+}
+
+function parseEsaRssFeed(xml: string, spec: EsaFeedSpec): ParsedEsaRssItem[] {
+  const items: ParsedEsaRssItem[] = [];
+  const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = itemRe.exec(xml)) !== null) {
+    const block = match[1];
+    const rawLink = decodeBasicXmlEntities(unwrapXmlCdata(extractXmlTag(block, "link"))).trim();
+    const sourceUrl = normalizeHttpUrlToHttps(rawLink);
+    if (!sourceUrl) continue;
+
+    const id = extractEsaImageId(sourceUrl);
+    if (!id) continue;
+
+    const title = stripHtml(unwrapXmlCdata(extractXmlTag(block, "title"))).slice(0, 72);
+    if (!title) continue;
+
+    const description = stripHtml(unwrapXmlCdata(extractXmlTag(block, "description"))).slice(
+      0,
+      600,
+    );
+    const pubRaw = stripHtml(unwrapXmlCdata(extractXmlTag(block, "pubDate")));
+    const pub = parseRssPubDate(pubRaw);
+
+    items.push({
+      agency: spec.agency,
+      id,
+      title,
+      description,
+      sourceUrl,
+      imageBase: spec.imageBase,
+      credit: spec.credit,
+      createdYear: pub.createdYear,
+      pubTimestamp: pub.timestamp,
+      feedIdx: idx++,
+    });
+  }
+
+  return items;
+}
+
+function matchesEsaToken(haystack: string, token: string): boolean {
+  if (!token) return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let pattern = escaped;
+  if (token === "nebula" || token === "nebulae") {
+    pattern = "nebulae?s?";
+  } else if (token === "galaxy" || token === "galaxies") {
+    pattern = "galax(?:y|ies)";
+  } else if (token.endsWith("s") && token.length >= 4) {
+    pattern = `${escaped.slice(0, -1)}s?`;
+  } else if (token.length >= 4) {
+    pattern = `${escaped}s?`;
+  }
+  return new RegExp(`(?<![a-z0-9])${pattern}(?![a-z0-9])`, "i").test(haystack);
+}
+
+async function loadEsaFeed(
+  spec: EsaFeedSpec,
+  signal?: AbortSignal,
+): Promise<ParsedEsaRssItem[]> {
+  const now = Date.now();
+  const cached = esaFeedCache.get(spec.agency);
+  if (cached && cached.expiresAt > now) {
+    return cached.items;
+  }
+
+  const xml = await fetchTextWithTimeout(spec.feedUrl, {
+    timeoutMs: Math.min(7_500, PROVIDER_TIMEOUT_MS),
+    signal,
+  });
+  const items = parseEsaRssFeed(xml, spec);
+  esaFeedCache.set(spec.agency, {
+    expiresAt: Date.now() + ESA_FEED_CACHE_TTL_MS,
+    items,
+  });
+  return items;
+}
+
+export async function collectEsaCandidates(
+  payload: DiscoverQueryPayload,
+  maxItems = 12,
+  signal?: AbortSignal,
+  stats?: DiscoverFilteredStats,
+): Promise<DiscoveryCandidate[]> {
+  const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
+  const page = normalizePage(payload.page);
+  const resolvedProfile = resolveMediaProfile(payload);
+  const strictAi = payload.strictAiFilter !== false;
+  const isPortrait = aspect.orientation === "portrait";
+  const customQ = (payload.query ?? "").trim();
+  const query = customQ || (payload.nasaQuery ?? "").trim();
+
+  const settled = await Promise.allSettled(
+    ESA_FEEDS.map((spec) => loadEsaFeed(spec, signal)),
+  );
+
+  const allItems: ParsedEsaRssItem[] = [];
+  let fulfilledCount = 0;
+  let firstError: unknown = null;
+
+  for (const res of settled) {
+    if (res.status === "fulfilled") {
+      fulfilledCount++;
+      allItems.push(...res.value);
+    } else if (!firstError) {
+      firstError = res.reason;
+    }
+  }
+
+  if (fulfilledCount === 0 && firstError) {
+    throw firstError;
+  }
+
+  const rawTokens = query
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !QUERY_NOISE_WORDS.has(t));
+
+  const requestedAgencies = new Set<EsaAgency>();
+  const specificTokens: string[] = [];
+  let hasBroadSpaceToken = false;
+
+  for (const tok of rawTokens) {
+    if (ESA_WEBB_TOKENS.has(tok)) {
+      requestedAgencies.add("webb");
+      continue;
+    }
+    if (ESA_HUBBLE_TOKENS.has(tok)) {
+      requestedAgencies.add("hubble");
+      continue;
+    }
+    if (ESA_ESO_TOKENS.has(tok)) {
+      requestedAgencies.add("eso");
+      if (tok !== "eso" && !specificTokens.includes(tok)) {
+        specificTokens.push(tok);
+      }
+      continue;
+    }
+    if (ESA_BROAD_SPACE_TOKENS.has(tok)) {
+      hasBroadSpaceToken = true;
+      continue;
+    }
+    if (ESA_TOKEN_STOPWORDS.has(tok)) {
+      continue;
+    }
+    if (!specificTokens.includes(tok)) {
+      specificTokens.push(tok);
+    }
+  }
+
+  const normalizedQuery = query.toLowerCase().replace(/\s+/g, " ");
+  const phraseMatches: string[] = [];
+  if (/\bmilky\s+way\b/.test(normalizedQuery)) phraseMatches.push("milky way");
+  if (/\bblack\s+hole\b/.test(normalizedQuery)) phraseMatches.push("black hole");
+  if (/\bstar\s+cluster\b/.test(normalizedQuery)) phraseMatches.push("star cluster");
+
+  const isEmptyOrBroadOnly =
+    query.length === 0 || (requestedAgencies.size === 0 && specificTokens.length === 0 && phraseMatches.length === 0);
+  const allowBroadFallback = isEmptyOrBroadOnly || hasBroadSpaceToken;
+
+  interface ScoredEsaCandidate {
+    candidate: DiscoveryCandidate;
+    feedIdx: number;
+    pubTimestamp: number;
+  }
+
+  const scored: ScoredEsaCandidate[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const item of allItems) {
+    const dedupeKey = `${item.agency}:${item.id.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    if (stats) stats.totalScanned++;
+
+    if (
+      NON_WALLPAPER_CATEGORY_PATTERNS.test(item.title) ||
+      ESA_NON_WALLPAPER_TITLE_RE.test(item.title) ||
+      ESA_NON_WALLPAPER_DESC_LEAD_RE.test(item.description)
+    ) {
+      if (stats) stats.nonWallpaper++;
+      continue;
+    }
+
+    if (
+      isBannedTitle(item.title, isPortrait, query, {
+        mediaProfile: resolvedProfile,
+        allowSketchy: payload.allowSketchy,
+        strictAi,
+      })
+    ) {
+      if (stats) {
+        if (strictAi && AI_TAG_PATTERNS.test(item.title)) stats.aiBlocked++;
+        else stats.nonWallpaper++;
+      }
+      continue;
+    }
+
+    const imgUrl = `${item.imageBase}/large/${encodeURIComponent(item.id)}.jpg`;
+    const thumbUrl = `${item.imageBase}/screen/${encodeURIComponent(item.id)}.jpg`;
+    if (!isAllowedProxyUrl(imgUrl).ok) continue;
+    const safeThumbUrl = isAllowedProxyUrl(thumbUrl).ok ? thumbUrl : imgUrl;
+
+    const agencyMatched = requestedAgencies.has(item.agency);
+    let subjectScore = 0;
+    let subjectMatched = false;
+
+    for (const phrase of phraseMatches) {
+      const phraseRe = new RegExp(`(?<![a-z0-9])${phrase.replace(/\s+/g, "\\s+")}(?![a-z0-9])`, "i");
+      if (phraseRe.test(item.title)) {
+        subjectScore += 10.0;
+        subjectMatched = true;
+      } else if (phraseRe.test(item.description)) {
+        subjectScore += 5.5;
+        subjectMatched = true;
+      }
+    }
+
+    for (const tok of specificTokens) {
+      if (matchesEsaToken(item.title, tok)) {
+        subjectScore += 10.0;
+        subjectMatched = true;
+      } else if (matchesEsaToken(item.description, tok)) {
+        subjectScore += 5.0;
+        subjectMatched = true;
+      }
+    }
+
+    if (!isEmptyOrBroadOnly && !agencyMatched && !subjectMatched && !allowBroadFallback) {
+      continue;
+    }
+
+    const recencyDecay = Math.min(10.0, item.feedIdx * 0.45);
+    let pre: number;
+    if (isEmptyOrBroadOnly) {
+      pre = 84.0 - recencyDecay;
+    } else if (agencyMatched || subjectMatched) {
+      const agencyBoost = agencyMatched ? 5.5 : 0;
+      pre = 80.0 - recencyDecay + agencyBoost + Math.min(14.0, subjectScore);
+    } else {
+      // Broad space fallback below direct subject/agency matches
+      pre = 78.0 - recencyDecay;
+    }
+    pre = Math.max(68.0, Math.min(94.0, pre));
+
+    const slug = sanitizeSlug(item.id, 32);
+    scored.push({
+      feedIdx: item.feedIdx,
+      pubTimestamp: item.pubTimestamp,
+      candidate: {
+        uid: `esa-${item.agency}-${slug}`,
+        title: item.title,
+        filename: `esa-${item.agency}-${slug}.jpg`,
+        url: imgUrl,
+        thumbUrl: safeThumbUrl,
+        provider: "esa",
+        resolutionHint: "4K+ Space",
+        preScore: Math.round(pre * 10) / 10,
+        license: "CC BY 4.0",
+        licenseUrl: "https://creativecommons.org/licenses/by/4.0/",
+        attribution: item.credit,
+        sourceUrl: item.sourceUrl,
+        provenance: {
+          createdYear: item.createdYear,
+          isPreAiEra: false,
+          isHumanJuried: true,
+          providerCategory: "space",
+          detectedProfile: "photo",
+        },
+      },
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (b.candidate.preScore !== a.candidate.preScore) {
+      return b.candidate.preScore - a.candidate.preScore;
+    }
+    if (a.feedIdx !== b.feedIdx) {
+      return a.feedIdx - b.feedIdx;
+    }
+    return b.pubTimestamp - a.pubTimestamp;
+  });
+
+  const start = (page - 1) * maxItems;
+  return scored.slice(start, start + maxItems).map((s) => s.candidate);
+}
+
+// ---------------------------------------------------------------------------
+// Provider 9: Blender Artists Finished Projects (Zero-Key, Direct-CORS 3D/Digital)
+// ---------------------------------------------------------------------------
+
+interface BlenderTopicSummary {
+  id?: number;
+  title?: string;
+  slug?: string;
+  image_url?: string | null;
+  like_count?: number;
+  views?: number;
+  created_at?: string;
+  tags?: string[];
+}
+
+interface BlenderTopResponse {
+  topic_list?: {
+    topics?: BlenderTopicSummary[];
+  };
+}
+
+interface BlenderSearchResponse {
+  topics?: BlenderTopicSummary[];
+  topic_list?: {
+    topics?: BlenderTopicSummary[];
+  };
+}
+
+interface BlenderTopicPost {
+  username?: string;
+  name?: string | null;
+  created_at?: string;
+  cooked?: string;
+}
+
+interface BlenderTopicDetail {
+  id?: number;
+  title?: string;
+  slug?: string;
+  image_url?: string | null;
+  like_count?: number;
+  views?: number;
+  tags?: string[];
+  post_stream?: {
+    posts?: BlenderTopicPost[];
+  };
+}
+
+interface BlenderLightboxImage {
+  url: string;
+  thumbUrl: string;
+  width: number;
+  height: number;
+  fileSize?: number;
+}
+
+const blenderTopCache = new Map<number, { expiresAt: number; topics: BlenderTopicSummary[] }>();
+const blenderTopicCache = new Map<number, { expiresAt: number; detail: BlenderTopicDetail | null }>();
+
+export function clearBlenderArtistsCache(): void {
+  blenderTopCache.clear();
+  blenderTopicCache.clear();
+}
+
+const BLENDER_BROAD_QUERY_RE =
+  /^(?:blender(?:\s+3d)?|3d(?:\s+render(?:s|ing)?|\s+art)?|digital\s+art|cgi|render(?:s|ing)?)$/i;
+
+function normalizeBlenderUrl(raw?: string | null): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const decoded = decodeBasicXmlEntities(s);
+  if (decoded.startsWith("//")) {
+    return normalizeHttpUrlToHttps(`https:${decoded}`) ?? "";
+  }
+  if (decoded.startsWith("/")) {
+    return normalizeHttpUrlToHttps(`https://blenderartists.org${decoded}`) ?? "";
+  }
+  return normalizeHttpUrlToHttps(decoded) ?? "";
+}
+
+function parseBlenderFileSizeBytes(infoStr: string): number | undefined {
+  const m = /(\d+(?:\.\d+)?)\s*(KB|MB|GB)\b/i.exec(infoStr);
+  if (!m) return undefined;
+  const val = Number.parseFloat(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return undefined;
+  const unit = m[2].toUpperCase();
+  if (unit === "GB") return Math.round(val * 1024 * 1024 * 1024);
+  if (unit === "MB") return Math.round(val * 1024 * 1024);
+  return Math.round(val * 1024);
+}
+
+function extractBlenderLightboxImages(cookedHtml: string): BlenderLightboxImage[] {
+  if (!cookedHtml) return [];
+  const out: BlenderLightboxImage[] = [];
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = anchorRe.exec(cookedHtml)) !== null) {
+    const attrs = match[1];
+    const inner = match[2];
+    if (!/\bclass\s*=\s*(?:"[^"]*\blightbox\b[^"]*"|'[^']*\blightbox\b[^']*')/i.test(attrs)) {
+      continue;
+    }
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+    const rawHref = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? "") : "";
+    const origUrl = normalizeBlenderUrl(rawHref);
+    if (!origUrl || !origUrl.includes("/uploads/") || !isAllowedProxyUrl(origUrl).ok) {
+      continue;
+    }
+
+    const infoMatch =
+      /<span\b[^>]*class\s*=\s*(?:"[^"]*\binformations\b[^"]*"|'[^']*\binformations\b[^']*')[^>]*>([\s\S]*?)<\/span>/i.exec(
+        inner,
+      );
+    const infoRaw = infoMatch ? infoMatch[1] : inner;
+    const dimMatch = /(\d{3,5})\s*(?:×|x|X|&times;|&#215;)\s*(\d{3,5})/.exec(infoRaw);
+    if (!dimMatch) continue;
+
+    const width = Number.parseInt(dimMatch[1], 10);
+    const height = Number.parseInt(dimMatch[2], 10);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      continue;
+    }
+
+    const imgSrcMatch = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(inner);
+    const rawThumb = imgSrcMatch ? (imgSrcMatch[1] ?? imgSrcMatch[2] ?? "") : "";
+    const normalizedThumb = normalizeBlenderUrl(rawThumb);
+    const thumbUrl =
+      normalizedThumb && isAllowedProxyUrl(normalizedThumb).ok ? normalizedThumb : origUrl;
+
+    out.push({
+      url: origUrl,
+      thumbUrl,
+      width,
+      height,
+      fileSize: parseBlenderFileSizeBytes(infoRaw),
+    });
+  }
+
+  return out;
+}
+
+async function fetchBlenderTopTopics(
+  discoursePage: number,
+  signal?: AbortSignal,
+): Promise<BlenderTopicSummary[]> {
+  const now = Date.now();
+  const cached = blenderTopCache.get(discoursePage);
+  if (cached && cached.expiresAt > now) {
+    return cached.topics;
+  }
+
+  const url = `https://blenderartists.org/c/artwork/finished-projects/18/l/top.json?period=yearly&page=${discoursePage}`;
+  const res = await fetchJsonWithTimeout<BlenderTopResponse>(url, {
+    timeoutMs: Math.min(7_500, PROVIDER_TIMEOUT_MS),
+    signal,
+  });
+  const topics = Array.isArray(res?.topic_list?.topics) ? res.topic_list.topics : [];
+  blenderTopCache.set(discoursePage, {
+    expiresAt: Date.now() + BLENDER_TOP_CACHE_TTL_MS,
+    topics,
+  });
+  return topics;
+}
+
+async function fetchBlenderTopicDetail(
+  topicId: number,
+  signal?: AbortSignal,
+): Promise<BlenderTopicDetail | null> {
+  const now = Date.now();
+  const cached = blenderTopicCache.get(topicId);
+  if (cached && cached.expiresAt > now) {
+    // LRU refresh
+    blenderTopicCache.delete(topicId);
+    blenderTopicCache.set(topicId, cached);
+    return cached.detail;
+  }
+
+  try {
+    const detail = await fetchJsonWithTimeout<BlenderTopicDetail>(
+      `https://blenderartists.org/t/${topicId}.json`,
+      {
+        timeoutMs: Math.min(4_500, PROVIDER_TIMEOUT_MS),
+        signal,
+      },
+    );
+    if (blenderTopicCache.has(topicId)) {
+      blenderTopicCache.delete(topicId);
+    } else if (blenderTopicCache.size >= MAX_BLENDER_TOPIC_CACHE_ENTRIES) {
+      const oldestKey = blenderTopicCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        blenderTopicCache.delete(oldestKey);
+      }
+    }
+    blenderTopicCache.set(topicId, {
+      expiresAt: Date.now() + BLENDER_TOPIC_CACHE_TTL_MS,
+      detail,
+    });
+    return detail;
+  } catch {
+    return null;
+  }
+}
+
+export async function collectBlenderArtistsCandidates(
+  payload: DiscoverQueryPayload,
+  maxItems = 12,
+  signal?: AbortSignal,
+  stats?: DiscoverFilteredStats,
+): Promise<DiscoveryCandidate[]> {
+  const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
+  const page = normalizePage(payload.page);
+  const isPortrait = aspect.orientation === "portrait";
+  const strictAi = payload.strictAiFilter !== false;
+  const customQ = (payload.query ?? "").trim();
+  const cleanedQ = customQ ? buildRelaxedQueries(customQ)[0] ?? customQ : "";
+  const isBroadOrEmpty = !cleanedQ || BLENDER_BROAD_QUERY_RE.test(cleanedQ);
+
+  let topics: BlenderTopicSummary[] = [];
+  let searchError: unknown = null;
+
+  if (isBroadOrEmpty) {
+    topics = await fetchBlenderTopTopics(page - 1, signal);
+  } else {
+    try {
+      const searchUrl = `https://blenderartists.org/search.json?q=${encodeURIComponent(
+        `${cleanedQ} #artwork:finished-projects`,
+      )}&page=${page}`;
+      const res = await fetchJsonWithTimeout<BlenderSearchResponse>(searchUrl, {
+        timeoutMs: Math.min(7_500, PROVIDER_TIMEOUT_MS),
+        signal,
+      });
+      topics = Array.isArray(res?.topics)
+        ? res.topics
+        : Array.isArray(res?.topic_list?.topics)
+          ? res.topic_list.topics
+          : [];
+    } catch (err) {
+      searchError = err;
+    }
+
+    if (topics.length < 3 && !signal?.aborted) {
+      try {
+        const topTopics = await fetchBlenderTopTopics(page - 1, signal);
+        const queryTokens = cleanedQ
+          .toLowerCase()
+          .replace(/[^a-z0-9\s-]/g, " ")
+          .split(/\s+/)
+          .filter(
+            (t) =>
+              t.length >= 3 &&
+              !QUERY_NOISE_WORDS.has(t) &&
+              t !== "blender" &&
+              t !== "digital" &&
+              t !== "art" &&
+              t !== "render" &&
+              t !== "renders",
+          );
+        const existingIds = new Set(topics.map((t) => t.id).filter((id): id is number => typeof id === "number"));
+        const filteredTop =
+          queryTokens.length > 0
+            ? topTopics.filter((t) => {
+                const titleLower = String(t.title ?? "").toLowerCase();
+                return queryTokens.some((tok) => titleLower.includes(tok));
+              })
+            : topTopics;
+        for (const t of filteredTop) {
+          if (typeof t.id === "number" && !existingIds.has(t.id)) {
+            existingIds.add(t.id);
+            topics.push(t);
+          }
+        }
+      } catch (err) {
+        if (topics.length === 0 && searchError) {
+          throw searchError;
+        }
+        if (topics.length === 0) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  const dedupedTopics: BlenderTopicSummary[] = [];
+  const seenIds = new Set<number>();
+  for (const t of topics) {
+    const tid = Number(t.id ?? 0);
+    if (!Number.isInteger(tid) || tid <= 0 || seenIds.has(tid)) continue;
+    seenIds.add(tid);
+    dedupedTopics.push(t);
+    if (dedupedTopics.length >= 10) break;
+  }
+
+  const minW = isPortrait ? aspect.minWidth : Math.min(aspect.minWidth, 2560);
+  const minH = isPortrait ? aspect.minHeight : Math.min(aspect.minHeight, 1440);
+
+  const resolved = await mapWithConcurrency(dedupedTopics, 4, async (topic, idx) => {
+    if (signal?.aborted) return null;
+    const topicId = Number(topic.id);
+    if (stats) stats.totalScanned++;
+
+    const summaryTitle = stripHtml(String(topic.title ?? "")).slice(0, 72);
+    if (summaryTitle) {
+      if (strictAi && AI_TAG_PATTERNS.test(summaryTitle)) {
+        if (stats) stats.aiBlocked++;
+        return null;
+      }
+      if (
+        isBannedTitle(summaryTitle, isPortrait, customQ, {
+          mediaProfile: "digital",
+          allowSketchy: payload.allowSketchy,
+          strictAi,
+        })
+      ) {
+        if (stats) stats.nonWallpaper++;
+        return null;
+      }
+    }
+
+    const detail = await fetchBlenderTopicDetail(topicId, signal);
+    if (!detail) return null;
+
+    const firstPost = detail.post_stream?.posts?.[0];
+    if (!firstPost?.cooked) return null;
+
+    const title =
+      stripHtml(String(detail.title ?? topic.title ?? "")).slice(0, 72) ||
+      `Blender Render #${topicId}`;
+    const topicTags = Array.isArray(detail.tags)
+      ? detail.tags.map(String)
+      : Array.isArray(topic.tags)
+        ? topic.tags.map(String)
+        : [];
+
+    if (
+      strictAi &&
+      (AI_TAG_PATTERNS.test(title) || topicTags.some((t) => AI_TAG_PATTERNS.test(t)))
+    ) {
+      if (stats) stats.aiBlocked++;
+      return null;
+    }
+    if (
+      isBannedTitle(title, isPortrait, customQ, {
+        mediaProfile: "digital",
+        allowSketchy: payload.allowSketchy,
+        strictAi,
+      })
+    ) {
+      if (stats) stats.nonWallpaper++;
+      return null;
+    }
+
+    const images = extractBlenderLightboxImages(firstPost.cooked);
+    let bestImg: BlenderLightboxImage | null = null;
+    let bestArea = 0;
+
+    for (const img of images) {
+      if (img.width < minW || img.height < minH) continue;
+      const ratio = img.width / Math.max(1, img.height);
+      if (ratio < aspect.minRatio || ratio > aspect.maxRatio) continue;
+      if (img.fileSize && img.fileSize > Math.min(28_000_000, MAX_IMAGE_BYTES)) continue;
+      const area = img.width * img.height;
+      if (area > bestArea) {
+        bestArea = area;
+        bestImg = img;
+      }
+    }
+
+    if (!bestImg) {
+      if (stats) stats.lowResOrDensity++;
+      return null;
+    }
+
+    const topicThumb = normalizeBlenderUrl(detail.image_url ?? topic.image_url);
+    const thumbUrl =
+      bestImg.thumbUrl !== bestImg.url
+        ? bestImg.thumbUrl
+        : topicThumb && isAllowedProxyUrl(topicThumb).ok
+          ? topicThumb
+          : bestImg.url;
+
+    const username = String(firstPost.username ?? "").trim();
+    const displayName = stripHtml(String(firstPost.name ?? "")).trim();
+    const attribution = displayName || username || "Blender Artists";
+    const slug = String(detail.slug ?? topic.slug ?? "topic").trim() || "topic";
+    const era = parseCreatedEra(firstPost.created_at ?? topic.created_at);
+    const ext = fileExtFromUrl(bestImg.url, ".jpg");
+
+    const likes = Math.max(0, Number(detail.like_count ?? topic.like_count ?? 0));
+    const likeBoost = Math.min(6.0, Math.log1p(likes) * 1.2);
+    const resBonus = bestImg.width >= 3840 ? 4.5 : bestImg.width >= 2560 ? 2.5 : 1.0;
+    const pre = Math.max(70.0, Math.min(94.0, 81.0 + resBonus + likeBoost - idx * 0.7));
+
+    const candidate: DiscoveryCandidate = {
+      uid: `ba-${topicId}`,
+      title,
+      filename: `blenderartists-${topicId}${ext}`,
+      url: bestImg.url,
+      thumbUrl,
+      provider: "blenderartists",
+      resolutionHint: `${bestImg.width}x${bestImg.height}`,
+      width: bestImg.width,
+      height: bestImg.height,
+      fileSize: bestImg.fileSize,
+      preScore: Math.round(pre * 10) / 10,
+      license: "Artist Portfolio (Blender Artists)",
+      attribution,
+      authorUrl: username
+        ? `https://blenderartists.org/u/${encodeURIComponent(username)}`
+        : undefined,
+      sourceUrl: `https://blenderartists.org/t/${encodeURIComponent(slug)}/${topicId}`,
+      provenance: {
+        uploader: username || undefined,
+        createdYear: era.createdYear,
+        isPreAiEra: era.isPreAiEra,
+        isHumanJuried: true,
+        tags: topicTags.length > 0 ? topicTags.slice(0, 6) : undefined,
+        fileSizeBytes: bestImg.fileSize,
+        providerCategory: "general",
+        detectedProfile: "digital",
+      },
+    };
+    return candidate;
+  });
+
+  const out = resolved.filter((c): c is DiscoveryCandidate => c !== null);
+  out.sort((a, b) => b.preScore - a.preScore);
+  return out.slice(0, maxItems);
+}
+
+// ---------------------------------------------------------------------------
+// Provider 10: Pixabay High-Res Photography & 3D Illustrations (Optional Keyed, Direct-CORS)
+// ---------------------------------------------------------------------------
+
+interface PixabayHit {
+  id?: number | string;
+  pageURL?: string;
+  tags?: string;
+  imageURL?: string;
+  fullHDURL?: string;
+  largeImageURL?: string;
+  webformatURL?: string;
+  previewURL?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  imageSize?: number;
+  likes?: number;
+  user?: string;
+}
+
+interface PixabaySearchResponse {
+  hits?: PixabayHit[];
+}
+
+export async function collectPixabayCandidates(
+  payload: DiscoverQueryPayload,
+  apiKey?: string,
+  maxItems = 12,
+  signal?: AbortSignal,
+  stats?: DiscoverFilteredStats,
+): Promise<DiscoveryCandidate[]> {
+  const key = (apiKey ?? process.env.PIXABAY_API_KEY ?? "").trim();
+  const customQ = (payload.query ?? "").trim();
+  const query = customQ || (payload.optionalQuery ?? "").trim();
+  if (!key || !query) {
+    return [];
+  }
+
+  if (isPixabayInCooldown()) {
+    return [];
+  }
+
+  const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
+  const page = normalizePage(payload.page);
+  const resolvedProfile = resolveMediaProfile(payload);
+  const strictAi = payload.strictAiFilter !== false;
+  const isPortrait = aspect.orientation === "portrait";
+  const wantsOled =
+    payload.tone === "oled" ||
+    /\b(?:oled|amoled|true\s+black|pure\s+black)\b/i.test(query);
+
+  const out: DiscoveryCandidate[] = [];
+  const seen = new Set<string>();
+
+  const runPixabayPass = async (editorsChoice: boolean): Promise<void> => {
+    const params = new URLSearchParams({
+      key,
+      q: query,
+      image_type: resolvedProfile === "digital" ? "illustration" : "photo",
+      orientation: isPortrait ? "vertical" : "horizontal",
+      min_width: String(aspect.minWidth),
+      min_height: String(aspect.minHeight),
+      safesearch: "true",
+      per_page: "24",
+      page: String(page),
+    });
+    if (editorsChoice) {
+      params.set("editors_choice", "true");
+    }
+    if (wantsOled) {
+      params.set("colors", "black");
+    }
+
+    const url = `https://pixabay.com/api/?${params.toString()}`;
+    const metaRes = await fetchJsonWithMeta<PixabaySearchResponse>(url, {
+      timeoutMs: PROVIDER_TIMEOUT_MS,
+      signal,
+      allowErrorStatus: (status) => status === 429,
+    });
+
+    const remHeader = metaRes.headers.get("x-ratelimit-remaining");
+    if (remHeader !== null && remHeader.trim() !== "") {
+      const rem = Number.parseInt(remHeader, 10);
+      if (Number.isFinite(rem) && rem <= PIXABAY_MIN_REMAINING) {
+        triggerPixabayCooldown(
+          parseRetryAfterMs(
+            metaRes.headers.get("x-ratelimit-reset"),
+            PIXABAY_DEFAULT_COOLDOWN_MS,
+            10 * 60_000,
+          ),
+        );
+      }
+    }
+
+    if (metaRes.status === 429) {
+      triggerPixabayCooldown(
+        parseRetryAfterMs(
+          metaRes.headers.get("retry-after"),
+          PIXABAY_DEFAULT_COOLDOWN_MS,
+          10 * 60_000,
+        ),
+      );
+      return;
+    }
+
+    const hits = metaRes.data?.hits ?? [];
+    for (let idx = 0; idx < hits.length; idx++) {
+      const hit = hits[idx];
+      const id = String(hit.id ?? "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (stats) stats.totalScanned++;
+
+      const w = Number(hit.imageWidth ?? 0);
+      const h = Number(hit.imageHeight ?? 0);
+      if (w < aspect.minWidth || h < aspect.minHeight) {
+        if (stats) stats.lowResOrDensity++;
+        continue;
+      }
+      const ratio = w / Math.max(1, h);
+      if (ratio < aspect.minRatio || ratio > aspect.maxRatio) {
+        if (stats) stats.lowResOrDensity++;
+        continue;
+      }
+
+      const tagsStr = String(hit.tags ?? "").trim();
+      const tagList = tagsStr
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+
+      if (
+        strictAi &&
+        (AI_TAG_PATTERNS.test(tagsStr) || tagList.some((t) => AI_TAG_PATTERNS.test(t)))
+      ) {
+        if (stats) stats.aiBlocked++;
+        continue;
+      }
+      if (
+        tagsStr &&
+        isBannedTitle(tagsStr, isPortrait, query, {
+          mediaProfile: resolvedProfile,
+          allowSketchy: payload.allowSketchy,
+          strictAi,
+        })
+      ) {
+        if (stats) stats.nonWallpaper++;
+        continue;
+      }
+
+      const rawCandidates = [
+        String(hit.imageURL ?? "").trim(),
+        String(hit.fullHDURL ?? "").trim(),
+        String(hit.largeImageURL ?? "").trim(),
+      ];
+      const imgUrl = rawCandidates.find((u) => Boolean(u) && isAllowedProxyUrl(u).ok) ?? "";
+      if (!imgUrl) continue;
+
+      const rawThumb =
+        String(hit.webformatURL ?? "").trim() ||
+        String(hit.largeImageURL ?? "").trim() ||
+        imgUrl;
+      const thumbUrl = isAllowedProxyUrl(rawThumb).ok ? rawThumb : imgUrl;
+
+      const cleanTitle =
+        tagList.length > 0
+          ? buildWallhavenTagTitle(tagList, `Pixabay #${id}`)
+          : `Pixabay #${id}`;
+      const ext = fileExtFromUrl(imgUrl, ".jpg");
+      const likes = Math.max(0, Number(hit.likes ?? 0));
+      const likesBoost = Math.min(5.0, Math.log1p(likes) * 0.9);
+      const resBonus = w >= 5120 ? 4.5 : w >= 3840 ? 3.0 : w >= 2560 ? 1.5 : 0.0;
+      const ecBonus = editorsChoice ? 2.5 : 0.0;
+      const pre = Math.max(66.0, Math.min(92.0, 81.0 + resBonus + likesBoost + ecBonus - idx * 0.8));
+
+      const user = String(hit.user ?? "").trim();
+      out.push({
+        uid: `pxb-${id}`,
+        title: cleanTitle,
+        filename: `pixabay-${sanitizeSlug(id, 32)}${ext}`,
+        url: imgUrl,
+        thumbUrl,
+        provider: "pixabay",
+        resolutionHint: `${w}x${h}`,
+        width: w,
+        height: h,
+        fileSize: Number(hit.imageSize) || undefined,
+        preScore: Math.round(pre * 10) / 10,
+        license: "Pixabay Content License",
+        licenseUrl: "https://pixabay.com/service/license-summary/",
+        attribution: user || undefined,
+        sourceUrl: normalizeHttpUrlToHttps(hit.pageURL) || "https://pixabay.com",
+        provenance: {
+          uploader: user || undefined,
+          tagsVerified: tagList.length > 0,
+          tags: tagList.slice(0, 6),
+          fileSizeBytes: Number(hit.imageSize) || undefined,
+          providerCategory: "general",
+          detectedProfile: resolvedProfile,
+        },
+      });
+      if (out.length >= maxItems) break;
+    }
+  };
+
+  await runPixabayPass(true);
+  if (out.length < 4 && !signal?.aborted && !isPixabayInCooldown()) {
+    await runPixabayPass(false);
+  }
+
+  out.sort((a, b) => b.preScore - a.preScore);
+  return out.slice(0, maxItems);
+}
+
+// ---------------------------------------------------------------------------
+// Provider 11: Flickr CC-Licensed 4K/6K DSLR Photography (Optional Keyed, Direct-CORS)
+// ---------------------------------------------------------------------------
+
+interface FlickrPhoto {
+  id?: string;
+  owner?: string;
+  ownername?: string;
+  title?: string;
+  license?: string | number;
+  tags?: string;
+  datetaken?: string;
+  url_o?: string;
+  width_o?: number | string;
+  height_o?: number | string;
+  o_width?: number | string;
+  o_height?: number | string;
+  url_k?: string;
+  width_k?: number | string;
+  height_k?: number | string;
+  url_h?: string;
+}
+
+interface FlickrSearchResponse {
+  stat?: string;
+  code?: number;
+  message?: string;
+  photos?: {
+    photo?: FlickrPhoto[];
+  };
+}
+
+const FLICKR_LICENSE_MAP: Readonly<Record<string, { label: string; url: string }>> = {
+  "4": {
+    label: "CC BY 2.0",
+    url: "https://creativecommons.org/licenses/by/2.0/",
+  },
+  "5": {
+    label: "CC BY-SA 2.0",
+    url: "https://creativecommons.org/licenses/by-sa/2.0/",
+  },
+  "6": {
+    label: "CC BY-ND 2.0",
+    url: "https://creativecommons.org/licenses/by-nd/2.0/",
+  },
+  "7": {
+    label: "No Known Copyright",
+    url: "https://www.flickr.com/commons/usage/",
+  },
+  "9": {
+    label: "CC0 1.0",
+    url: "https://creativecommons.org/publicdomain/zero/1.0/",
+  },
+  "10": {
+    label: "Public Domain Mark",
+    url: "https://creativecommons.org/publicdomain/mark/1.0/",
+  },
+};
+
+export async function collectFlickrCandidates(
+  payload: DiscoverQueryPayload,
+  apiKey?: string,
+  maxItems = 12,
+  signal?: AbortSignal,
+  stats?: DiscoverFilteredStats,
+): Promise<DiscoveryCandidate[]> {
+  const key = (apiKey ?? process.env.FLICKR_API_KEY ?? "").trim();
+  const customQ = (payload.query ?? "").trim();
+  const query = customQ || (payload.optionalQuery ?? "").trim();
+  if (!key || !query) {
+    return [];
+  }
+
+  const aspect = getAspectSpec(payload.aspectRatio, payload.minResolution);
+  const page = normalizePage(payload.page);
+  const resolvedProfile = resolveMediaProfile(payload);
+  const strictAi = payload.strictAiFilter !== false;
+  const isPortrait = aspect.orientation === "portrait";
+
+  const params = new URLSearchParams({
+    method: "flickr.photos.search",
+    api_key: key,
+    text: query,
+    license: "4,5,6,7,9,10",
+    sort: "interestingness-desc",
+    safe_search: "1",
+    content_type: resolvedProfile === "digital" ? "4" : "1",
+    media: "photos",
+    extras: "url_o,url_k,url_h,o_dims,owner_name,license,tags,date_taken",
+    per_page: "24",
+    page: String(page),
+    format: "json",
+    nojsoncallback: "1",
+  });
+
+  const url = `https://www.flickr.com/services/rest/?${params.toString()}`;
+  const res = await fetchJsonWithTimeout<FlickrSearchResponse>(url, {
+    timeoutMs: PROVIDER_TIMEOUT_MS,
+    signal,
+  });
+
+  if (res?.stat === "fail") {
+    throw new Error(`Flickr API error: ${res.message || res.code || "request failed"}`);
+  }
+
+  const photos = res?.photos?.photo ?? [];
+  const out: DiscoveryCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (let idx = 0; idx < photos.length; idx++) {
+    const p = photos[idx];
+    const id = String(p.id ?? "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    if (stats) stats.totalScanned++;
+
+    const urlO = String(p.url_o ?? "").trim();
+    const wO = Number(p.width_o ?? p.o_width ?? 0);
+    const hO = Number(p.height_o ?? p.o_height ?? 0);
+    const urlK = String(p.url_k ?? "").trim();
+    const wK = Number(p.width_k ?? 0);
+    const hK = Number(p.height_k ?? 0);
+
+    let imgUrl = "";
+    let w = 0;
+    let h = 0;
+    if (urlO && wO >= aspect.minWidth && hO >= aspect.minHeight && isAllowedProxyUrl(urlO).ok) {
+      imgUrl = urlO;
+      w = wO;
+      h = hO;
+    } else if (
+      urlK &&
+      wK >= aspect.minWidth &&
+      hK >= aspect.minHeight &&
+      isAllowedProxyUrl(urlK).ok
+    ) {
+      imgUrl = urlK;
+      w = wK;
+      h = hK;
+    }
+
+    if (!imgUrl || w < aspect.minWidth || h < aspect.minHeight) {
+      if (stats) stats.lowResOrDensity++;
+      continue;
+    }
+
+    const ratio = w / Math.max(1, h);
+    if (ratio < aspect.minRatio || ratio > aspect.maxRatio) {
+      if (stats) stats.lowResOrDensity++;
+      continue;
+    }
+
+    const rawTitle = stripHtml(String(p.title ?? "")).slice(0, 72);
+    const title = rawTitle || `Flickr #${id}`;
+    const tagsStr = String(p.tags ?? "").trim();
+    const tagList = tagsStr ? tagsStr.split(/\s+/).filter(Boolean) : [];
+
+    if (
+      strictAi &&
+      (AI_TAG_PATTERNS.test(title) ||
+        AI_TAG_PATTERNS.test(tagsStr) ||
+        tagList.some((t) => AI_TAG_PATTERNS.test(t)))
+    ) {
+      if (stats) stats.aiBlocked++;
+      continue;
+    }
+    if (
+      isBannedTitle(title, isPortrait, query, {
+        mediaProfile: resolvedProfile,
+        allowSketchy: payload.allowSketchy,
+        strictAi,
+      })
+    ) {
+      if (stats) stats.nonWallpaper++;
+      continue;
+    }
+
+    const rawThumb = String(p.url_h ?? "").trim() || urlK || imgUrl;
+    const thumbUrl = isAllowedProxyUrl(rawThumb).ok ? rawThumb : imgUrl;
+
+    const owner = String(p.owner ?? "").trim();
+    const ownerName = String(p.ownername ?? "").trim();
+    const licenseInfo = FLICKR_LICENSE_MAP[String(p.license ?? "").trim()];
+    const era = parseCreatedEra(p.datetaken);
+    const isPreAiEra = era.createdYear !== undefined ? era.createdYear <= 2021 : undefined;
+    const ext = fileExtFromUrl(imgUrl, ".jpg");
+
+    const resBonus = w >= 5120 ? 4.5 : w >= 3840 ? 3.0 : w >= 2560 ? 1.5 : 0.0;
+    const preAiBonus = isPreAiEra ? 2.0 : 0.0;
+    const pre = Math.max(68.0, Math.min(93.0, 84.0 + resBonus + preAiBonus - idx * 0.9));
+
+    out.push({
+      uid: `flk-${id}`,
+      title,
+      filename: `flickr-${sanitizeSlug(id, 32)}${ext}`,
+      url: imgUrl,
+      thumbUrl,
+      provider: "flickr",
+      resolutionHint: `${w}x${h}`,
+      width: w,
+      height: h,
+      preScore: Math.round(pre * 10) / 10,
+      license: licenseInfo?.label ?? "Flickr Creative Commons",
+      licenseUrl: licenseInfo?.url,
+      attribution: ownerName || undefined,
+      authorUrl: owner
+        ? `https://www.flickr.com/photos/${encodeURIComponent(owner)}/`
+        : undefined,
+      sourceUrl: owner
+        ? `https://www.flickr.com/photos/${encodeURIComponent(owner)}/${encodeURIComponent(id)}`
+        : `https://www.flickr.com/photo.gne?id=${encodeURIComponent(id)}`,
+      provenance: {
+        createdYear: era.createdYear,
+        isPreAiEra,
+        tagsVerified: tagList.length > 0,
+        tags: tagList.slice(0, 8),
+        providerCategory: "general",
+        detectedProfile: resolvedProfile,
+      },
+    });
+    if (out.length >= maxItems) break;
+  }
+
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Provider 6 & 7: Optional Keyed High-Craft APIs (Pexels & Unsplash)
 // ---------------------------------------------------------------------------
 
@@ -3748,7 +5144,13 @@ function buildCacheKey(
   payload: DiscoverQueryPayload,
   resolvedMediaProfile: MediaProfile,
   effectiveIntent: DiscoverIntent,
-  keyFlags: { wallhavenKey: boolean; pexels: boolean; unsplash: boolean },
+  keyFlags: {
+    wallhavenKey: boolean;
+    pexels: boolean;
+    unsplash: boolean;
+    pixabay: boolean;
+    flickr: boolean;
+  },
 ): string {
   const normalized = {
     intent: effectiveIntent,
@@ -3803,6 +5205,9 @@ export function clearDiscoveryCache(): void {
   discoveryCache.clear();
   inFlightDiscovery.clear();
   clearWallhavenMetaCache();
+  clearEsaFeedCache();
+  clearBlenderArtistsCache();
+  clearThumbHashCache();
   resetProviderGovernors();
 }
 
@@ -3823,11 +5228,15 @@ export async function discoverWallpapers(
   const whKey = (process.env.WALLHAVEN_API_KEY ?? "").trim();
   const pexelsKey = (process.env.PEXELS_API_KEY ?? "").trim();
   const unsplashKey = (process.env.UNSPLASH_ACCESS_KEY ?? "").trim();
+  const pixabayKey = (process.env.PIXABAY_API_KEY ?? "").trim();
+  const flickrKey = (process.env.FLICKR_API_KEY ?? "").trim();
 
   const keyedProvidersAvailable = {
     wallhavenKey: Boolean(whKey),
     pexels: Boolean(pexelsKey),
     unsplash: Boolean(unsplashKey),
+    pixabay: Boolean(pixabayKey),
+    flickr: Boolean(flickrKey),
   };
 
   const limit = Math.max(1, Math.min(60, Math.floor(payload.limit ?? 18)));
@@ -3844,7 +5253,11 @@ export async function discoverWallpapers(
   );
 
   const buildResponseFromResult = (res: InFlightDiscoveryResult): DiscoverResponse => {
-    const candidates = interleaveRoundRobin(res.buckets, { limit, excludeUids });
+    const rawInterleaved = interleaveRoundRobin(res.buckets, {
+      limit: Math.min(60, limit + 12),
+      excludeUids,
+    });
+    const candidates = deduplicateCandidatesPerceptually(rawInterleaved).slice(0, limit);
     return {
       candidates,
       enabledProviders: [...res.enabledProviders],
@@ -3879,8 +5292,17 @@ export async function discoverWallpapers(
         : resolvedMediaProfile === "art"
           ? ["cleveland", "wikimedia", "wallhaven"]
           : resolvedMediaProfile === "digital"
-            ? ["wallhaven"]
-            : ["wallhaven", "wikimedia", "nasa", "pexels", "unsplash"];
+            ? ["wallhaven", "blenderartists", "unsplash", "pexels", "pixabay"]
+            : [
+                "wallhaven",
+                "wikimedia",
+                "nasa",
+                "esa",
+                "pexels",
+                "unsplash",
+                "pixabay",
+                "flickr",
+              ];
 
     const requested = new Set<ProviderId>(explicitSources ? payload.sources! : defaultProviders);
 
@@ -3980,6 +5402,45 @@ export async function discoverWallpapers(
       }
     }
 
+    if (requested.has("esa")) {
+      const isExplicitEsaOnly =
+        explicitSources && payload.sources!.length === 1 && payload.sources![0] === "esa";
+      const hasNasaFallbackQuery = Boolean((payload.nasaQuery ?? "").trim());
+      const shouldRunEsa = isExplicitEsaOnly
+        ? true
+        : userQuery
+          ? isSpaceQuery(userQuery)
+          : hasNasaFallbackQuery;
+
+      if (shouldRunEsa) {
+        tasks.push({
+          provider: "esa",
+          stats: createEmptyStats(),
+          run: (sig, st) =>
+            collectEsaCandidates(
+              payload,
+              isSingleProvider ? singleProviderCap : Math.min(12, perProviderCap),
+              sig,
+              st,
+            ),
+        });
+      }
+    }
+
+    if (requested.has("blenderartists")) {
+      tasks.push({
+        provider: "blenderartists",
+        stats: createEmptyStats(),
+        run: (sig, st) =>
+          collectBlenderArtistsCandidates(
+            payload,
+            isSingleProvider ? singleProviderCap : Math.min(12, perProviderCap),
+            sig,
+            st,
+          ),
+      });
+    }
+
     if (requested.has("pexels")) {
       if (pexelsKey) {
         const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
@@ -4011,6 +5472,37 @@ export async function discoverWallpapers(
         }
       } else if (explicitSources) {
         warnings.push("Unsplash skipped: UNSPLASH_ACCESS_KEY is not configured.");
+      }
+    }
+
+    if (requested.has("pixabay")) {
+      if (pixabayKey) {
+        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
+        if (hasOptQ && !isPixabayInCooldown()) {
+          tasks.push({
+            provider: "pixabay",
+            stats: createEmptyStats(),
+            run: (sig, st) =>
+              collectPixabayCandidates(payload, pixabayKey, perProviderCap, sig, st),
+          });
+        }
+      } else if (explicitSources) {
+        warnings.push("Pixabay skipped: PIXABAY_API_KEY is not configured.");
+      }
+    }
+
+    if (requested.has("flickr")) {
+      if (flickrKey) {
+        const hasOptQ = Boolean(userQuery || (payload.optionalQuery ?? "").trim());
+        if (hasOptQ) {
+          tasks.push({
+            provider: "flickr",
+            stats: createEmptyStats(),
+            run: (sig, st) => collectFlickrCandidates(payload, flickrKey, perProviderCap, sig, st),
+          });
+        }
+      } else if (explicitSources) {
+        warnings.push("Flickr skipped: FLICKR_API_KEY is not configured.");
       }
     }
 
@@ -4082,7 +5574,13 @@ export async function discoverWallpapers(
           effectiveResolvedProfile = "anime";
           for (let bi = buckets.length - 1; bi >= 0; bi--) {
             const prov = buckets[bi][0]?.provider;
-            if (prov === "wikimedia" || prov === "unsplash" || prov === "pexels") {
+            if (
+              prov === "wikimedia" ||
+              prov === "unsplash" ||
+              prov === "pexels" ||
+              prov === "pixabay" ||
+              prov === "flickr"
+            ) {
               buckets.splice(bi, 1);
             }
           }
@@ -4136,6 +5634,28 @@ export async function discoverWallpapers(
       }
       return (b[0]?.preScore ?? 0) - (a[0]?.preScore ?? 0);
     });
+
+    // Server-side crop-invariant perceptual deduplication on compact (~15 KB) thumbnails
+    // (runs outside Vitest mocks; caches dual dHashes in-process + Edge CDN at 0 FOT cost).
+    if (process.env.NODE_ENV !== "test" && !process.env.VITEST && buckets.length > 0) {
+      const previewSlice = interleaveRoundRobin(buckets, {
+        limit: Math.min(60, limit + 12),
+      });
+      if (previewSlice.length > 1) {
+        const deduped = await enrichAndDeduplicateCandidates(previewSlice, {
+          userAgent: getWallroomUserAgent(),
+        });
+        const keptByUid = new Map<string, DiscoveryCandidate>(
+          deduped.map((c) => [c.uid, c]),
+        );
+        const inspectedUids = new Set(previewSlice.map((c) => c.uid));
+        for (let bi = 0; bi < buckets.length; bi++) {
+          buckets[bi] = buckets[bi]
+            .filter((c) => !inspectedUids.has(c.uid) || keptByUid.has(c.uid))
+            .map((c) => keptByUid.get(c.uid) ?? c);
+        }
+      }
+    }
 
     const result: InFlightDiscoveryResult = {
       buckets,
