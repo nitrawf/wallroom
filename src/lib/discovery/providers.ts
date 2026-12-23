@@ -3847,6 +3847,8 @@ export async function collectEsaCandidates(
 // Provider 9: Blender Artists Finished Projects (Zero-Key, Direct-CORS 3D/Digital)
 // ---------------------------------------------------------------------------
 
+type BlenderRawTag = string | { id?: number; name?: string; slug?: string };
+
 interface BlenderTopicSummary {
   id?: number;
   title?: string;
@@ -3855,7 +3857,7 @@ interface BlenderTopicSummary {
   like_count?: number;
   views?: number;
   created_at?: string;
-  tags?: string[];
+  tags?: BlenderRawTag[];
 }
 
 interface BlenderTopResponse {
@@ -3885,10 +3887,30 @@ interface BlenderTopicDetail {
   image_url?: string | null;
   like_count?: number;
   views?: number;
-  tags?: string[];
+  tags?: BlenderRawTag[];
   post_stream?: {
     posts?: BlenderTopicPost[];
   };
+}
+
+function extractBlenderTagStrings(raw?: BlenderRawTag[]): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    let label = "";
+    if (typeof entry === "string") {
+      label = entry.trim();
+    } else if (entry && typeof entry === "object") {
+      label = String(entry.name ?? entry.slug ?? "").trim();
+    }
+    if (!label || /^\[object\s+[^\]]+\]$/i.test(label)) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+  }
+  return out;
 }
 
 interface BlenderLightboxImage {
@@ -4171,11 +4193,9 @@ export async function collectBlenderArtistsCandidates(
     const title =
       stripHtml(String(detail.title ?? topic.title ?? "")).slice(0, 72) ||
       `Blender Render #${topicId}`;
-    const topicTags = Array.isArray(detail.tags)
-      ? detail.tags.map(String)
-      : Array.isArray(topic.tags)
-        ? topic.tags.map(String)
-        : [];
+    const detailTags = extractBlenderTagStrings(detail.tags);
+    const topicTags =
+      detailTags.length > 0 ? detailTags : extractBlenderTagStrings(topic.tags);
 
     if (
       strictAi &&

@@ -4912,6 +4912,11 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
             title: "Obsidian Glass Monolith",
             slug: "obsidian-glass-monolith",
             like_count: 240,
+            tags: [
+              { id: 11, name: "cycles", slug: "cycles" },
+              { id: 12, name: "architecture", slug: "architecture" },
+              { id: 13, name: "cycles", slug: "cycles" },
+            ],
             post_stream: {
               posts: [
                 {
@@ -5016,6 +5021,7 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
     expect(topRes[0].provenance?.createdYear).toBe(2025);
     expect(topRes[0].provenance?.isHumanJuried).toBe(true);
     expect(topRes[0].provenance?.detectedProfile).toBe("digital");
+    expect(topRes[0].provenance?.tags).toEqual(["cycles", "architecture"]);
     expect(stats.aiBlocked).toBe(1);
     expect(stats.lowResOrDensity).toBe(1);
 

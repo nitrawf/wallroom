@@ -1820,24 +1820,46 @@ export function WallpaperLightbox({
                 </div>
               )}
 
-              {candidate.provenance?.tags && candidate.provenance.tags.length > 0 && (
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
-                  {candidate.provenance.tags.slice(0, 8).map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => {
-                        onClickTag(tag);
-                        onClose();
-                      }}
-                      className="wr-press-sm text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
-                      title={`Browse "${tag}"`}
-                    >
-                      {tag}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {(() => {
+                const rawTags = candidate.provenance?.tags as unknown[] | undefined;
+                if (!Array.isArray(rawTags) || rawTags.length === 0) return null;
+                const cleanTags: string[] = [];
+                const seen = new Set<string>();
+                for (const entry of rawTags) {
+                  let label = "";
+                  if (typeof entry === "string") {
+                    label = entry.trim();
+                  } else if (entry && typeof entry === "object") {
+                    const obj = entry as { name?: unknown; slug?: unknown };
+                    label = String(obj.name ?? obj.slug ?? "").trim();
+                  }
+                  if (!label || /^\[object\s+[^\]]+\]$/i.test(label)) continue;
+                  const key = label.toLowerCase();
+                  if (seen.has(key)) continue;
+                  seen.add(key);
+                  cleanTags.push(label);
+                  if (cleanTags.length >= 8) break;
+                }
+                if (cleanTags.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+                    {cleanTags.map((tag, idx) => (
+                      <button
+                        key={`${tag}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          onClickTag(tag);
+                          onClose();
+                        }}
+                        className="wr-press-sm text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
+                        title={`Browse "${tag}"`}
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
