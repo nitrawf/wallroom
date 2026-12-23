@@ -50,11 +50,17 @@ function ensureUnsplashUtm(url?: string): string | undefined {
   }
 }
 
-function joinWithMidDot(parts: React.ReactNode[]): React.ReactNode {
+function joinWithMidDot(
+  parts: React.ReactNode[],
+  onDarkOverlay?: boolean
+): React.ReactNode {
   return parts.map((part, idx) => (
     <React.Fragment key={idx}>
       {idx > 0 && (
-        <span aria-hidden="true" className="text-[var(--ink-faint)]">
+        <span
+          aria-hidden="true"
+          className={onDarkOverlay ? "text-white/50" : "text-[var(--ink-faint)]"}
+        >
           {" · "}
         </span>
       )}
@@ -65,7 +71,7 @@ function joinWithMidDot(parts: React.ReactNode[]): React.ReactNode {
 
 function renderPinAttribution(
   pin: PinnedRecord,
-  opts?: { stopPropagation?: boolean; compact?: boolean }
+  opts?: { stopPropagation?: boolean; compact?: boolean; onDarkOverlay?: boolean }
 ): React.ReactNode {
   const stop = opts?.stopPropagation
     ? (e: React.MouseEvent) => e.stopPropagation()
@@ -73,7 +79,12 @@ function renderPinAttribution(
   const pointerClass = opts?.stopPropagation
     ? "pointer-events-none sm:group-hover:pointer-events-auto sm:group-focus-within:pointer-events-auto "
     : "";
-  const linkClass = `${pointerClass}text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50`;
+  const linkClass = opts?.onDarkOverlay
+    ? `${pointerClass}text-white/85 underline decoration-white/30 underline-offset-[3px] transition-colors hover:text-white hover:decoration-white/75`
+    : `${pointerClass}text-[var(--ink-secondary)] underline decoration-[var(--border-visible)] underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]`;
+  const emphasisClass = opts?.onDarkOverlay
+    ? "text-white/90"
+    : "text-[var(--ink-secondary)]";
   const authorName = pin.attribution?.trim();
   const provider = (pin.provider || "").toLowerCase();
 
@@ -96,7 +107,7 @@ function renderPinAttribution(
                   {authorName}
                 </a>
               ) : (
-                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+                <span className={emphasisClass}>{authorName}</span>
               )}{" "}
               on{" "}
             </>
@@ -133,7 +144,7 @@ function renderPinAttribution(
                   {authorName}
                 </a>
               ) : (
-                <span className="text-[var(--ink-secondary)]">{authorName}</span>
+                <span className={emphasisClass}>{authorName}</span>
               )}{" "}
               on{" "}
             </>
@@ -169,7 +180,7 @@ function renderPinAttribution(
               {authorName}
             </a>
           ) : (
-            <span key="author" className="text-[var(--ink-secondary)]">
+            <span key="author" className={emphasisClass}>
               {authorName}
             </span>
           )
@@ -209,7 +220,7 @@ function renderPinAttribution(
           <span key="source">Wikimedia Commons</span>
         )
       );
-      return joinWithMidDot(parts);
+      return joinWithMidDot(parts, opts?.onDarkOverlay);
     }
 
     case "cleveland": {
@@ -228,7 +239,7 @@ function renderPinAttribution(
               {authorName}
             </a>
           ) : (
-            <span key="artist" className="text-[var(--ink-secondary)]">
+            <span key="artist" className={emphasisClass}>
               {authorName}
             </span>
           )
@@ -258,7 +269,7 @@ function renderPinAttribution(
           {opts?.compact ? "Cleveland Museum" : "Cleveland Museum of Art"}
         </a>
       );
-      return joinWithMidDot(parts);
+      return joinWithMidDot(parts, opts?.onDarkOverlay);
     }
 
     case "nasa": {
@@ -267,22 +278,25 @@ function renderPinAttribution(
           ? authorName
           : `${authorName} / NASA`
         : "NASA";
-      return joinWithMidDot([
-        <span key="courtesy">
-          Image courtesy of{" "}
-          <span className="text-[var(--ink-secondary)]">{courtesyLabel}</span>
-        </span>,
-        <a
-          key="nasa-lib"
-          href={pin.sourceUrl || "https://images.nasa.gov"}
-          target="_blank"
-          rel="noopener"
-          onClick={stop}
-          className={linkClass}
-        >
-          NASA Library
-        </a>,
-      ]);
+      return joinWithMidDot(
+        [
+          <span key="courtesy">
+            Image courtesy of{" "}
+            <span className={emphasisClass}>{courtesyLabel}</span>
+          </span>,
+          <a
+            key="nasa-lib"
+            href={pin.sourceUrl || "https://images.nasa.gov"}
+            target="_blank"
+            rel="noopener"
+            onClick={stop}
+            className={linkClass}
+          >
+            NASA Library
+          </a>,
+        ],
+        opts?.onDarkOverlay
+      );
     }
 
     case "konachan":
@@ -307,7 +321,7 @@ function renderPinAttribution(
         parts.push(
           <span key="uploader">
             Uploaded by{" "}
-            <span className="text-[var(--ink-secondary)]">{authorName}</span>
+            <span className={emphasisClass}>{authorName}</span>
           </span>
         );
       }
@@ -327,7 +341,7 @@ function renderPinAttribution(
           <span key="host">{hostName}</span>
         )
       );
-      return joinWithMidDot(parts);
+      return joinWithMidDot(parts, opts?.onDarkOverlay);
     }
 
     default: {
@@ -346,7 +360,7 @@ function renderPinAttribution(
               {authorName}
             </a>
           ) : (
-            <span key="author" className="text-[var(--ink-secondary)]">
+            <span key="author" className={emphasisClass}>
               {authorName}
             </span>
           )
@@ -377,7 +391,7 @@ function renderPinAttribution(
           </span>
         );
       }
-      return joinWithMidDot(parts);
+      return joinWithMidDot(parts, opts?.onDarkOverlay);
     }
   }
 }
@@ -432,7 +446,7 @@ export function SavedView({
   const hiddenCount = entries.length + legacyUids.length + orphanDhashes.length;
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)]">
+    <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <div className="mx-auto max-w-[1600px] space-y-12 px-4 py-8 sm:px-6 sm:py-10 lg:px-10">
         {/* Saved Wallpapers */}
         <section className="space-y-5">
@@ -493,21 +507,21 @@ export function SavedView({
                 return (
                   <article
                     key={pin.uid}
-                    className={`group relative ${pinAspectClass} overflow-hidden rounded-[4px] bg-[var(--bg-stage)] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100`}
+                    className={`wr-press group relative ${pinAspectClass} overflow-hidden rounded-[8px] bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] transition-[transform,box-shadow,border-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:-translate-y-1 sm:hover:ring-[var(--card-hover-ring)] sm:hover:shadow-[var(--popover-shadow)] motion-reduce:sm:hover:translate-y-0`}
                   >
                     {pinThumbUrl ? (
                       <button
                         type="button"
                         onClick={() => setPreviewPin(pin)}
                         aria-label={`Preview ${pin.name}`}
-                        className="block h-full w-full text-left focus:outline-none"
+                        className="block h-full w-full overflow-hidden text-left focus:outline-none"
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={pinThumbUrl}
                           alt={pin.name}
                           loading="lazy"
-                          className={`h-full w-full object-cover ${pinObjectPosClass}`}
+                          className={`h-full w-full object-cover ${pinObjectPosClass} transition-transform duration-[480ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.04] motion-reduce:sm:group-hover:scale-100`}
                         />
                       </button>
                     ) : (
@@ -535,24 +549,24 @@ export function SavedView({
                       }}
                       aria-label={`Remove ${pin.name} from Saved`}
                       title="Remove from Saved"
-                      className="pointer-events-none absolute top-2.5 right-2.5 z-10 hidden h-7 w-7 items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] opacity-0 backdrop-blur-sm transition-opacity duration-200 hover:border-white/25 hover:text-[var(--ink-primary)] sm:flex sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100 sm:group-hover:pointer-events-auto sm:group-hover:opacity-100"
+                      className="wr-press-sm pointer-events-none absolute top-2.5 right-2.5 z-10 hidden h-7 w-7 items-center justify-center rounded-full border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] text-[var(--ink-secondary)] opacity-0 backdrop-blur-md transition-opacity duration-200 hover:border-[var(--card-hover-ring)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] sm:flex sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100 sm:group-hover:pointer-events-auto sm:group-hover:opacity-100"
                     >
                       <X className="h-3.5 w-3.5" strokeWidth={1.75} />
                     </button>
 
                     {/* Soft bottom vignette (hover/focus on desktop; mobile stays pure artwork) */}
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 hidden items-end justify-between gap-3 bg-gradient-to-t from-[#0D0C0B]/88 via-[#0D0C0B]/30 to-transparent px-3.5 pt-12 pb-3 opacity-0 transition-opacity duration-200 sm:flex sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 hidden items-end justify-between gap-3 bg-gradient-to-t from-black/82 via-black/32 to-transparent px-3.5 pt-12 pb-3 opacity-0 transition-opacity duration-200 sm:flex sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                        <div className="truncate text-[13px] font-medium text-white">
                           {pin.name}
                         </div>
-                        <div className="truncate text-[11px] leading-snug text-[var(--ink-muted)]">
+                        <div className="truncate text-[11px] leading-snug text-white/75">
                           {pin.width && pin.height ? (
                             <>
-                              <span className="font-mono-tabular text-[var(--ink-secondary)]">
+                              <span className="font-mono-tabular text-white/90">
                                 {pin.width} × {pin.height}
                               </span>
-                              <span aria-hidden="true" className="text-[var(--ink-faint)]">
+                              <span aria-hidden="true" className="text-white/50">
                                 {" · "}
                               </span>
                             </>
@@ -560,6 +574,7 @@ export function SavedView({
                           {renderPinAttribution(pin, {
                             stopPropagation: true,
                             compact: true,
+                            onDarkOverlay: true,
                           })}
                         </div>
                       </div>
@@ -578,7 +593,7 @@ export function SavedView({
                             }}
                             aria-label={`Download ${pin.name}`}
                             title="Download original"
-                            className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-primary)] backdrop-blur-sm transition-colors hover:border-white/25 hover:bg-[#181614] disabled:opacity-50"
+                            className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] text-[var(--ink-primary)] backdrop-blur-md hover:border-[var(--card-hover-ring)] hover:bg-[var(--bg-surface)] disabled:opacity-50"
                           >
                             {isDownloading ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -596,7 +611,7 @@ export function SavedView({
                             }}
                             aria-label={`Open ${pin.name} in Darkroom`}
                             title="Open in Darkroom"
-                            className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] backdrop-blur-sm transition-colors hover:border-white/25 hover:text-[var(--ink-primary)]"
+                            className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] text-[var(--ink-secondary)] backdrop-blur-md hover:border-[var(--card-hover-ring)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                           >
                             <Sliders className="h-3.5 w-3.5" strokeWidth={1.7} />
                           </button>
@@ -613,7 +628,7 @@ export function SavedView({
                             onClick={(e) => e.stopPropagation()}
                             aria-label={`Open original source for ${pin.name}`}
                             title="Open original source"
-                            className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[var(--ink-secondary)] backdrop-blur-sm transition-colors hover:border-white/25 hover:text-[var(--ink-primary)]"
+                            className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] text-[var(--ink-secondary)] backdrop-blur-md hover:border-[var(--card-hover-ring)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                           >
                             <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.7} />
                           </a>
@@ -655,10 +670,10 @@ export function SavedView({
                   {entries.map((ent) => (
                     <div
                       key={ent.uid}
-                      className="flex items-center gap-3 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
+                      className="flex items-center gap-3 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 transition-colors hover:border-[var(--border-visible)]"
                     >
                       {ent.thumbUrl ? (
-                        <div className="h-12 w-20 shrink-0 overflow-hidden rounded-[3px] bg-[var(--bg-stage)] opacity-75 ring-1 ring-inset ring-white/[0.05]">
+                        <div className="h-12 w-20 shrink-0 overflow-hidden rounded-[4px] bg-[var(--card-bg)] opacity-80 ring-1 ring-inset ring-[var(--card-ring)]">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
                             src={ent.thumbUrl}
@@ -667,7 +682,7 @@ export function SavedView({
                           />
                         </div>
                       ) : (
-                        <div className="font-mono-tabular flex h-12 w-20 shrink-0 items-center justify-center rounded-[3px] bg-[var(--bg-recessed)] text-[10px] text-[var(--ink-muted)]">
+                        <div className="font-mono-tabular flex h-12 w-20 shrink-0 items-center justify-center rounded-[4px] bg-[var(--bg-recessed)] text-[10px] text-[var(--ink-muted)]">
                           Hidden
                         </div>
                       )}
@@ -684,7 +699,7 @@ export function SavedView({
                       <button
                         type="button"
                         onClick={() => onUnblockUid(ent.uid)}
-                        className="flex shrink-0 items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                        className="wr-press flex shrink-0 items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                       >
                         <Undo2 className="h-3 w-3" strokeWidth={1.7} />
                         <span>Restore</span>
@@ -713,7 +728,7 @@ export function SavedView({
                             <button
                               type="button"
                               onClick={() => onUnblockUid(uid)}
-                              className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent-brass)] hover:underline"
+                              className="wr-press-sm flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent-brass)] hover:underline"
                             >
                               <Undo2 className="h-3 w-3" />
                               Restore
@@ -741,7 +756,7 @@ export function SavedView({
                             <button
                               type="button"
                               onClick={() => onUnblockDhash(dh)}
-                              className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent-brass)] hover:underline"
+                              className="wr-press-sm flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent-brass)] hover:underline"
                             >
                               <Undo2 className="h-3 w-3" />
                               Restore
@@ -765,13 +780,13 @@ export function SavedView({
           aria-modal="true"
           aria-label={previewPin.name}
           onClick={() => setPreviewPin(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-[var(--bg-stage)]/96 p-4 pt-14 backdrop-blur-md sm:gap-6 sm:p-6"
+          className="wr-lightbox-enter fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 overflow-y-auto bg-[var(--bg-stage)]/96 p-4 pt-14 backdrop-blur-md sm:gap-6 sm:p-6"
         >
           <button
             type="button"
             aria-label="Close saved preview"
             onClick={() => setPreviewPin(null)}
-            className="fixed top-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/85 text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+            className="wr-press fixed top-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] text-[var(--ink-secondary)] backdrop-blur-md hover:border-[var(--card-hover-ring)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
@@ -819,7 +834,7 @@ export function SavedView({
 
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-w-[92vw] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 py-3 text-xs"
+            className="flex max-w-[92vw] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-recessed)] px-4 py-3 text-xs shadow-[var(--popover-shadow)]"
           >
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -848,7 +863,7 @@ export function SavedView({
                       }
                       target="_blank"
                       rel="noopener"
-                      className="inline-flex items-center gap-1 text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50"
+                      className="inline-flex items-center gap-1 text-[var(--ink-secondary)] underline decoration-[var(--border-visible)] underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]"
                     >
                       <span>Original source</span>
                       <ExternalLink className="h-3 w-3" strokeWidth={1.65} />
@@ -876,7 +891,7 @@ export function SavedView({
                       setDownloadingUid(null)
                     );
                   }}
-                  className="flex items-center gap-1.5 rounded-[5px] bg-[var(--cta-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                  className="wr-cta-shine wr-press flex items-center gap-1.5 rounded-[5px] bg-[var(--cta-bg)] px-3 py-1.5 text-[12px] font-medium text-[var(--cta-ink)] hover:opacity-90 disabled:opacity-50"
                 >
                   {downloadingUid === previewPin.uid ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -894,7 +909,7 @@ export function SavedView({
                     setPreviewPin(null);
                     onOpenPinnedInDarkroom(target);
                   }}
-                  className="flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                  className="wr-press flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <Sliders className="h-3.5 w-3.5" strokeWidth={1.7} />
                   <span>Darkroom</span>
@@ -907,7 +922,7 @@ export function SavedView({
                   setPreviewPin(null);
                 }}
                 aria-label="Remove from Saved"
-                className="flex items-center justify-center rounded-[5px] border border-[var(--border-subtle)] p-1.5 text-[var(--ink-muted)] transition-colors hover:border-[var(--danger)]/45 hover:text-[var(--danger)]"
+                className="wr-press-sm flex items-center justify-center rounded-[5px] border border-[var(--border-subtle)] p-1.5 text-[var(--ink-muted)] hover:border-[var(--danger)]/45 hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
               >
                 <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
               </button>

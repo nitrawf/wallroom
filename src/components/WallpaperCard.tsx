@@ -12,7 +12,10 @@ export interface WallpaperCardProps {
   isPinned: boolean;
   isDownloading: boolean;
   eager?: boolean;
+  featured?: boolean;
+  index?: number;
   cardRef?: (el: HTMLElement | null) => void;
+  onHoverAccent?: (hex: string | null) => void;
   onOpen: (item: CuratedCardItem) => void;
   onSave: (item: CuratedCardItem) => void;
   onDownload: (item: CuratedCardItem) => void;
@@ -186,13 +189,91 @@ function formatShortProvenance(item: CuratedCardItem): string {
   return shortCam || providerName;
 }
 
+function normalizeHex(raw: string | undefined | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  let cleaned = raw.trim();
+  if (cleaned.startsWith("#")) cleaned = cleaned.slice(1);
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    cleaned =
+      cleaned[0] +
+      cleaned[0] +
+      cleaned[1] +
+      cleaned[1] +
+      cleaned[2] +
+      cleaned[2];
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return null;
+  return `#${cleaned.toLowerCase()}`;
+}
+
+function extractCardPalette(
+  reportHexes?: string[],
+  candidateHexes?: string[]
+): { swatches: string[]; glowHex: string | null } {
+  const swatches: string[] = [];
+  const seen = new Set<string>();
+
+  const pushFrom = (list?: string[]) => {
+    if (!list) return;
+    for (const raw of list) {
+      if (swatches.length >= 4) break;
+      const hex = normalizeHex(raw);
+      if (hex && !seen.has(hex)) {
+        seen.add(hex);
+        swatches.push(hex);
+      }
+    }
+  };
+
+  pushFrom(reportHexes);
+  pushFrom(candidateHexes);
+
+  let bestHex: string | null = null;
+  let bestScore = -1;
+
+  for (const hex of swatches) {
+    const r = parseInt(hex.slice(1, 3), 16) / 255;
+    const g = parseInt(hex.slice(3, 5), 16) / 255;
+    const b = parseInt(hex.slice(5, 7), 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const delta = max - min;
+    const l = (max + min) / 2;
+
+    // Skip near-black swatches so ambient hover glows remain luminous
+    if (max < 0.14 || l < 0.08) continue;
+
+    const sat = delta === 0 ? 0 : delta / (1 - Math.abs(2 * l - 1));
+    const midWeight = Math.max(0.15, 1 - Math.abs(l - 0.52) * 1.15);
+    const score =
+      delta * 1.5 + sat * 0.65 * midWeight + (l > 0.16 && l < 0.86 ? 0.12 : 0);
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestHex = hex;
+    }
+  }
+
+  return { swatches, glowHex: bestHex };
+}
+
+function isFinePointer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+}
+
 export const WallpaperCard = React.memo(function WallpaperCard({
   item,
   aspectRatio,
   isPinned,
   isDownloading,
   eager = false,
+  featured = false,
+  index,
   cardRef,
+  onHoverAccent,
   onOpen,
   onSave,
   onDownload,
@@ -214,6 +295,23 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   const imgSrc = previewFailed && item.previewUrl ? fallbackSrc : primarySrc;
   const [imgLoaded, setImgLoaded] = React.useState(false);
   const imgRef = React.useRef<HTMLImageElement | null>(null);
+  const isHoveredRef = React.useRef(false);
+  const onHoverAccentRef = React.useRef(onHoverAccent);
+  onHoverAccentRef.current = onHoverAccent;
+
+  // Trigger crisp .wr-pop burst whenever isPinned flips false -> true
+  const prevPinnedRef = React.useRef(isPinned);
+  const [savePop, setSavePop] = React.useState(false);
+
+  React.useEffect(() => {
+    if (isPinned && !prevPinnedRef.current) {
+      setSavePop(true);
+      const timer = window.setTimeout(() => setSavePop(false), 420);
+      prevPinnedRef.current = isPinned;
+      return () => window.clearTimeout(timer);
+    }
+    prevPinnedRef.current = isPinned;
+  }, [isPinned]);
 
   React.useEffect(() => {
     setPreviewFailed(false);
@@ -225,6 +323,21 @@ export const WallpaperCard = React.memo(function WallpaperCard({
       setImgLoaded(true);
     }
   }, [imgSrc]);
+
+  React.useEffect(() => {
+    return () => {
+      if (isHoveredRef.current) {
+        isHoveredRef.current = false;
+        onHoverAccentRef.current?.(null);
+      }
+    };
+  }, []);
+
+  const { swatches, glowHex } = React.useMemo(
+    () => extractCardPalette(report?.dominantHex, candidate.colors),
+    [report?.dominantHex, candidate.colors]
+  );
+  const paletteDots = swatches.slice(0, 3);
 
   // When a tall portrait wallpaper (e.g. 9:19.5 or 9:21) is trimmed vertically inside a 9:16 card,
   // anchor slightly toward the upper third (28%) so character heads, faces, and skies aren't clipped.
@@ -241,6 +354,38 @@ export const WallpaperCard = React.memo(function WallpaperCard({
   );
   const provenanceText = formatShortProvenance(item);
 
+  const radiusClass = featured ? "rounded-[10px]" : "rounded-[8px]";
+
+  const cardStyle = React.useMemo(() => {
+    const style: React.CSSProperties & { "--card-glow"?: string } = {
+      "--card-glow": glowHex ?? "var(--gemini-b)",
+    };
+    if (typeof index === "number") {
+      style.animationDelay = `${Math.min(Math.max(0, index), 12) * 28}ms`;
+    }
+    return style;
+  }, [glowHex, index]);
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLElement>) => {
+    if (!isFinePointer()) return;
+    const el = e.currentTarget;
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty("--mx", `${(e.clientX - rect.left).toFixed(1)}px`);
+    el.style.setProperty("--my", `${(e.clientY - rect.top).toFixed(1)}px`);
+  };
+
+  const handleMouseEnter = () => {
+    if (!isFinePointer()) return;
+    isHoveredRef.current = true;
+    onHoverAccent?.(glowHex);
+  };
+
+  const handleMouseLeave = () => {
+    if (!isHoveredRef.current) return;
+    isHoveredRef.current = false;
+    onHoverAccent?.(null);
+  };
+
   return (
     <article
       ref={cardRef}
@@ -248,7 +393,11 @@ export const WallpaperCard = React.memo(function WallpaperCard({
       tabIndex={0}
       role="button"
       aria-label={`Inspect ${candidate.title}`}
+      style={cardStyle}
       onClick={() => onOpen(item)}
+      onMouseMove={handleMouseMove}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
@@ -256,11 +405,24 @@ export const WallpaperCard = React.memo(function WallpaperCard({
           onOpen(item);
         }
       }}
-      className="wr-gallery-fade-in motion-reduce:animate-none group relative min-w-0 w-full cursor-pointer overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.05] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:scale-[1.015] sm:hover:shadow-[0_18px_48px_rgba(0,0,0,0.55)] motion-reduce:sm:hover:scale-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878]/75"
+      className={`wr-gallery-fade-in motion-reduce:animate-none group relative min-w-0 w-full cursor-pointer overflow-hidden ${radiusClass} ${
+        featured ? "sm:col-span-2 lg:col-span-2 lg:row-span-2" : ""
+      } bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] transition-[transform,box-shadow] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:hover:z-10 sm:hover:ring-[var(--card-hover-ring)] sm:hover:shadow-[0_20px_54px_-12px_rgba(0,0,0,0.48),0_0_32px_-8px_var(--card-glow)] active:scale-[0.985] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80`}
     >
       <div
-        className={`relative w-full overflow-hidden bg-[#181614] ${aspectCardClass(aspectRatio)}`}
+        className={`relative w-full overflow-hidden bg-[var(--card-bg)] ${
+          featured
+            ? `h-full ${aspectCardClass(aspectRatio)} lg:aspect-auto lg:h-full`
+            : aspectCardClass(aspectRatio)
+        }`}
       >
+        {featured && (
+          <div
+            aria-hidden="true"
+            className={`hidden w-full lg:block ${aspectCardClass(aspectRatio)}`}
+          />
+        )}
+
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           ref={imgRef}
@@ -276,15 +438,31 @@ export const WallpaperCard = React.memo(function WallpaperCard({
               setImgLoaded(true);
             }
           }}
-          className={`h-full w-full select-none object-cover ${objectPositionClass} transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          className={`absolute inset-0 h-full w-full select-none object-cover ${objectPositionClass} transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:group-hover:scale-[1.045] motion-reduce:sm:group-hover:scale-100 ${
             imgLoaded ? "opacity-100" : "opacity-0"
           }`}
         />
 
-        {/* Hairline inner print edge — keeps pure-black OLED frames subtly separated from #11100F */}
+        {/* Cursor-tracking specular glass sheen (zero React re-renders) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-[4px] ring-1 ring-inset ring-white/[0.05]"
+          className="wr-card-sheen pointer-events-none absolute inset-0 z-[5] opacity-0 transition-opacity duration-300 sm:group-hover:opacity-100"
+        />
+
+        {/* Hairline inner print edge — keeps pure-black OLED frames subtly separated in Dark & Light modes */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 z-[6] ${radiusClass} ring-1 ring-inset ring-[var(--card-ring)]`}
+        />
+
+        {/* Subtle artwork-tinted hover rim */}
+        <div
+          aria-hidden="true"
+          style={{
+            boxShadow:
+              "inset 0 0 0 1px color-mix(in srgb, var(--card-glow) 38%, transparent)",
+          }}
+          className={`pointer-events-none absolute inset-0 z-[6] ${radiusClass} opacity-0 transition-opacity duration-300 sm:group-hover:opacity-100`}
         />
 
         {/* Isolated top-right hide trigger (hover/focus only on desktop; mobile stays 100% unobstructed) */}
@@ -297,23 +475,47 @@ export const WallpaperCard = React.memo(function WallpaperCard({
             aria-label="Not for me"
             title="Not for me"
             onClick={() => onHide(item)}
-            className="flex h-[28px] w-[28px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[#A69F95] backdrop-blur-sm transition-colors hover:border-white/25 hover:bg-[#11100F]/90 hover:text-[#F3EFEA] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878]"
+            className="wr-press-sm flex h-[28px] w-[28px] items-center justify-center rounded-full border border-white/14 bg-[#0E0E12]/72 text-[#C2BDB4] backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 hover:border-white/30 hover:bg-[#0E0E12]/90 hover:text-[#F4F1EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        {/* Soft bottom vignette (hover/focus only on desktop; mobile stays 100% pure artwork) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 hidden items-end justify-between gap-2.5 bg-gradient-to-t from-[#0D0C0B]/84 via-[#0D0C0B]/28 to-transparent px-3 pt-12 pb-2.5 opacity-0 transition-opacity duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:flex sm:group-hover:pointer-events-auto sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100">
+        {/* Soft bottom vignette (dark scrim over photo ensures readability in both Light & Dark modes) */}
+        <div
+          className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 hidden items-end justify-between gap-2.5 bg-gradient-to-t from-[#0B0A0E]/88 via-[#0B0A0E]/34 to-transparent opacity-0 transition-opacity duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:flex sm:group-hover:pointer-events-auto sm:group-hover:opacity-100 sm:group-focus-within:pointer-events-auto sm:group-focus-within:opacity-100 ${
+            featured ? "px-4 pt-16 pb-3.5" : "px-3 pt-12 pb-2.5"
+          }`}
+        >
           <div className="min-w-0 flex-1 space-y-0.5">
-            <h3 className="truncate font-sans text-[13px] font-medium leading-tight text-[#F3EFEA]">
+            <h3
+              className={`truncate font-sans font-medium leading-tight text-[#F4F1EC] ${
+                featured ? "text-[14.5px] lg:text-[15px]" : "text-[13px]"
+              }`}
+            >
               {candidate.title}
             </h3>
-            <p className="truncate text-[11px] leading-tight text-[#A69F95]">
-              {dimsText ? <span className="font-mono-tabular">{dimsText}</span> : null}
-              {dimsText && provenanceText ? " · " : null}
-              {provenanceText ? <span>{provenanceText}</span> : null}
-            </p>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <p className="min-w-0 truncate text-[11px] leading-tight text-[#C2BDB4]">
+                {dimsText ? <span className="font-mono-tabular">{dimsText}</span> : null}
+                {dimsText && provenanceText ? " · " : null}
+                {provenanceText ? <span>{provenanceText}</span> : null}
+              </p>
+              {paletteDots.length > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="inline-flex shrink-0 items-center gap-[3px]"
+                >
+                  {paletteDots.map((hex) => (
+                    <span
+                      key={hex}
+                      className="h-2 w-2 rounded-full ring-1 ring-white/25 shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </span>
+              )}
+            </div>
           </div>
 
           <div
@@ -326,10 +528,12 @@ export const WallpaperCard = React.memo(function WallpaperCard({
               aria-pressed={isPinned}
               title={isPinned ? "Remove from Saved" : "Save"}
               onClick={() => onSave(item)}
-              className={`flex h-[30px] w-[30px] items-center justify-center rounded-full border backdrop-blur-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878] ${
+              className={`wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
+                savePop ? "wr-pop" : ""
+              } ${
                 isPinned
-                  ? "border-[#C8A878]/50 bg-[#11100F]/88 text-[#C8A878] hover:border-[#C8A878]/75"
-                  : "border-white/10 bg-[#11100F]/75 text-[#F3EFEA]/85 hover:border-white/25 hover:bg-[#11100F]/92 hover:text-[#F3EFEA]"
+                  ? "border-[#D4B281]/60 bg-[#0E0E12]/88 text-[#D4B281] hover:border-[#D4B281]/85"
+                  : "border-white/14 bg-[#0E0E12]/72 text-[#F4F1EC]/88 hover:border-white/30 hover:bg-[#0E0E12]/92 hover:text-[#F4F1EC]"
               }`}
             >
               <Bookmark
@@ -344,7 +548,7 @@ export const WallpaperCard = React.memo(function WallpaperCard({
               aria-label="Download full resolution"
               title="Download"
               onClick={() => onDownload(item)}
-              className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[#F3EFEA]/85 backdrop-blur-sm transition-colors hover:border-white/25 hover:bg-[#11100F]/92 hover:text-[#F3EFEA] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878]"
+              className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/14 bg-[#0E0E12]/72 text-[#F4F1EC]/88 backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 hover:border-white/30 hover:bg-[#0E0E12]/92 hover:text-[#F4F1EC] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
             >
               {isDownloading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -358,7 +562,7 @@ export const WallpaperCard = React.memo(function WallpaperCard({
               aria-label="More like this"
               title="Similar"
               onClick={() => onSimilar(item)}
-              className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#11100F]/75 text-[#F3EFEA]/85 backdrop-blur-sm transition-colors hover:border-white/25 hover:bg-[#11100F]/92 hover:text-[#F3EFEA] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878]"
+              className="wr-press-sm flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/14 bg-[#0E0E12]/72 text-[#F4F1EC]/88 backdrop-blur-md transition-[transform,background-color,border-color,color] duration-150 hover:border-white/30 hover:bg-[#0E0E12]/92 hover:text-[#F4F1EC] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
             >
               <Compass className="h-3.5 w-3.5" />
             </button>

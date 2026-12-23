@@ -86,6 +86,7 @@ export function LearningInspectorDrawer({
     enabled: boolean;
     mode: string;
   } | null>(null);
+  const [entered, setEntered] = useState(false);
 
   const refresh = useCallback(async () => {
     const [s, embs] = await Promise.all([
@@ -97,7 +98,11 @@ export function LearningInspectorDrawer({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setEntered(false);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => setEntered(true));
     setConfirmClearAll(false);
     setMlPrefs(loadMlPrefs());
     setMlRuntime(getMlRuntimeState());
@@ -110,6 +115,7 @@ export function LearningInspectorDrawer({
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      window.cancelAnimationFrame(raf);
       unsub();
       window.removeEventListener("keydown", onKey);
     };
@@ -151,11 +157,15 @@ export function LearningInspectorDrawer({
       role="dialog"
       aria-modal="true"
       aria-label="Your Taste"
-      className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[3px] transition-opacity duration-200 motion-reduce:transition-none ${
+        entered ? "opacity-100" : "opacity-0"
+      }`}
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-recessed)] shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+        className={`flex h-full w-full max-w-[440px] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-primary)] shadow-[var(--popover-shadow)] transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          entered ? "translate-x-0 opacity-100" : "translate-x-6 opacity-0"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -172,7 +182,7 @@ export function LearningInspectorDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close Your Taste drawer"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+            className="wr-press flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
@@ -202,10 +212,10 @@ export function LearningInspectorDrawer({
                     void refresh();
                     onModelChanged();
                   }}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-[5px] border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                  className={`wr-press flex shrink-0 items-center gap-1.5 rounded-[5px] border px-3 py-1.5 text-[12px] font-medium ${
                     summary.paused
                       ? "border-[var(--warn)]/45 bg-[var(--warn)]/10 text-[var(--warn)]"
-                      : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {summary.paused ? (
@@ -230,7 +240,7 @@ export function LearningInspectorDrawer({
                       key={t.id}
                       type="button"
                       onClick={() => setSelectedProfile(t.id)}
-                      className={`-mb-px shrink-0 whitespace-nowrap border-b-[1.5px] pb-2.5 text-[12.5px] font-medium transition-colors ${
+                      className={`wr-press-sm -mb-px shrink-0 whitespace-nowrap border-b-[1.5px] pb-2.5 text-[12.5px] font-medium transition-colors ${
                         selectedProfile === t.id
                           ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
                           : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -260,7 +270,7 @@ export function LearningInspectorDrawer({
                                   onNotify("Reset taste preferences");
                                 });
                               }}
-                              className="text-[11px] text-[var(--ink-muted)] underline-offset-4 transition-colors hover:text-[var(--accent-brass)] hover:underline"
+                              className="wr-press-sm text-[11px] text-[var(--ink-muted)] underline-offset-4 transition-colors hover:text-[var(--accent-brass)] hover:underline"
                               title="Reset learned taste across all categories"
                             >
                               Reset all
@@ -301,7 +311,7 @@ export function LearningInspectorDrawer({
                         type="button"
                         aria-expanded={thresholdsOpen}
                         onClick={() => setThresholdsOpen((v) => !v)}
-                        className="flex w-full items-center justify-between py-1 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                        className="wr-press-sm flex w-full items-center justify-between py-1 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                       >
                         <span>Quality thresholds</span>
                         <ChevronRight
@@ -354,7 +364,7 @@ export function LearningInspectorDrawer({
                                         });
                                       }}
                                       aria-label={`Reset ${meta.label}`}
-                                      className="text-[var(--ink-muted)] transition-colors hover:text-[var(--accent-brass)]"
+                                      className="wr-press-sm text-[var(--ink-muted)] transition-colors hover:text-[var(--accent-brass)]"
                                       title="Reset to default"
                                     >
                                       <RotateCcw className="h-3 w-3" />
@@ -422,7 +432,7 @@ export function LearningInspectorDrawer({
                               });
                             }}
                             aria-label={`Trust ${ent.displayName}`}
-                            className={`rounded p-1.5 transition-colors ${
+                            className={`wr-press-sm rounded p-1.5 transition-colors ${
                               ent.userPinnedTrust === "trusted"
                                 ? "bg-[var(--ok-dim)] text-[var(--ok)]"
                                 : "text-[var(--ink-muted)] hover:text-[var(--ok)]"
@@ -442,7 +452,7 @@ export function LearningInspectorDrawer({
                               });
                             }}
                             aria-label={`Mute ${ent.displayName}`}
-                            className={`rounded p-1.5 transition-colors ${
+                            className={`wr-press-sm rounded p-1.5 transition-colors ${
                               ent.userPinnedTrust === "muted"
                                 ? "bg-[var(--danger-dim)] text-[var(--danger)]"
                                 : "text-[var(--ink-muted)] hover:text-[var(--danger)]"
@@ -460,7 +470,7 @@ export function LearningInspectorDrawer({
                               });
                             }}
                             aria-label={`Forget ${ent.displayName}`}
-                            className="rounded p-1.5 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                            className="wr-press-sm rounded p-1.5 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
                             title="Forget"
                           >
                             <X className="h-3.5 w-3.5" strokeWidth={1.7} />
@@ -516,15 +526,17 @@ export function LearningInspectorDrawer({
                           void unloadMlWorker();
                         }
                       }}
-                      className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                        mlPrefs.aiVisionEnabled ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+                      className={`wr-press mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 ${
+                        mlPrefs.aiVisionEnabled
+                          ? "bg-[var(--cta-bg)]"
+                          : "bg-[var(--border-visible)]"
                       }`}
                     >
                       <span
-                        className={`h-4 w-4 rounded-full transition-transform ${
+                        className={`h-4 w-4 rounded-full transition-transform duration-200 ${
                           mlPrefs.aiVisionEnabled
-                            ? "translate-x-4 bg-[#11100F]"
-                            : "translate-x-0 bg-[#847D74]"
+                            ? "translate-x-4 bg-[var(--cta-ink)]"
+                            : "translate-x-0 bg-[var(--ink-muted)]"
                         }`}
                       />
                     </button>
@@ -548,7 +560,7 @@ export function LearningInspectorDrawer({
                               setMlPrefs(updated);
                               void preloadMlVision(m.id).catch(() => {});
                             }}
-                            className={`rounded-[4px] border px-2 py-0.5 text-[10.5px] transition-colors ${
+                            className={`wr-press-sm rounded-[4px] border px-2 py-0.5 text-[10.5px] transition-colors ${
                               mlPrefs.modelMode === m.id
                                 ? "border-[var(--border-visible)] bg-[var(--bg-recessed)] font-medium text-[var(--ink-primary)]"
                                 : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -569,7 +581,7 @@ export function LearningInspectorDrawer({
                         </span>
                         <span className="font-mono-tabular">{Math.round(mlRuntime.progressPct)}%</span>
                       </div>
-                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-chip)]">
                         <div
                           className="h-full bg-[var(--accent-brass)] transition-[width] duration-200"
                           style={{ width: `${Math.max(5, Math.min(100, mlRuntime.progressPct))}%` }}
@@ -620,15 +632,17 @@ export function LearningInspectorDrawer({
                           void unloadMlWorker();
                         }
                       }}
-                      className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                        mlPrefs.dinoEnabled ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+                      className={`wr-press mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 ${
+                        mlPrefs.dinoEnabled
+                          ? "bg-[var(--cta-bg)]"
+                          : "bg-[var(--border-visible)]"
                       }`}
                     >
                       <span
-                        className={`h-4 w-4 rounded-full transition-transform ${
+                        className={`h-4 w-4 rounded-full transition-transform duration-200 ${
                           mlPrefs.dinoEnabled
-                            ? "translate-x-4 bg-[#11100F]"
-                            : "translate-x-0 bg-[#847D74]"
+                            ? "translate-x-4 bg-[var(--cta-ink)]"
+                            : "translate-x-0 bg-[var(--ink-muted)]"
                         }`}
                       />
                     </button>
@@ -642,7 +656,7 @@ export function LearningInspectorDrawer({
                         </span>
                         <span className="font-mono-tabular">{Math.round(mlRuntime.progressPct)}%</span>
                       </div>
-                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-chip)]">
                         <div
                           className="h-full bg-[var(--accent-brass)] transition-[width] duration-200"
                           style={{ width: `${Math.max(5, Math.min(100, mlRuntime.progressPct))}%` }}
@@ -674,15 +688,17 @@ export function LearningInspectorDrawer({
                         setCrowdEnabled(next);
                         onModelChanged();
                       }}
-                      className={`mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                        crowdEnabled ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+                      className={`wr-press mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 ${
+                        crowdEnabled
+                          ? "bg-[var(--cta-bg)]"
+                          : "bg-[var(--border-visible)]"
                       }`}
                     >
                       <span
-                        className={`h-4 w-4 rounded-full transition-transform ${
+                        className={`h-4 w-4 rounded-full transition-transform duration-200 ${
                           crowdEnabled
-                            ? "translate-x-4 bg-[#11100F]"
-                            : "translate-x-0 bg-[#847D74]"
+                            ? "translate-x-4 bg-[var(--cta-ink)]"
+                            : "translate-x-0 bg-[var(--ink-muted)]"
                         }`}
                       />
                     </button>
@@ -706,7 +722,7 @@ export function LearningInspectorDrawer({
             type="button"
             disabled={exporting}
             onClick={() => void handleExport()}
-            className="flex w-full items-center justify-center gap-2 rounded-[5px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+            className="wr-press flex w-full items-center justify-center gap-2 rounded-[5px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
           >
             {exporting ? (
               <CheckCircle2 className="h-3.5 w-3.5 animate-pulse text-[var(--ok)]" />
@@ -717,13 +733,13 @@ export function LearningInspectorDrawer({
           </button>
 
           {confirmClearAll ? (
-            <div className="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--danger)]/40 bg-[var(--danger-dim)] px-3 py-2 text-[11.5px]">
+            <div className="wr-popover-enter flex items-center justify-between gap-2 rounded-[5px] border border-[var(--danger)]/40 bg-[var(--danger-dim)] px-3 py-2 text-[11.5px]">
               <span className="text-[var(--danger)]">Erase all local taste data?</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  className="wr-press-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 >
                   Cancel
                 </button>
@@ -737,7 +753,7 @@ export function LearningInspectorDrawer({
                       onNotify("Cleared all local taste & visual memory");
                     });
                   }}
-                  className="font-medium text-[var(--danger)] hover:underline"
+                  className="wr-press-sm font-medium text-[var(--danger)] hover:underline"
                 >
                   Confirm
                 </button>
@@ -747,7 +763,7 @@ export function LearningInspectorDrawer({
             <button
               type="button"
               onClick={() => setConfirmClearAll(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[5px] px-3 py-1.5 text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--danger)]"
+              className="wr-press flex w-full items-center justify-center gap-1.5 rounded-[5px] px-3 py-1.5 text-[11.5px] text-[var(--ink-muted)] hover:text-[var(--danger)]"
             >
               <Trash2 className="h-3 w-3" strokeWidth={1.7} />
               <span>Clear taste memory</span>

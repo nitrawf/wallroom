@@ -30,6 +30,8 @@ export const metadata: Metadata = {
     "A quiet gallery of curated 4K photography, anime, fine art, and minimal wallpapers verified at native resolution.",
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('wallroom:theme_mode_v1');if(t!=='light'&&t!=='dark'){t='dark';}document.documentElement.setAttribute('data-theme',t);document.documentElement.style.colorScheme=t;}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -38,9 +40,14 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${newsreader.variable} ${instrumentSans.variable} ${ibmPlexMono.variable} dark`}
+      data-theme="dark"
+      suppressHydrationWarning
+      className={`${newsreader.variable} ${instrumentSans.variable} ${ibmPlexMono.variable}`}
     >
-      <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] antialiased selection:bg-[var(--accent-brass-dim)] selection:text-[var(--ink-primary)]">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-screen bg-[var(--bg-canvas)] font-sans text-[var(--ink-primary)] antialiased transition-colors duration-300 selection:bg-[var(--accent-brass-dim)] selection:text-[var(--ink-primary)]">
         {children}
       </body>
     </html>

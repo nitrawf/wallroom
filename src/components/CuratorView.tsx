@@ -209,6 +209,15 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   flickr: "Flickr",
 };
 
+const CATEGORY_AURORA_PALETTES: Record<InterestTabId, [string, string, string]> = {
+  "for-you": ["#4E8BFF", "#9368FF", "#DF7BC7"],
+  photo: ["#2B9EB3", "#4F7CAC", "#D4A373"],
+  anime: ["#6366F1", "#C084FC", "#F472B6"],
+  art: ["#C89B5E", "#B56B53", "#7C6A96"],
+  digital: ["#3B82F6", "#06B6D4", "#A855F7"],
+  oled: ["#1E293B", "#312E81", "#0F172A"],
+};
+
 const MAX_BLOB_LRU = 5;
 const MAX_PREVIEW_LRU = 64;
 const WALLHAVEN_PREVIEW_MAX_DIM = 680;
@@ -641,6 +650,7 @@ export function CuratorView({
   const [mlScanningUid, setMlScanningUid] = useState<string | null>(null);
   const [isHydratingBatch, setIsHydratingBatch] = useState(false);
   const [waveVersion, setWaveVersion] = useState(0);
+  const [hoveredAccentHex, setHoveredAccentHex] = useState<string | null>(null);
 
   // Stable refs for async workers & observers
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -3919,77 +3929,111 @@ export function CuratorView({
     onRecentSearchesChange?.(loadRecentSearches());
   }, [onRecentSearchesChange]);
 
+  // Clear card hover accent when switching tabs, moods, or view modes
+  useEffect(() => {
+    setHoveredAccentHex(null);
+  }, [activeTab, activeCollectionId, viewMode]);
+
+  const auroraPalette = CATEGORY_AURORA_PALETTES[activeTab];
+  const isBentoAspect = aspectRatio === "16:9" || aspectRatio === "16:10";
+
   return (
     <div
       ref={scrollContainerRef}
-      className="flex min-w-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto bg-[#11100F]"
+      className="relative flex min-w-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto bg-[var(--bg-canvas)]"
     >
+      {/* Gemini-Inspired Living Category-Reactive Aurora Gradient Layer */}
+      <div
+        aria-hidden="true"
+        className="wr-aurora-layer"
+        style={
+          activeTab === "oled"
+            ? ({ "--aurora-opacity": 0.09 } as React.CSSProperties)
+            : undefined
+        }
+      >
+        <div
+          className="wr-aurora-orb wr-aurora-orb-1"
+          style={{ backgroundColor: auroraPalette[0] }}
+        />
+        <div
+          className="wr-aurora-orb wr-aurora-orb-2"
+          style={{ backgroundColor: auroraPalette[1] }}
+        />
+        <div
+          className="wr-aurora-orb wr-aurora-orb-3"
+          style={{ backgroundColor: hoveredAccentHex ?? auroraPalette[2] }}
+        />
+      </div>
+
       {/* Discovery-First Typographic Navigation (Interest Bar + Mood Strip + Conditional Breadcrumb/Chips) */}
-      <DiscoveryNav
-        activeTab={activeTab}
-        activeCollectionId={activeCollection.id}
-        collections={tabCollections}
-        viewMode={viewMode}
-        breadcrumbBackLabel={breadcrumbBackLabel}
-        breadcrumbCurrentLabel={breadcrumbCurrentLabel}
-        onBreadcrumbBack={handleBreadcrumbBack}
-        activeFilterChips={activeFilterChips}
-        onResetFilters={handleResetFilterOverrides}
-        aspectRatio={aspectRatio}
-        minResolution={minResolution}
-        onChangeAspectRatio={handleChangeAspectRatio}
-        onChangeMinResolution={handleChangeMinResolution}
-        onMatchMyScreen={handleMatchMyScreen}
-        effectiveTone={effectiveTone}
-        toneOverride={toneOverride}
-        colorOverride={colorOverride}
-        sourceFilter={sourceFilter}
-        allowSketchy={allowSketchy}
-        strictVerify={strictVerify}
-        hasNonDefaultFilters={hasNonDefaultFilters}
-        keyedAvailable={keyedAvailable}
-        skippedCount={rejectedCards.length}
-        showSkippedDrawer={showSkippedDrawer}
-        onChangeTone={(nextTone) => {
-          setToneOverride(nextTone);
-          reloadWithOverrides({ toneOvr: nextTone });
-        }}
-        onChangeColor={handleSelectColorFilter}
-        onChangeSource={(nextSrc) => {
-          setSourceFilter(nextSrc);
-          reloadWithOverrides({ source: nextSrc });
-        }}
-        onToggleSketchy={(next) => {
-          setAllowSketchy(next);
-          reloadWithOverrides({ sketchy: next });
-        }}
-        onToggleStrictVerify={(next) => {
-          setStrictVerify(next);
-          reloadWithOverrides({ strict: next });
-        }}
-        onToggleSkippedDrawer={() => setShowSkippedDrawer((v) => !v)}
-        onSelectTab={handleSelectTab}
-        onSelectCollection={handleSelectCollection}
-        onShuffle={handleShuffle}
-        shuffling={shuffling}
-        isCurating={isCurating}
-        curatingProgress={curatingProgress}
-      />
+      <div className="relative z-20 w-full shrink-0">
+        <DiscoveryNav
+          activeTab={activeTab}
+          activeCollectionId={activeCollection.id}
+          collections={tabCollections}
+          viewMode={viewMode}
+          breadcrumbBackLabel={breadcrumbBackLabel}
+          breadcrumbCurrentLabel={breadcrumbCurrentLabel}
+          onBreadcrumbBack={handleBreadcrumbBack}
+          activeFilterChips={activeFilterChips}
+          onResetFilters={handleResetFilterOverrides}
+          aspectRatio={aspectRatio}
+          minResolution={minResolution}
+          onChangeAspectRatio={handleChangeAspectRatio}
+          onChangeMinResolution={handleChangeMinResolution}
+          onMatchMyScreen={handleMatchMyScreen}
+          effectiveTone={effectiveTone}
+          toneOverride={toneOverride}
+          colorOverride={colorOverride}
+          sourceFilter={sourceFilter}
+          allowSketchy={allowSketchy}
+          strictVerify={strictVerify}
+          hasNonDefaultFilters={hasNonDefaultFilters}
+          keyedAvailable={keyedAvailable}
+          skippedCount={rejectedCards.length}
+          showSkippedDrawer={showSkippedDrawer}
+          onChangeTone={(nextTone) => {
+            setToneOverride(nextTone);
+            reloadWithOverrides({ toneOvr: nextTone });
+          }}
+          onChangeColor={handleSelectColorFilter}
+          onChangeSource={(nextSrc) => {
+            setSourceFilter(nextSrc);
+            reloadWithOverrides({ source: nextSrc });
+          }}
+          onToggleSketchy={(next) => {
+            setAllowSketchy(next);
+            reloadWithOverrides({ sketchy: next });
+          }}
+          onToggleStrictVerify={(next) => {
+            setStrictVerify(next);
+            reloadWithOverrides({ strict: next });
+          }}
+          onToggleSkippedDrawer={() => setShowSkippedDrawer((v) => !v)}
+          onSelectTab={handleSelectTab}
+          onSelectCollection={handleSelectCollection}
+          onShuffle={handleShuffle}
+          shuffling={shuffling}
+          isCurating={isCurating}
+          curatingProgress={curatingProgress}
+        />
+      </div>
 
       {/* Main Exhibition Wall (Row 1 starts ~160px from top on desktop, <140px on mobile!) */}
-      <main className="mx-auto w-full min-w-0 max-w-[1600px] flex-1 px-4 pt-2.5 pb-10 sm:px-6 sm:pt-3 lg:px-10">
+      <main className="relative z-10 mx-auto w-full min-w-0 max-w-[1600px] flex-1 bg-transparent px-4 pt-2.5 pb-10 sm:px-6 sm:pt-3 lg:px-10">
         {/* Quiet Skipped Review Drawer (hidden unless opened from Filters or Footer) */}
         {showSkippedDrawer && rejectedCards.length > 0 && (
           <section
             aria-label="Skipped wallpapers"
-            className="mb-5 space-y-3 rounded-[8px] border border-[rgba(243,239,234,0.12)] bg-[#181614] p-4"
+            className="mb-5 space-y-3 rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 shadow-[var(--popover-shadow)] backdrop-blur-md"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
-                <h2 className="text-[13px] font-medium text-[#F3EFEA]">
+                <h2 className="text-[13px] font-medium text-[var(--ink-primary)]">
                   Skipped during 1:1 verification ({rejectedCards.length})
                 </h2>
-                <p className="text-[12px] text-[#847D74]">
+                <p className="text-[12px] text-[var(--ink-muted)]">
                   Restore any wallpaper to keep it and gently calibrate your filter.
                 </p>
               </div>
@@ -3997,7 +4041,7 @@ export function CuratorView({
                 type="button"
                 aria-label="Close skipped review"
                 onClick={() => setShowSkippedDrawer(false)}
-                className="flex h-7 w-7 items-center justify-center rounded-full text-[#847D74] transition-colors hover:bg-[#211F1C] hover:text-[#F3EFEA]"
+                className="wr-press-sm flex h-7 w-7 items-center justify-center rounded-full text-[var(--ink-muted)] transition-[transform,background-color,color] duration-150 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -4006,9 +4050,9 @@ export function CuratorView({
               {rejectedCards.map((rc) => (
                 <div
                   key={rc.candidate.uid}
-                  className="flex min-w-0 items-center gap-3 rounded-[5px] border border-[rgba(243,239,234,0.07)] bg-[#141312] p-2"
+                  className="flex min-w-0 items-center gap-3 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-2"
                 >
-                  <div className="h-14 w-24 shrink-0 overflow-hidden rounded-[3px] bg-[#090908] opacity-70">
+                  <div className="h-14 w-24 shrink-0 overflow-hidden rounded-[4px] bg-[var(--card-bg)] opacity-80">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={rc.candidate.thumbUrl || rc.candidate.url}
@@ -4017,17 +4061,17 @@ export function CuratorView({
                     />
                   </div>
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="truncate text-[12px] font-medium text-[#F3EFEA]">
+                    <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
                       {rc.candidate.title}
                     </div>
-                    <div className="line-clamp-2 text-[11px] text-[#A69F95]">
+                    <div className="line-clamp-2 text-[11px] text-[var(--ink-secondary)]">
                       {rc.rejectReason || "Did not meet 1:1 quality standard"}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleRestoreRejected(rc)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-[rgba(243,239,234,0.12)] bg-[#181614] px-2.5 py-1 text-[11px] text-[#F3EFEA] transition-colors hover:border-[rgba(243,239,234,0.28)] hover:bg-[#211F1C]"
+                    className="wr-press-sm inline-flex shrink-0 items-center gap-1 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--ink-primary)] transition-[transform,background-color,border-color,color] duration-150 hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)]"
                     title="Restore to gallery"
                   >
                     <RotateCcw className="h-3 w-3" />
@@ -4041,8 +4085,8 @@ export function CuratorView({
 
         {/* Quiet Error Notice */}
         {error && (
-          <div className="mb-4 flex min-w-0 items-center gap-2.5 rounded-[6px] border border-[#C76B62]/30 bg-[#C76B62]/10 px-3.5 py-2.5 text-[12.5px] text-[#E3A6A0]">
-            <AlertCircle className="h-4 w-4 shrink-0 text-[#C76B62]" />
+          <div className="mb-4 flex min-w-0 items-center gap-2.5 rounded-[8px] border border-[var(--danger)]/30 bg-[var(--danger-dim)] px-3.5 py-2.5 text-[12.5px] text-[var(--danger)]">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--danger)]" />
             <span className="min-w-0 break-words">{error}</span>
           </div>
         )}
@@ -4052,12 +4096,12 @@ export function CuratorView({
           <div
             role="status"
             aria-live="polite"
-            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[#A69F95] sm:h-6"
+            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[var(--ink-secondary)] sm:h-6"
           >
             <div className="flex min-w-0 items-center gap-2">
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#C8A878] motion-reduce:animate-none"
+                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
               />
               <span className="truncate">Finding high-resolution candidates…</span>
             </div>
@@ -4066,42 +4110,47 @@ export function CuratorView({
           <div
             role="status"
             aria-live="polite"
-            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[#A69F95] sm:h-6"
+            className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[var(--ink-secondary)] sm:h-6"
           >
             <div
               title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
               className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
             >
-              <span
-                aria-hidden="true"
-                className="mr-0.5 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#C8A878] motion-reduce:animate-none"
-              />
-              <span>Checking wallpapers at 1:1 for sharpness &amp; authenticity</span>
-              <span aria-hidden="true" className="text-[#5C5750]">
+              <span className="inline-flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
+                />
+                <span className="sm:hidden">Verifying at 1:1</span>
+                <span className="hidden sm:inline">
+                  Checking wallpapers at 1:1 for sharpness &amp; authenticity
+                </span>
+              </span>
+              <span aria-hidden="true" className="text-[var(--ink-faint)]">
                 ·
               </span>
-              <span className="font-mono-tabular text-[#F3EFEA]/85">
+              <span className="font-mono-tabular text-[var(--ink-primary)]">
                 {visibleCards.length} ready
               </span>
               {rejectedCards.length > 0 && (
                 <>
-                  <span aria-hidden="true" className="text-[#5C5750]">
+                  <span aria-hidden="true" className="text-[var(--ink-faint)]">
                     ·
                   </span>
-                  <span className="font-mono-tabular text-[#847D74]">
+                  <span className="font-mono-tabular text-[var(--ink-muted)]">
                     {rejectedCards.length} filtered out
                   </span>
                 </>
               )}
             </div>
             {waveTarget > 0 && (
-              <span className="font-mono-tabular shrink-0 text-[11.5px] text-[#847D74]">
+              <span className="font-mono-tabular shrink-0 text-[11.5px] text-[var(--ink-muted)]">
                 {auditedInWave} / {waveTarget}
               </span>
             )}
           </div>
         ) : visibleCards.length > 0 ? (
-          <div className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[#847D74] sm:h-6">
+          <div className="mb-2.5 flex min-h-6 items-center justify-between gap-3 text-[12px] text-[var(--ink-muted)] sm:h-6">
             <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span
                 title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
@@ -4109,7 +4158,7 @@ export function CuratorView({
               >
                 {strictVerify ? (
                   <>
-                    <span className="font-mono-tabular text-[#A69F95]">
+                    <span className="font-mono-tabular text-[var(--ink-secondary)]">
                       {visibleCards.length}
                     </span>{" "}
                     verified
@@ -4117,7 +4166,7 @@ export function CuratorView({
                 ) : (
                   <>
                     Showing{" "}
-                    <span className="font-mono-tabular text-[#A69F95]">
+                    <span className="font-mono-tabular text-[var(--ink-secondary)]">
                       {visibleCards.length}
                     </span>
                   </>
@@ -4125,20 +4174,20 @@ export function CuratorView({
               </span>
               {rejectedCards.length > 0 && (
                 <>
-                  <span aria-hidden="true" className="text-[#5C5750]">
+                  <span aria-hidden="true" className="text-[var(--ink-faint)]">
                     ·
                   </span>
                   <span className="font-mono-tabular">
                     {rejectedCards.length} filtered out
                   </span>
-                  <span aria-hidden="true" className="text-[#5C5750]">
+                  <span aria-hidden="true" className="text-[var(--ink-faint)]">
                     ·
                   </span>
                   <button
                     type="button"
                     aria-expanded={showSkippedDrawer}
                     onClick={() => setShowSkippedDrawer((v) => !v)}
-                    className="text-[#A69F95] transition-colors hover:text-[#F3EFEA]"
+                    className="text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                   >
                     {showSkippedDrawer ? "Hide review" : "Review"}
                   </button>
@@ -4146,10 +4195,10 @@ export function CuratorView({
               )}
             </div>
             {loadingMore && (
-              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[#A69F95]">
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--ink-secondary)]">
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#C8A878] motion-reduce:animate-none"
+                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
                 />
                 <span>Finding more…</span>
               </span>
@@ -4157,38 +4206,62 @@ export function CuratorView({
           </div>
         ) : null}
 
-        {/* Initial Calm Matte Charcoal Placeholders (fetching API or initial 1:1 wave before first reveal) */}
+        {/* Initial Calm Frosted Glass Placeholders (fetching API or initial 1:1 wave before first reveal) */}
         {loading || (strictVerify && isAuditing && visibleCards.length === 0) ? (
           <div
             aria-label="Preparing verified wallpapers"
-            className={`grid w-full min-w-0 ${
+            className={`grid w-full min-w-0 grid-flow-dense ${
               aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
             } ${gridColsClass(aspectRatio)}`}
           >
-            {Array.from({ length: aspectRatio === "21:9" ? 6 : 9 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="min-w-0 animate-pulse overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.05] motion-reduce:animate-none"
-              >
-                <div className={aspectCardClass(aspectRatio)} />
-              </div>
-            ))}
+            {Array.from({ length: aspectRatio === "21:9" ? 6 : 9 }).map((_, idx) => {
+              const isHeroSkeleton = idx === 0 && isBentoAspect;
+              return (
+                <div
+                  key={idx}
+                  className={`relative min-w-0 animate-pulse overflow-hidden bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] motion-reduce:animate-none ${
+                    isHeroSkeleton
+                      ? "rounded-[10px] sm:col-span-2 lg:col-span-2 lg:row-span-2"
+                      : "rounded-[8px]"
+                  }`}
+                >
+                  <div
+                    className={
+                      isHeroSkeleton
+                        ? `h-full ${aspectCardClass(aspectRatio)} lg:aspect-auto lg:h-full`
+                        : aspectCardClass(aspectRatio)
+                    }
+                  >
+                    {isHeroSkeleton && (
+                      <div
+                        aria-hidden="true"
+                        className={`hidden w-full lg:block ${aspectCardClass(aspectRatio)}`}
+                      />
+                    )}
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-[var(--border-subtle)] to-transparent opacity-60"
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ) : !isAuditing && visibleCards.length === 0 ? (
           error ? (
             <div className="flex flex-col items-center justify-center gap-4 py-24 text-center">
               <div className="space-y-1.5">
-                <h2 className="font-serif text-[22px] font-normal text-[#F3EFEA]">
+                <h2 className="font-serif text-[22px] font-normal text-[var(--ink-primary)]">
                   Couldn&apos;t load wallpapers right now.
                 </h2>
-                <p className="mx-auto max-w-md text-[13px] text-[#A69F95]">
+                <p className="mx-auto max-w-md text-[13px] text-[var(--ink-secondary)]">
                   An upstream gallery source timed out or rate-limited this request.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => reloadWithOverrides()}
-                className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#F3EFEA] px-4 py-2 text-[12.5px] font-medium text-[#11100F] transition-opacity hover:opacity-90"
+                className="wr-press wr-cta-shine inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--cta-bg)] px-4 py-2 text-[12.5px] font-medium text-[var(--cta-ink)] hover:opacity-90"
               >
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
                 <span>Try again</span>
@@ -4200,10 +4273,10 @@ export function CuratorView({
             return (
           <div className="flex flex-col items-center justify-center gap-4 py-24 text-center">
             <div className="space-y-1.5">
-              <h2 className="font-serif text-[22px] font-normal text-[#F3EFEA]">
+              <h2 className="font-serif text-[22px] font-normal text-[var(--ink-primary)]">
                 Nothing met the {activeResLabels.summary} standard here.
               </h2>
-              <p className="mx-auto max-w-md text-[13px] text-[#A69F95]">
+              <p className="mx-auto max-w-md text-[13px] text-[var(--ink-secondary)]">
                 {minResolution === "4k"
                   ? `Try a broader phrase, switch moods, or include ${fallbackResLabels.primary}.`
                   : "Try a broader phrase or switch moods."}
@@ -4214,7 +4287,7 @@ export function CuratorView({
                 <button
                   type="button"
                   onClick={() => handleChangeMinResolution("2k")}
-                  className="rounded-[5px] bg-[#F3EFEA] px-4 py-2 text-[12.5px] font-medium text-[#11100F] transition-opacity hover:opacity-90"
+                  className="wr-press wr-cta-shine rounded-[7px] bg-[var(--cta-bg)] px-4 py-2 text-[12.5px] font-medium text-[var(--cta-ink)] hover:opacity-90"
                 >
                   Include {fallbackResLabels.primary}
                 </button>
@@ -4223,7 +4296,7 @@ export function CuratorView({
                 <button
                   type="button"
                   onClick={handleResetFilterOverrides}
-                  className="rounded-[5px] border border-[rgba(243,239,234,0.14)] bg-[#181614] px-3.5 py-2 text-[12.5px] text-[#F3EFEA] transition-colors hover:bg-[#211F1C]"
+                  className="wr-press wr-cta-shine rounded-[7px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
                 >
                   Reset filters
                 </button>
@@ -4232,7 +4305,7 @@ export function CuratorView({
                 <button
                   type="button"
                   onClick={() => setShowSkippedDrawer(true)}
-                  className="rounded-[5px] border border-[rgba(243,239,234,0.1)] px-3.5 py-2 text-[12.5px] text-[#A69F95] transition-colors hover:border-[rgba(243,239,234,0.2)] hover:text-[#F3EFEA]"
+                  className="wr-press rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-2 text-[12.5px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   Review skipped ({rejectedCards.length})
                 </button>
@@ -4243,9 +4316,9 @@ export function CuratorView({
           })()
         ) : (
           <>
-            {/* Zero-Chrome Uniform Aspect-Locked Gallery Grid (Verified-First Monotonic Streaming) */}
+            {/* Zero-Chrome Aspect-Locked Bento Gallery Grid (Verified-First Monotonic Streaming) */}
             <div
-              className={`grid w-full min-w-0 ${
+              className={`grid w-full min-w-0 grid-flow-dense ${
                 aspectRatio === "9:19.5" ? "gap-3 sm:gap-5" : "gap-4 sm:gap-5"
               } ${gridColsClass(aspectRatio)}`}
             >
@@ -4257,6 +4330,9 @@ export function CuratorView({
                   isPinned={pinnedUids.has(item.candidate.uid)}
                   isDownloading={downloadingUid === item.candidate.uid}
                   eager={idx < 6}
+                  featured={idx === 0 && isBentoAspect && visibleCards.length >= 3}
+                  index={idx}
+                  onHoverAccent={setHoveredAccentHex}
                   cardRef={getCardRefCallback(item.candidate.uid)}
                   onOpen={openCardLightbox}
                   onSave={handleSaveCard}
@@ -4266,7 +4342,7 @@ export function CuratorView({
                 />
               ))}
 
-              {/* Up to 3 quiet matte trailing placeholder frames while active 1:1 wave streams in */}
+              {/* Up to 3 quiet glass trailing placeholder frames while active 1:1 wave streams in */}
               {strictVerify &&
                 isAuditing &&
                 Array.from({
@@ -4281,9 +4357,14 @@ export function CuratorView({
                   <div
                     key={`trailing-ph-${idx}`}
                     aria-hidden="true"
-                    className="min-w-0 animate-pulse overflow-hidden rounded-[4px] bg-[#181614] ring-1 ring-inset ring-white/[0.05] motion-reduce:animate-none"
+                    className="relative min-w-0 animate-pulse overflow-hidden rounded-[8px] bg-[var(--card-bg)] ring-1 ring-inset ring-[var(--card-ring)] motion-reduce:animate-none"
                   >
-                    <div className={aspectCardClass(aspectRatio)} />
+                    <div className={aspectCardClass(aspectRatio)}>
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-transparent via-[var(--border-subtle)] to-transparent opacity-60"
+                      />
+                    </div>
                   </div>
                 ))}
             </div>
@@ -4302,9 +4383,9 @@ export function CuratorView({
                 return null;
               }
               return (
-                <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-8 pb-4 text-[12.5px] text-[#847D74]">
+                <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-8 pb-4 text-[12.5px] text-[var(--ink-muted)]">
                   {loadingMore ? (
-                    <span className="inline-flex items-center gap-2 text-[#A69F95]">
+                    <span className="inline-flex items-center gap-2 text-[var(--ink-secondary)]">
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       <span>Loading more…</span>
                     </span>
@@ -4313,14 +4394,14 @@ export function CuratorView({
                     <button
                       type="button"
                       onClick={handleFooterLoadMore}
-                      className="rounded-[5px] border border-[rgba(243,239,234,0.14)] bg-[#181614] px-5 py-2 text-[12.5px] font-medium text-[#F3EFEA] transition-colors hover:border-[rgba(243,239,234,0.26)] hover:bg-[#211F1C]"
+                      className="wr-press wr-cta-shine rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-5 py-2 text-[12.5px] font-medium text-[var(--ink-primary)] shadow-sm hover:bg-[var(--bg-surface-hover)]"
                     >
                       Load more wallpapers
                     </button>
                   ) : null}
 
                   {showLoadControl && showSkippedControl && (
-                    <span aria-hidden="true" className="text-[#5C5750]">
+                    <span aria-hidden="true" className="text-[var(--ink-faint)]">
                       ·
                     </span>
                   )}
@@ -4340,7 +4421,7 @@ export function CuratorView({
                           return next;
                         });
                       }}
-                      className="text-[12px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
+                      className="text-[12px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
                     >
                       <span className="font-mono-tabular">{rejectedCards.length}</span>{" "}
                       filtered out · Review
@@ -4348,7 +4429,7 @@ export function CuratorView({
                   )}
 
                   {hasPexelsVisible && (showLoadControl || showSkippedControl) && (
-                    <span aria-hidden="true" className="text-[#5C5750]">
+                    <span aria-hidden="true" className="text-[var(--ink-faint)]">
                       ·
                     </span>
                   )}
@@ -4358,7 +4439,7 @@ export function CuratorView({
                       href="https://www.pexels.com"
                       target="_blank"
                       rel="noopener"
-                      className="text-[12px] text-[#A69F95] underline decoration-white/15 underline-offset-4 transition-colors hover:text-[#F3EFEA] hover:decoration-white/40"
+                      className="text-[12px] text-[var(--ink-secondary)] underline decoration-[var(--border-visible)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-secondary)]"
                     >
                       Photos provided by Pexels
                     </a>

@@ -1021,7 +1021,7 @@ export default function WallroomPage() {
   }, [activeItem, harmonize, showToast, theme.id, theme.palette]);
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -1133,7 +1133,7 @@ export default function WallroomPage() {
 
       {/* Optional Darkroom / Designer (Moved to the back) */}
       {activeTab === "darkroom" && (
-        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row lg:overflow-hidden">
           <LightTableCanvas
             items={visibleItems}
             activeItem={activeItem}
@@ -1196,52 +1196,54 @@ export default function WallroomPage() {
         onNotify={(msg) => showToast(msg)}
       />
 
-      {/* Calm Warm Darkroom Toast with Optional Reason Chips & Undo */}
+      {/* Calm Adaptive Toast with Optional Reason Chips & Undo */}
       {toast && (
-        <div
-          key={toast.id}
-          role="status"
-          className="fixed bottom-5 left-1/2 z-50 flex max-w-[94vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)] shadow-[0_18px_48px_rgba(0,0,0,0.75)]"
-        >
-          <span className="text-[var(--ink-primary)]">{toast.message}</span>
-          {toast.reasonUpgrades && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {toast.reasonUpgrades.map((u) => (
-                <button
-                  key={u.reason}
-                  type="button"
-                  onClick={() => {
-                    u.onSelect();
-                    setToast(null);
-                  }}
-                  className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  {u.label}
-                </button>
-              ))}
-            </div>
-          )}
-          {toast.onUndo && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-3">
+          <div
+            key={toast.id}
+            role="status"
+            className="wr-popover-enter pointer-events-auto flex max-w-[94vw] flex-wrap items-center gap-2 rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)] shadow-[var(--popover-shadow)] backdrop-blur-md"
+          >
+            <span className="text-[var(--ink-primary)]">{toast.message}</span>
+            {toast.reasonUpgrades && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {toast.reasonUpgrades.map((u) => (
+                  <button
+                    key={u.reason}
+                    type="button"
+                    onClick={() => {
+                      u.onSelect();
+                      setToast(null);
+                    }}
+                    className="wr-press rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2 py-0.5 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    {u.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {toast.onUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.onUndo?.();
+                  setToast(null);
+                }}
+                className="wr-press inline-flex items-center gap-1 rounded-[5px] border border-[var(--accent-brass)]/35 bg-[var(--accent-brass-dim)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--accent-brass)] hover:border-[var(--accent-brass)]/60 hover:text-[var(--ink-primary)]"
+              >
+                <Undo2 className="h-3 w-3" />
+                {toast.undoLabel || "Undo"}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                toast.onUndo?.();
-                setToast(null);
-              }}
-              className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--accent-brass)]/35 bg-[var(--accent-brass-dim)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--accent-brass)] transition-colors hover:border-[var(--accent-brass)]/60 hover:text-[var(--ink-primary)]"
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+              className="wr-press-sm text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
-              <Undo2 className="h-3 w-3" />
-              {toast.undoLabel || "Undo"}
+              <X className="h-3.5 w-3.5" />
             </button>
-          )}
-          <button
-            type="button"
-            aria-label="Dismiss notification"
-            onClick={() => setToast(null)}
-            className="text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          </div>
         </div>
       )}
     </div>

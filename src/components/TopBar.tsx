@@ -3,14 +3,22 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Clock,
+  Moon,
   MoreHorizontal,
   Search,
   Sliders,
   Sparkles,
+  Sun,
   Upload,
   X,
 } from "lucide-react";
 import { CURATED_COLOR_SWATCHES } from "@/lib/discovery/collections";
+import {
+  loadThemeMode,
+  subscribeThemeMode,
+  toggleThemeMode,
+  type ThemeMode,
+} from "@/lib/themeMode";
 
 export type AppTab = "curate" | "saved" | "darkroom";
 
@@ -111,9 +119,21 @@ export function TopBar({
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [detectedScrolled, setDetectedScrolled] = useState(false);
+  const [themeMode, setThemeMode] = useState<ThemeMode>("dark");
 
   const moods = quickMoods && quickMoods.length > 0 ? quickMoods : DEFAULT_QUICK_MOODS;
   const isScrolled = scrolledProp ?? detectedScrolled;
+
+  // Sync persisted Light / Dark theme mode after hydration and subscribe to changes
+  useEffect(() => {
+    setThemeMode(loadThemeMode());
+    return subscribeThemeMode(setThemeMode);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next = toggleThemeMode();
+    setThemeMode(next);
+  }, []);
 
   // Keep draft synchronized when external search query changes (e.g., tag click or reset)
   useEffect(() => {
@@ -302,6 +322,9 @@ export function TopBar({
     onResetHome?.();
   }, [onResetHome, onTabChange]);
 
+  const themeToggleLabel =
+    themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode";
+
   const renderSearchSheetBody = (compact = false) => (
     <div className={compact ? "space-y-5" : "space-y-4"}>
       {/* Recent Searches */}
@@ -315,7 +338,7 @@ export function TopBar({
               <button
                 type="button"
                 onClick={onClearRecentSearches}
-                className="text-[11px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                className="wr-press text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 Clear
               </button>
@@ -327,7 +350,7 @@ export function TopBar({
                 key={term}
                 type="button"
                 onClick={() => submitQuery(term)}
-                className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                className="wr-press inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <Clock className="h-3 w-3 text-[var(--ink-faint)]" />
                 <span>{term}</span>
@@ -350,10 +373,10 @@ export function TopBar({
               onClick={() => handleSelectColor(swatch.hex)}
               aria-label={`Browse ${swatch.label} wallpapers`}
               title={swatch.label}
-              className="group relative flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 hover:scale-110 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              className="group relative flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
             >
               <span
-                className="h-5 w-5 rounded-full ring-1 ring-inset ring-white/15 transition-shadow group-hover:ring-white/35"
+                className="h-5 w-5 rounded-full ring-1 ring-inset ring-[var(--border-visible)] transition-shadow group-hover:ring-[var(--ink-secondary)]"
                 style={{ backgroundColor: swatch.hex }}
               />
             </button>
@@ -372,7 +395,7 @@ export function TopBar({
               key={mood.id}
               type="button"
               onClick={() => handleSelectMood(mood)}
-              className="flex flex-col items-start rounded-[5px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-surface-hover)]"
+              className="wr-press flex flex-col items-start rounded-[6px] px-2.5 py-2 text-left hover:bg-[var(--bg-surface-hover)]"
             >
               <span className="text-[13px] font-medium text-[var(--ink-primary)]">
                 {mood.label}
@@ -392,14 +415,14 @@ export function TopBar({
   return (
     <>
       <header
-        className={`sticky top-0 z-30 h-[52px] w-full shrink-0 border-b transition-[background-color,border-color,backdrop-filter] duration-200 sm:h-14 ${
+        className={`sticky top-0 z-30 h-[52px] w-full shrink-0 border-b backdrop-blur-xl transition-[background-color,border-color] duration-200 sm:h-14 ${
           isScrolled
-            ? "border-[var(--border-subtle)] bg-[#11100F]/92 backdrop-blur-md"
-            : "border-transparent bg-[var(--bg-canvas)]"
+            ? "border-[var(--border-subtle)] bg-[var(--bg-glass-strong)]"
+            : "border-transparent bg-[var(--bg-glass)]"
         }`}
       >
         <div
-          className={`mx-auto flex h-full w-full items-center justify-between gap-3 ${
+          className={`mx-auto flex h-full w-full items-center justify-between gap-2.5 sm:gap-3 ${
             activeTab === "darkroom"
               ? "max-w-none px-4 sm:px-6"
               : "max-w-[1600px] px-4 sm:px-6 lg:px-10"
@@ -409,7 +432,7 @@ export function TopBar({
           <button
             type="button"
             onClick={handleWordmarkClick}
-            className="shrink-0 text-left font-serif text-[19px] leading-none font-normal tracking-[-0.02em] text-[var(--ink-primary)] transition-opacity hover:opacity-85 focus:outline-none focus-visible:underline"
+            className="wr-press shrink-0 text-left font-serif text-[19px] leading-none font-normal tracking-[-0.02em] text-[var(--ink-primary)] hover:opacity-80 focus:outline-none focus-visible:underline"
           >
             Wallroom
           </button>
@@ -425,7 +448,7 @@ export function TopBar({
                 e.preventDefault();
                 submitQuery(draft);
               }}
-              className="flex h-9 w-full items-center gap-2 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 transition-colors focus-within:border-[var(--border-visible)]"
+              className="wr-gemini-focus flex h-9 w-full items-center gap-2 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 transition-[border-color,box-shadow,background-color] duration-200"
             >
               <Search
                 className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
@@ -452,14 +475,14 @@ export function TopBar({
                     }
                     desktopInputRef.current?.focus();
                   }}
-                  className="shrink-0 text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                  className="wr-press wr-press-sm shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               ) : (
                 <kbd
                   aria-hidden="true"
-                  className="font-mono-tabular shrink-0 rounded-[3px] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--ink-muted)] select-none"
+                  className="font-mono-tabular shrink-0 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-chip)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--ink-muted)] select-none"
                 >
                   /
                 </kbd>
@@ -469,15 +492,15 @@ export function TopBar({
             {desktopSheetOpen && (
               <div
                 aria-label="Search suggestions"
-                className="absolute top-full left-1/2 z-50 mt-2 w-[380px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-4 shadow-[0_24px_64px_rgba(0,0,0,0.68)] lg:w-[420px]"
+                className="wr-popover-enter absolute top-full left-1/2 z-50 mt-2 w-[380px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 shadow-[var(--popover-shadow)] backdrop-blur-xl lg:w-[420px]"
               >
                 {renderSearchSheetBody(false)}
               </div>
             )}
           </div>
 
-          {/* Right: Plain Text Nav Links + Quiet Taste Trigger */}
-          <div className="flex shrink-0 items-center gap-3 sm:gap-5">
+          {/* Right: Plain Text Nav Links + Quiet Taste & Theme Controls */}
+          <div className="flex shrink-0 items-center gap-2 sm:gap-4">
             {/* Hidden local upload input (Darkroom only) */}
             <input
               ref={fileInputRef}
@@ -499,7 +522,7 @@ export function TopBar({
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Import local wallpaper files"
                 title="Import local wallpaper files (or Ctrl+V to paste)"
-                className="hidden items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] sm:inline-flex"
+                className="wr-press wr-press-sm hidden items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)] sm:inline-flex"
               >
                 <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.65} />
                 <span>Import</span>
@@ -511,20 +534,20 @@ export function TopBar({
               type="button"
               onClick={() => setMobileSearchOpen(true)}
               aria-label="Search wallpapers"
-              className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)] sm:hidden"
+              className="wr-press wr-press-sm flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)] sm:hidden"
             >
-              <Search className="h-[18px] w-[18px]" strokeWidth={1.65} />
+              <Search className="h-[17px] w-[17px]" strokeWidth={1.65} />
             </button>
 
             <nav
               aria-label="Primary views"
-              className="flex items-center gap-4 sm:gap-5"
+              className="flex items-center gap-3.5 sm:gap-5"
             >
               <button
                 type="button"
                 onClick={() => onTabChange("curate")}
                 aria-current={activeTab === "curate" ? "page" : undefined}
-                className={`hidden border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors sm:inline-flex ${
+                className={`wr-press hidden border-b-[1.5px] pb-0.5 text-[13.5px] font-medium sm:inline-flex ${
                   activeTab === "curate"
                     ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
                     : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -537,7 +560,7 @@ export function TopBar({
                 type="button"
                 onClick={() => onTabChange("saved")}
                 aria-current={activeTab === "saved" ? "page" : undefined}
-                className={`inline-flex items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors ${
+                className={`wr-press inline-flex items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium ${
                   activeTab === "saved"
                     ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
                     : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -555,7 +578,7 @@ export function TopBar({
                 type="button"
                 onClick={() => onTabChange("darkroom")}
                 aria-current={activeTab === "darkroom" ? "page" : undefined}
-                className={`hidden items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium transition-colors sm:inline-flex ${
+                className={`wr-press hidden items-baseline gap-1.5 border-b-[1.5px] pb-0.5 text-[13.5px] font-medium sm:inline-flex ${
                   activeTab === "darkroom"
                     ? "border-[var(--ink-primary)] text-[var(--ink-primary)]"
                     : "border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -570,22 +593,54 @@ export function TopBar({
               </button>
             </nav>
 
-            {/* Quiet Taste Icon Button */}
-            <button
-              type="button"
-              onClick={onOpenLearningInspector}
-              aria-label="Your Taste"
-              title="Your Taste"
-              className="relative flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
-            >
-              <Sparkles className="h-[16px] w-[16px]" strokeWidth={1.6} />
-              {feedbackCount > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
-                />
-              )}
-            </button>
+            {/* Quiet Utility Controls: Your Taste + Light/Dark Toggle */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onOpenLearningInspector}
+                aria-label="Your Taste"
+                title="Your Taste"
+                className="wr-press wr-press-sm relative flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              >
+                <Sparkles className="h-[16px] w-[16px]" strokeWidth={1.6} />
+                {feedbackCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
+                  />
+                )}
+              </button>
+
+              {/* Animated Light / Dark Mode Toggle (Desktop & Mobile) */}
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                aria-label={themeToggleLabel}
+                title={themeToggleLabel}
+                className="wr-press wr-press-sm relative flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              >
+                <span className="relative flex h-4 w-4 items-center justify-center">
+                  <Sun
+                    aria-hidden="true"
+                    className={`absolute h-[16px] w-[16px] transition-[transform,rotate,scale,opacity] duration-300 ease-out ${
+                      themeMode === "dark"
+                        ? "rotate-0 scale-100 opacity-100"
+                        : "rotate-90 scale-50 opacity-0"
+                    }`}
+                    strokeWidth={1.65}
+                  />
+                  <Moon
+                    aria-hidden="true"
+                    className={`absolute h-[16px] w-[16px] transition-[transform,rotate,scale,opacity] duration-300 ease-out ${
+                      themeMode === "light"
+                        ? "rotate-0 scale-100 opacity-100"
+                        : "-rotate-90 scale-50 opacity-0"
+                    }`}
+                    strokeWidth={1.65}
+                  />
+                </span>
+              </button>
+            </div>
 
             {/* Mobile Overflow Menu (< 640px) for Discover / Darkroom / Import */}
             <div ref={mobileMenuRef} className="relative sm:hidden">
@@ -594,20 +649,20 @@ export function TopBar({
                 onClick={() => setMobileMenuOpen((v) => !v)}
                 aria-label="More views"
                 aria-expanded={mobileMenuOpen}
-                className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                className="wr-press wr-press-sm flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
               >
                 <MoreHorizontal className="h-[18px] w-[18px]" strokeWidth={1.65} />
               </button>
 
               {mobileMenuOpen && (
-                <div className="absolute top-full right-0 z-50 mt-1.5 w-44 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.72)]">
+                <div className="wr-popover-enter absolute top-full right-0 z-50 mt-1.5 w-44 rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-1.5 shadow-[var(--popover-shadow)] backdrop-blur-xl">
                   <button
                     type="button"
                     onClick={() => {
                       setMobileMenuOpen(false);
                       onTabChange("curate");
                     }}
-                    className={`flex w-full items-center justify-between rounded-[5px] px-3 py-2 text-left text-[13px] transition-colors ${
+                    className={`wr-press flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-left text-[13px] ${
                       activeTab === "curate"
                         ? "bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
                         : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
@@ -621,7 +676,7 @@ export function TopBar({
                       setMobileMenuOpen(false);
                       onTabChange("darkroom");
                     }}
-                    className={`flex w-full items-center justify-between rounded-[5px] px-3 py-2 text-left text-[13px] transition-colors ${
+                    className={`wr-press flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-left text-[13px] ${
                       activeTab === "darkroom"
                         ? "bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
                         : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
@@ -644,7 +699,7 @@ export function TopBar({
                         setMobileMenuOpen(false);
                         fileInputRef.current?.click();
                       }}
-                      className="flex w-full items-center gap-2 rounded-[5px] px-3 py-2 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      className="wr-press flex w-full items-center gap-2 rounded-[6px] px-3 py-2 text-left text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <Upload className="h-3.5 w-3.5" strokeWidth={1.6} />
                       <span>Import local file</span>
@@ -666,10 +721,10 @@ export function TopBar({
           aria-label="Search wallpapers"
         >
           <div
-            className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
+            className="absolute inset-0 bg-black/50 backdrop-blur-[3px]"
             onClick={() => setMobileSearchOpen(false)}
           />
-          <div className="relative max-h-[85dvh] overflow-y-auto border-b border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-5 shadow-[0_24px_64px_rgba(0,0,0,0.8)]">
+          <div className="wr-popover-enter relative max-h-[85dvh] overflow-y-auto border-b border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-5 shadow-[var(--popover-shadow)]">
             <form
               role="search"
               onSubmit={(e) => {
@@ -678,7 +733,7 @@ export function TopBar({
               }}
               className="mb-4 flex items-center gap-2.5"
             >
-              <div className="flex h-11 flex-1 items-center gap-2 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-recessed)] px-3">
+              <div className="wr-gemini-focus flex h-11 flex-1 items-center gap-2 rounded-[7px] border border-[var(--border-visible)] bg-[var(--bg-recessed)] px-3 transition-[border-color,box-shadow] duration-200">
                 <Search
                   className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                   strokeWidth={1.7}
@@ -703,7 +758,7 @@ export function TopBar({
                       }
                       mobileInputRef.current?.focus();
                     }}
-                    className="flex h-7 w-7 items-center justify-center text-[var(--ink-muted)]"
+                    className="wr-press wr-press-sm flex h-7 w-7 items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -712,7 +767,7 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => setMobileSearchOpen(false)}
-                className="h-11 shrink-0 px-2 text-[13px] text-[var(--ink-secondary)]"
+                className="wr-press h-11 shrink-0 px-2 text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               >
                 Cancel
               </button>

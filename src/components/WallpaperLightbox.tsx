@@ -166,7 +166,7 @@ function joinWithMidDot(parts: React.ReactNode[]): React.ReactNode {
 
 function renderLightboxAttribution(candidate: DiscoveryCandidate): React.ReactNode {
   const linkClass =
-    "text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50";
+    "text-[var(--ink-secondary)] underline decoration-[var(--border-visible)] underline-offset-[3px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]";
 
   switch (candidate.provider) {
     case "unsplash": {
@@ -699,6 +699,23 @@ export function WallpaperLightbox({
   const [activePromptAnswered, setActivePromptAnswered] = useState(false);
   const [controlsIdle, setControlsIdle] = useState(false);
 
+  // Trigger a crisp `.wr-pop` burst only when isPinned transitions false -> true for the current wallpaper
+  const prevPinRef = useRef<{ uid: string; pinned: boolean }>({
+    uid: item.candidate.uid,
+    pinned: isPinned,
+  });
+  const [savePopKey, setSavePopKey] = useState(0);
+
+  useEffect(() => {
+    const prev = prevPinRef.current;
+    if (prev.uid !== item.candidate.uid) {
+      setSavePopKey(0);
+    } else if (!prev.pinned && isPinned) {
+      setSavePopKey((k) => k + 1);
+    }
+    prevPinRef.current = { uid: item.candidate.uid, pinned: isPinned };
+  }, [item.candidate.uid, isPinned]);
+
   // Full-resolution direct image loading state (so 1:1 zoom NEVER zooms a 300px thumb!)
   const [fullResSrc, setFullResSrc] = useState<string | null>(item.objectUrl || null);
   const [loadingFullRes, setLoadingFullRes] = useState(false);
@@ -1052,10 +1069,10 @@ export function WallpaperLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={candidate.title}
-      className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-stage)] focus:outline-none lg:flex-row"
+      className="wr-lightbox-enter fixed inset-0 z-50 flex flex-col bg-[var(--bg-stage)] text-[var(--ink-primary)] focus:outline-none lg:flex-row"
       onClick={onClose}
     >
-      {/* Left / Main Projection Stage (#090908) */}
+      {/* Left / Main Projection Stage (stays deep dark in Light & Dark mode for honest 4K contrast) */}
       <div
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-stage)]"
         onClick={(e) => e.stopPropagation()}
@@ -1081,12 +1098,23 @@ export function WallpaperLightbox({
           }
         }}
       >
+        {/* Ambient Artwork Aura Behind Stage */}
+        {swatches[0] && !zoom100 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-20 blur-[120px] transition-[background] duration-700"
+            style={{
+              background: `radial-gradient(circle at 50% 50%, ${swatches[0]} 0%, transparent 70%)`,
+            }}
+          />
+        )}
+
         {/* Dedicated Non-Overlapping Top Stage Bar (OS Preview, 1:1, Close) */}
         <div
           className={`z-20 flex w-full shrink-0 flex-wrap items-center justify-end gap-1.5 px-3 pt-3 pb-1 transition-opacity duration-500 sm:gap-2 sm:px-5 sm:pt-4 ${controlsFadeClass}`}
         >
           {/* OS Preview Trigger */}
-          <div className="flex max-w-full items-center overflow-x-auto scrollbar-none rounded-full border border-[var(--border-subtle)] bg-[#11100F]/85 p-0.5 backdrop-blur-md transition-colors hover:border-[var(--border-visible)]">
+          <div className="flex max-w-full items-center overflow-x-auto scrollbar-none rounded-full border border-white/15 bg-[#11100F]/80 p-0.5 text-[#F4F1EC] backdrop-blur-md transition-colors hover:border-white/30">
             <button
               type="button"
               aria-pressed={mockupOn}
@@ -1094,10 +1122,10 @@ export function WallpaperLightbox({
                 setMockupOn((v) => !v);
                 setZoom100(false);
               }}
-              className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              className={`wr-press flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
                 mockupOn
-                  ? "bg-[var(--cta-bg)] text-[var(--cta-ink)]"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  ? "bg-[#F4F1EC] text-[#0D0D10]"
+                  : "text-[#F4F1EC]/85 hover:text-[#F4F1EC]"
               }`}
               title="Preview behind desktop chrome (M)"
             >
@@ -1111,10 +1139,10 @@ export function WallpaperLightbox({
                     key={opt.id}
                     type="button"
                     onClick={() => setMockupOs(opt.id)}
-                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`wr-press-sm shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors ${
                       mockupOs === opt.id
-                        ? "bg-white/15 text-[var(--ink-primary)]"
-                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        ? "bg-white/20 text-[#F4F1EC]"
+                        : "text-[#F4F1EC]/65 hover:text-[#F4F1EC]"
                     }`}
                   >
                     {opt.label}
@@ -1132,10 +1160,10 @@ export function WallpaperLightbox({
               setMockupOn(false);
               setZoom100((v) => !v);
             }}
-            className={`font-mono-tabular flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium backdrop-blur-md transition-colors ${
+            className={`wr-press font-mono-tabular flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium backdrop-blur-md ${
               zoom100
-                ? "border-[var(--cta-bg)] bg-[var(--cta-bg)] text-[var(--cta-ink)]"
-                : "border-[var(--border-subtle)] bg-[#11100F]/85 text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                ? "border-[#F4F1EC] bg-[#F4F1EC] text-[#0D0D10]"
+                : "border-white/15 bg-[#11100F]/80 text-[#F4F1EC] hover:border-white/30 hover:bg-[#11100F]/95"
             }`}
             title="Inspect 1:1 native pixels (Z) — drag to pan"
           >
@@ -1155,7 +1183,7 @@ export function WallpaperLightbox({
             onClick={onClose}
             aria-label="Close preview"
             title="Close (Esc)"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/85 text-[var(--ink-secondary)] backdrop-blur-md transition-colors hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+            className="wr-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
@@ -1168,7 +1196,7 @@ export function WallpaperLightbox({
             onClick={onPrev}
             aria-label="Previous wallpaper"
             title="Previous (K)"
-            className={`absolute top-1/2 left-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] sm:left-4 ${controlsFadeClass}`}
+            className={`wr-press absolute top-1/2 left-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:left-4 ${controlsFadeClass}`}
           >
             <ChevronLeft className="h-5 w-5" strokeWidth={1.6} />
           </button>
@@ -1179,7 +1207,7 @@ export function WallpaperLightbox({
             onClick={onNext}
             aria-label="Next wallpaper"
             title="Next (J)"
-            className={`absolute top-1/2 right-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[#11100F]/70 text-[var(--ink-secondary)] backdrop-blur-md transition-[opacity,color,border-color] duration-500 hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)] sm:right-4 ${controlsFadeClass}`}
+            className={`wr-press absolute top-1/2 right-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:right-4 ${controlsFadeClass}`}
           >
             <ChevronRight className="h-5 w-5" strokeWidth={1.6} />
           </button>
@@ -1227,7 +1255,7 @@ export function WallpaperLightbox({
             className="min-h-0 flex-1 w-full cursor-grab overflow-auto bg-[var(--bg-stage)] active:cursor-grabbing"
           >
             {loadingFullRes && !fullResSrc ? (
-              <div className="flex h-full w-full items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
+              <div className="flex h-full w-full items-center justify-center gap-2 text-xs text-[#AEAAA2]">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>Loading native 1:1 pixels…</span>
               </div>
@@ -1242,7 +1270,7 @@ export function WallpaperLightbox({
             )}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 items-center justify-center p-3 sm:p-5 lg:p-8">
+          <div className="relative z-10 flex min-h-0 flex-1 items-center justify-center p-3 sm:p-5 lg:p-8">
             <div
               ref={stageViewportRef}
               className="flex h-full w-full items-center justify-center"
@@ -1288,7 +1316,7 @@ export function WallpaperLightbox({
         {showHotkeys && (
           <div
             ref={hotkeysWrapRef}
-            className="absolute right-4 bottom-4 z-30 w-64 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-surface)]/95 p-4 text-xs shadow-[0_20px_60px_rgba(0,0,0,0.8)] backdrop-blur-md"
+            className="wr-popover-enter absolute right-4 bottom-4 z-30 w-64 rounded-[8px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 text-xs shadow-[var(--popover-shadow)] backdrop-blur-md"
           >
             <div className="mb-2.5 flex items-center justify-between font-medium text-[var(--ink-primary)]">
               <span>Keyboard Shortcuts</span>
@@ -1296,7 +1324,7 @@ export function WallpaperLightbox({
                 type="button"
                 aria-label="Close shortcuts"
                 onClick={() => setShowHotkeys(false)}
-                className="text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                className="wr-press-sm text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -1331,9 +1359,9 @@ export function WallpaperLightbox({
         )}
       </div>
 
-      {/* Flush Right Rail (340px, #141312, hairline border-l) */}
+      {/* Flush Right Rail (340px, theme-aware recessed surface, hairline border-l) */}
       <aside
-        className="flex max-h-[50vh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-5 lg:max-h-none lg:w-[340px] lg:border-t-0 lg:border-l lg:p-6"
+        className="flex max-h-[50vh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] p-5 text-[var(--ink-primary)] lg:max-h-none lg:w-[340px] lg:border-t-0 lg:border-l lg:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="space-y-5">
@@ -1358,13 +1386,13 @@ export function WallpaperLightbox({
 
           {/* Primary Monochrome Split CTA + Quiet 3-Button Secondary Row */}
           <div className="space-y-2.5">
-            {/* Inverted-Alabaster Download + Crop Split Button */}
+            {/* Monochrome Download + Crop Split Button */}
             <div ref={cropMenuWrapRef} className="relative flex items-stretch">
               <button
                 type="button"
                 disabled={downloading}
                 onClick={() => onDownload(item, getZoomDwellMs())}
-                className="flex flex-1 items-center justify-center gap-2 rounded-l-[5px] bg-[var(--cta-bg)] px-4 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="wr-cta-shine wr-press flex flex-1 items-center justify-center gap-2 rounded-l-[5px] bg-[var(--cta-bg)] px-4 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] hover:opacity-90 disabled:opacity-50"
               >
                 {downloading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1382,14 +1410,14 @@ export function WallpaperLightbox({
                   setNotForMeOpen(false);
                   setCropMenuOpen((v) => !v);
                 }}
-                className="flex items-center justify-center rounded-r-[5px] border-l border-[#11100F]/15 bg-[var(--cta-bg)] px-3 text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="wr-press-sm flex items-center justify-center rounded-r-[5px] border-l border-[var(--cta-ink)]/20 bg-[var(--cta-bg)] px-3 text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
                 title="Download cropped to screen ratio"
               >
                 <Crop className="h-4 w-4" strokeWidth={1.75} />
               </button>
 
               {cropMenuOpen && (
-                <div className="absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.75)]">
+                <div className="wr-popover-enter absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[var(--popover-shadow)]">
                   <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                     Crop to Screen
                   </div>
@@ -1408,7 +1436,7 @@ export function WallpaperLightbox({
                         setCropMenuOpen(false);
                         onDownloadCropped(item, opt.id, getZoomDwellMs());
                       }}
-                      className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      className="wr-press-sm flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <span>{opt.label}</span>
                     </button>
@@ -1422,7 +1450,7 @@ export function WallpaperLightbox({
               <button
                 type="button"
                 onClick={() => onTogglePin(item, getZoomDwellMs())}
-                className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium transition-colors ${
+                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium ${
                   isPinned
                     ? "border-[var(--accent-brass)]/45 bg-[var(--accent-brass-dim)] text-[var(--accent-brass)]"
                     : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
@@ -1430,7 +1458,11 @@ export function WallpaperLightbox({
                 title="Save (S)"
               >
                 {isPinned ? (
-                  <BookmarkCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                  <BookmarkCheck
+                    key={savePopKey}
+                    className={`h-3.5 w-3.5 shrink-0 ${savePopKey > 0 ? "wr-pop" : ""}`}
+                    strokeWidth={1.7}
+                  />
                 ) : (
                   <Bookmark className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
                 )}
@@ -1443,7 +1475,7 @@ export function WallpaperLightbox({
                   onMoreLikeThis(item);
                   onClose();
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-transparent px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-transparent px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                 title="Find visually similar wallpapers (F)"
               >
                 <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
@@ -1457,7 +1489,7 @@ export function WallpaperLightbox({
                   setCropMenuOpen(false);
                   setNotForMeOpen((v) => !v);
                 }}
-                className={`flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium transition-colors ${
+                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium ${
                   notForMeOpen
                     ? "border-[var(--border-visible)] bg-[var(--bg-surface)] text-[var(--ink-primary)]"
                     : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
@@ -1469,7 +1501,7 @@ export function WallpaperLightbox({
               </button>
 
               {notForMeOpen && (
-                <div className="absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[0_18px_48px_rgba(0,0,0,0.75)]">
+                <div className="wr-popover-enter absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[var(--popover-shadow)]">
                   <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                     Hide &amp; Tell Us Why
                   </div>
@@ -1481,7 +1513,7 @@ export function WallpaperLightbox({
                         setNotForMeOpen(false);
                         onBlockWithReason(item, r.id, getZoomDwellMs(), true);
                       }}
-                      className={`flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors ${
+                      className={`wr-press-sm flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ink-secondary)] transition-colors ${
                         r.id === "not_my_taste"
                           ? "hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                           : "hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
@@ -1512,10 +1544,10 @@ export function WallpaperLightbox({
                         }}
                         aria-label={`Browse wallpapers matching ${hex}`}
                         title={`Browse ${hex}`}
-                        className="group flex h-7 w-7 items-center justify-center rounded-full focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+                        className="wr-press-sm group flex h-7 w-7 items-center justify-center rounded-full focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
                       >
                         <span
-                          className="h-4 w-4 rounded-full ring-1 ring-inset ring-white/15 transition-transform duration-150 group-hover:scale-125"
+                          className="h-4 w-4 rounded-full ring-1 ring-inset ring-[var(--border-visible)] transition-transform duration-150 group-hover:scale-125"
                           style={{ backgroundColor: hex }}
                         />
                       </button>
@@ -1534,7 +1566,7 @@ export function WallpaperLightbox({
                         onClickTag(tag);
                         onClose();
                       }}
-                      className="text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
+                      className="wr-press-sm text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
                       title={`Browse "${tag}"`}
                     >
                       {tag}
@@ -1563,7 +1595,7 @@ export function WallpaperLightbox({
                     setMarkedGreat(true);
                     onGreatWallpaper(item, getZoomDwellMs());
                   }}
-                  className="flex-1 rounded-[4px] border border-[var(--ok)]/45 bg-[var(--ok-dim)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ok)] transition-colors hover:bg-[var(--ok)]/20"
+                  className="wr-press flex-1 rounded-[4px] border border-[var(--ok)]/45 bg-[var(--ok-dim)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ok)] hover:bg-[var(--ok)]/20"
                 >
                   {learningAdj.activePromptQuestion.positiveLabel}
                 </button>
@@ -1578,7 +1610,7 @@ export function WallpaperLightbox({
                       true
                     );
                   }}
-                  className="flex-1 rounded-[4px] border border-[var(--danger)]/45 bg-[var(--danger-dim)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/20"
+                  className="wr-press flex-1 rounded-[4px] border border-[var(--danger)]/45 bg-[var(--danger-dim)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/20"
                 >
                   {learningAdj.activePromptQuestion.negativeLabel}
                 </button>
@@ -1807,15 +1839,15 @@ export function WallpaperLightbox({
                         setMarkedGreat(true);
                         onGreatWallpaper(item, getZoomDwellMs());
                       }}
-                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                      className={`wr-press flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium ${
                         markedGreat
                           ? "border-[var(--ok)]/45 bg-[var(--ok-dim)] text-[var(--ok)]"
-                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:text-[var(--ink-primary)]"
+                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                       }`}
                       title="Show more like this in For You (G)"
                     >
                       <Heart
-                        className={`h-3 w-3 ${markedGreat ? "fill-current" : ""}`}
+                        className={`h-3 w-3 ${markedGreat ? "fill-current wr-pop" : ""}`}
                         strokeWidth={1.7}
                       />
                       <span>{markedGreat ? "Loved" : "Love this"}</span>
@@ -1825,10 +1857,10 @@ export function WallpaperLightbox({
                       type="button"
                       aria-expanded={flagMenuOpen}
                       onClick={() => setFlagMenuOpen((v) => !v)}
-                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+                      className={`wr-press flex flex-1 items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] font-medium ${
                         flagMenuOpen
                           ? "border-[var(--danger)]/45 bg-[var(--danger-dim)] text-[var(--danger)]"
-                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--danger)]/40 hover:text-[var(--danger)]"
+                          : "border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--danger)]/40 hover:bg-[var(--bg-surface)] hover:text-[var(--danger)]"
                       }`}
                     >
                       <Flag className="h-3 w-3" strokeWidth={1.7} />
@@ -1837,7 +1869,7 @@ export function WallpaperLightbox({
                   </div>
 
                   {flagMenuOpen && (
-                    <div className="grid grid-cols-2 gap-1 pt-0.5">
+                    <div className="wr-popover-enter grid grid-cols-2 gap-1 pt-0.5">
                       {FLAG_REASONS.map((r) => (
                         <button
                           key={r.id}
@@ -1846,7 +1878,7 @@ export function WallpaperLightbox({
                             setFlagMenuOpen(false);
                             onBlockWithReason(item, r.id, getZoomDwellMs(), true);
                           }}
-                          className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--danger)]/40 hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
+                          className="wr-press-sm rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--danger)]/40 hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
                         >
                           {r.label}
                         </button>
@@ -1860,7 +1892,7 @@ export function WallpaperLightbox({
                       onOpenInDarkroom(item);
                       onClose();
                     }}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                    className="wr-press flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
                   >
                     <Sliders className="h-3 w-3" strokeWidth={1.7} />
                     <span>Open in Darkroom</span>
@@ -1894,7 +1926,7 @@ export function WallpaperLightbox({
           <button
             type="button"
             onClick={() => setShowHotkeys((v) => !v)}
-            className="font-mono-tabular hidden items-center gap-1 transition-colors hover:text-[var(--ink-primary)] lg:inline-flex"
+            className="wr-press-sm font-mono-tabular hidden items-center gap-1 transition-colors hover:text-[var(--ink-primary)] lg:inline-flex"
             title="Keyboard shortcuts (?)"
           >
             <span>?</span>

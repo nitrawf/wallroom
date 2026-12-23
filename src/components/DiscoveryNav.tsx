@@ -1,6 +1,12 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowLeft,
   Check,
@@ -23,6 +29,47 @@ import type {
   ResolutionTier,
   ToneFilter,
 } from "@/lib/types";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+interface SlidingIndicator {
+  left: number;
+  width: number;
+  top: number;
+  height: number;
+  visible: boolean;
+  animate: boolean;
+}
+
+const EMPTY_INDICATOR: SlidingIndicator = {
+  left: 0,
+  width: 0,
+  top: 0,
+  height: 0,
+  visible: false,
+  animate: false,
+};
+
+function buildStripMaskStyle(
+  overflowLeft: boolean,
+  overflowRight: boolean
+): React.CSSProperties | undefined {
+  if (overflowLeft && overflowRight) {
+    const mask =
+      "linear-gradient(to right, transparent, black 20px, black calc(100% - 28px), transparent)";
+    return { maskImage: mask, WebkitMaskImage: mask };
+  }
+  if (overflowRight) {
+    const mask = "linear-gradient(to right, black calc(100% - 28px), transparent)";
+    return { maskImage: mask, WebkitMaskImage: mask };
+  }
+  if (overflowLeft) {
+    const mask = "linear-gradient(to right, transparent, black 20px, black)";
+    return { maskImage: mask, WebkitMaskImage: mask };
+  }
+  return undefined;
+}
 
 export interface ActiveFilterChip {
   id: string;
@@ -156,12 +203,199 @@ export function DiscoveryNav({
   curatingProgress,
 }: DiscoveryNavProps) {
   const [openMenu, setOpenMenu] = useState<"display" | "filters" | null>(null);
+  const [spinKey, setSpinKey] = useState(0);
+
+  const [moodOverflowLeft, setMoodOverflowLeft] = useState(false);
   const [moodOverflowRight, setMoodOverflowRight] = useState(false);
+  const [tabsOverflowLeft, setTabsOverflowLeft] = useState(false);
   const [tabsOverflowRight, setTabsOverflowRight] = useState(false);
+
+  const [tabsIndicator, setTabsIndicator] =
+    useState<SlidingIndicator>(EMPTY_INDICATOR);
+  const [moodIndicator, setMoodIndicator] =
+    useState<SlidingIndicator>(EMPTY_INDICATOR);
 
   const controlsWrapRef = useRef<HTMLDivElement>(null);
   const moodStripRef = useRef<HTMLDivElement>(null);
-  const tabsStripRef = useRef<HTMLDivElement>(null);
+  const tabsStripRef = useRef<HTMLElement>(null);
+  const tabBtnRefs = useRef<Map<InterestTabId, HTMLButtonElement>>(new Map());
+  const moodBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const tabsInitializedRef = useRef(false);
+  const moodInitializedRef = useRef(false);
+
+  // Measure Row 1 sliding glass pill geometry
+  const measureTabsIndicator = useCallback(() => {
+    const strip = tabsStripRef.current;
+    if (!strip || viewMode !== "collection") {
+      setTabsIndicator((prev) =>
+        prev.visible ? { ...prev, visible: false } : prev
+      );
+      return;
+    }
+    const btn = tabBtnRefs.current.get(activeTab);
+    if (!btn) {
+      setTabsIndicator((prev) =>
+        prev.visible ? { ...prev, visible: false } : prev
+      );
+      return;
+    }
+    const left = btn.offsetLeft;
+    const width = btn.offsetWidth;
+    const top = btn.offsetTop;
+    const height = btn.offsetHeight;
+
+    const shouldAnimate = tabsInitializedRef.current;
+    setTabsIndicator((prev) => {
+      if (
+        prev.left === left &&
+        prev.width === width &&
+        prev.top === top &&
+        prev.height === height &&
+        prev.visible === true &&
+        prev.animate === shouldAnimate
+      ) {
+        return prev;
+      }
+      return {
+        left,
+        width,
+        top,
+        height,
+        visible: true,
+        animate: shouldAnimate,
+      };
+    });
+
+    if (!tabsInitializedRef.current && width > 0) {
+      window.requestAnimationFrame(() => {
+        tabsInitializedRef.current = true;
+        setTabsIndicator((prev) =>
+          prev.animate ? prev : { ...prev, animate: true }
+        );
+      });
+    }
+  }, [activeTab, viewMode]);
+
+  // Measure Row 2 sliding frosted pill geometry
+  const measureMoodIndicator = useCallback(() => {
+    const strip = moodStripRef.current;
+    if (!strip || viewMode !== "collection") {
+      setMoodIndicator((prev) =>
+        prev.visible ? { ...prev, visible: false } : prev
+      );
+      return;
+    }
+    const btn = moodBtnRefs.current.get(activeCollectionId);
+    if (!btn) {
+      setMoodIndicator((prev) =>
+        prev.visible ? { ...prev, visible: false } : prev
+      );
+      return;
+    }
+    const left = btn.offsetLeft;
+    const width = btn.offsetWidth;
+    const top = btn.offsetTop;
+    const height = btn.offsetHeight;
+
+    const shouldAnimate = moodInitializedRef.current;
+    setMoodIndicator((prev) => {
+      if (
+        prev.left === left &&
+        prev.width === width &&
+        prev.top === top &&
+        prev.height === height &&
+        prev.visible === true &&
+        prev.animate === shouldAnimate
+      ) {
+        return prev;
+      }
+      return {
+        left,
+        width,
+        top,
+        height,
+        visible: true,
+        animate: shouldAnimate,
+      };
+    });
+
+    if (!moodInitializedRef.current && width > 0) {
+      window.requestAnimationFrame(() => {
+        moodInitializedRef.current = true;
+        setMoodIndicator((prev) =>
+          prev.animate ? prev : { ...prev, animate: true }
+        );
+      });
+    }
+  }, [activeCollectionId, viewMode]);
+
+  // Reset Row 2 horizontal scroll when switching primary interest tab
+  useEffect(() => {
+    if (moodStripRef.current) {
+      moodStripRef.current.scrollLeft = 0;
+    }
+  }, [activeTab]);
+
+  // Keep Row 1 indicator synchronized across tab, viewMode, resize, and webfont load
+  useIsomorphicLayoutEffect(() => {
+    measureTabsIndicator();
+
+    const strip = tabsStripRef.current;
+    const activeBtn = tabBtnRefs.current.get(activeTab);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        measureTabsIndicator();
+      });
+      if (strip) ro.observe(strip);
+      if (activeBtn) ro.observe(activeBtn);
+    }
+
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) measureTabsIndicator();
+      });
+    }
+
+    window.addEventListener("resize", measureTabsIndicator, { passive: true });
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+      window.removeEventListener("resize", measureTabsIndicator);
+    };
+  }, [activeTab, measureTabsIndicator, viewMode]);
+
+  // Keep Row 2 indicator synchronized across subcategory, tab, collections, resize, and webfont load
+  useIsomorphicLayoutEffect(() => {
+    measureMoodIndicator();
+
+    const strip = moodStripRef.current;
+    const activeBtn = moodBtnRefs.current.get(activeCollectionId);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        measureMoodIndicator();
+      });
+      if (strip) ro.observe(strip);
+      if (activeBtn) ro.observe(activeBtn);
+    }
+
+    let cancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) measureMoodIndicator();
+      });
+    }
+
+    window.addEventListener("resize", measureMoodIndicator, { passive: true });
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+      window.removeEventListener("resize", measureMoodIndicator);
+    };
+  }, [activeCollectionId, activeTab, collections, measureMoodIndicator, viewMode]);
 
   // Close desktop popovers / mobile sheets on Escape or outside mousedown
   useEffect(() => {
@@ -190,17 +424,19 @@ export function DiscoveryNav({
     };
   }, [openMenu]);
 
-  // Track horizontal scroll overflow for subtle right-edge fade masks
+  // Track horizontal scroll overflow for seamless CSS mask-image edge fades
   useEffect(() => {
     const checkOverflow = () => {
       const moodEl = moodStripRef.current;
       if (moodEl) {
+        setMoodOverflowLeft(moodEl.scrollLeft > 8);
         setMoodOverflowRight(
           moodEl.scrollWidth - moodEl.clientWidth - moodEl.scrollLeft > 8
         );
       }
       const tabsEl = tabsStripRef.current;
       if (tabsEl) {
+        setTabsOverflowLeft(tabsEl.scrollLeft > 8);
         setTabsOverflowRight(
           tabsEl.scrollWidth - tabsEl.clientWidth - tabsEl.scrollLeft > 8
         );
@@ -210,15 +446,27 @@ export function DiscoveryNav({
     checkOverflow();
     const moodEl = moodStripRef.current;
     const tabsEl = tabsStripRef.current;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(checkOverflow);
+      if (moodEl) ro.observe(moodEl);
+      if (tabsEl) ro.observe(tabsEl);
+    }
     moodEl?.addEventListener("scroll", checkOverflow, { passive: true });
     tabsEl?.addEventListener("scroll", checkOverflow, { passive: true });
     window.addEventListener("resize", checkOverflow, { passive: true });
     return () => {
+      ro?.disconnect();
       moodEl?.removeEventListener("scroll", checkOverflow);
       tabsEl?.removeEventListener("scroll", checkOverflow);
       window.removeEventListener("resize", checkOverflow);
     };
   }, [activeTab, collections.length]);
+
+  const handleShuffleClick = useCallback(() => {
+    setSpinKey((k) => k + 1);
+    onShuffle();
+  }, [onShuffle]);
 
   const showConditionalRow =
     Boolean(breadcrumbCurrentLabel) || activeFilterChips.length > 0;
@@ -226,13 +474,16 @@ export function DiscoveryNav({
   const resSummaryLabel = getMinResolutionTierLabels(aspectRatio, minResolution).summary;
   const displaySummary = `${aspectShortLabel(aspectRatio)} · ${resSummaryLabel}`;
 
+  const tabsMaskStyle = buildStripMaskStyle(tabsOverflowLeft, tabsOverflowRight);
+  const moodMaskStyle = buildStripMaskStyle(moodOverflowLeft, moodOverflowRight);
+
   const renderDisplayPanelBody = (isMobile: boolean) => {
     const tapHeight = isMobile ? "min-h-[44px]" : "min-h-[34px]";
     return (
       <div className="space-y-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium tracking-[0.04em] text-[#847D74] uppercase">
+            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
               Aspect Ratio
             </span>
             <button
@@ -241,7 +492,7 @@ export function DiscoveryNav({
                 onMatchMyScreen();
                 setOpenMenu(null);
               }}
-              className={`inline-flex items-center gap-1.5 rounded-[5px] px-2 text-[12px] text-[#C8A878] transition-colors hover:bg-[#211F1C] ${
+              className={`wr-press inline-flex items-center gap-1.5 rounded-[5px] px-2 text-[12px] text-[var(--accent-brass)] hover:bg-[var(--bg-surface-hover)] ${
                 isMobile ? "min-h-[36px]" : "py-1"
               }`}
             >
@@ -262,14 +513,16 @@ export function DiscoveryNav({
                     onChangeAspectRatio(opt.id);
                     if (isMobile) setOpenMenu(null);
                   }}
-                  className={`flex items-center justify-between rounded-[5px] border px-3 text-left text-[12.5px] transition-colors ${tapHeight} ${
+                  className={`wr-press flex items-center justify-between rounded-[6px] border px-3 text-left text-[12.5px] ${tapHeight} ${
                     active
-                      ? "border-[rgba(243,239,234,0.22)] bg-[#211F1C] font-medium text-[#F3EFEA]"
-                      : "border-[rgba(243,239,234,0.07)] bg-[#141312] text-[#A69F95] hover:border-[rgba(243,239,234,0.14)] hover:text-[#F3EFEA]"
+                      ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <span className="font-mono-tabular">{opt.short}</span>
-                  <span className="text-[11px] text-[#847D74]">{opt.label}</span>
+                  <span className="text-[11px] text-[var(--ink-muted)]">
+                    {opt.label}
+                  </span>
                 </button>
               );
             })}
@@ -277,7 +530,7 @@ export function DiscoveryNav({
         </div>
 
         <div className="space-y-2">
-          <span className="block text-[11px] font-medium tracking-[0.04em] text-[#847D74] uppercase">
+          <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
             Minimum Resolution
           </span>
           <div className="grid grid-cols-2 gap-1.5">
@@ -293,16 +546,14 @@ export function DiscoveryNav({
                     onChangeMinResolution(tier);
                     if (isMobile) setOpenMenu(null);
                   }}
-                  className={`flex items-center justify-between rounded-[5px] border px-3 text-[12.5px] transition-colors ${tapHeight} ${
+                  className={`wr-press flex items-center justify-between rounded-[6px] border px-3 text-[12.5px] ${tapHeight} ${
                     active
-                      ? "border-[rgba(243,239,234,0.22)] bg-[#211F1C] font-medium text-[#F3EFEA]"
-                      : "border-[rgba(243,239,234,0.07)] bg-[#141312] text-[#A69F95] hover:border-[rgba(243,239,234,0.14)] hover:text-[#F3EFEA]"
+                      ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  <span className="font-mono-tabular">
-                    {labels.primary}
-                  </span>
-                  <span className="text-[11px] text-[#847D74]">
+                  <span className="font-mono-tabular">{labels.primary}</span>
+                  <span className="text-[11px] text-[var(--ink-muted)]">
                     {labels.sub}
                   </span>
                 </button>
@@ -323,14 +574,14 @@ export function DiscoveryNav({
         {/* Tone */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium tracking-[0.04em] text-[#847D74] uppercase">
+            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
               Tone
             </span>
             {toneOverride !== null && (
               <button
                 type="button"
                 onClick={() => onChangeTone(null)}
-                className="text-[11px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
+                className="wr-press text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 Auto
               </button>
@@ -354,10 +605,10 @@ export function DiscoveryNav({
                       onChangeTone(opt.id);
                     }
                   }}
-                  className={`rounded-[5px] border px-2 text-center text-[12px] transition-colors ${tapHeight} ${
+                  className={`wr-press rounded-[6px] border px-2 text-center text-[12px] ${tapHeight} ${
                     active
-                      ? "border-[rgba(243,239,234,0.22)] bg-[#211F1C] font-medium text-[#F3EFEA]"
-                      : "border-[rgba(243,239,234,0.07)] bg-[#141312] text-[#A69F95] hover:border-[rgba(243,239,234,0.14)] hover:text-[#F3EFEA]"
+                      ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   {opt.label}
@@ -370,14 +621,14 @@ export function DiscoveryNav({
         {/* 8 Color Swatches */}
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium tracking-[0.04em] text-[#847D74] uppercase">
+            <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
               Color
             </span>
             {colorOverride && (
               <button
                 type="button"
                 onClick={() => onChangeColor("")}
-                className="text-[11px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
+                className="wr-press text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 Clear
               </button>
@@ -395,7 +646,7 @@ export function DiscoveryNav({
                   aria-pressed={active}
                   title={swatch.label}
                   onClick={() => onChangeColor(active ? "" : swatch.hex)}
-                  className={`flex items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#C8A878] ${
+                  className={`wr-press transition-transform duration-150 flex items-center justify-center rounded-full hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
                     isMobile ? "h-10 w-10" : "h-7 w-7"
                   }`}
                 >
@@ -404,8 +655,8 @@ export function DiscoveryNav({
                       isMobile ? "h-6 w-6" : "h-5 w-5"
                     } ${
                       active
-                        ? "ring-2 ring-[#C8A878] ring-offset-2 ring-offset-[#181614]"
-                        : "ring-1 ring-inset ring-white/15"
+                        ? "ring-2 ring-[var(--accent-brass)] ring-offset-2 ring-offset-[var(--bg-surface)]"
+                        : "ring-1 ring-inset ring-[var(--border-visible)]"
                     }`}
                     style={{ backgroundColor: swatch.hex }}
                   />
@@ -419,7 +670,7 @@ export function DiscoveryNav({
         <div className="space-y-1.5">
           <label
             htmlFor={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
-            className="block text-[11px] font-medium tracking-[0.04em] text-[#847D74] uppercase"
+            className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase"
           >
             Source
           </label>
@@ -427,32 +678,48 @@ export function DiscoveryNav({
             id={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
             value={sourceFilter}
             onChange={(e) => onChangeSource(e.target.value as ProviderId | "all")}
-            className={`w-full rounded-[5px] border border-[rgba(243,239,234,0.12)] bg-[#141312] px-3 text-[12.5px] text-[#F3EFEA] focus:border-[rgba(243,239,234,0.28)] focus:outline-none ${
+            className={`w-full rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent-brass)] focus:outline-none ${
               isMobile ? "h-[44px]" : "h-9"
             }`}
           >
             {SOURCE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id} className="bg-[#181614] text-[#F3EFEA]">
+              <option
+                key={opt.id}
+                value={opt.id}
+                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+              >
                 {opt.label}
               </option>
             ))}
             {keyedAvailable.pexels && (
-              <option value="pexels" className="bg-[#181614] text-[#F3EFEA]">
+              <option
+                value="pexels"
+                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+              >
                 Pexels
               </option>
             )}
             {keyedAvailable.unsplash && (
-              <option value="unsplash" className="bg-[#181614] text-[#F3EFEA]">
+              <option
+                value="unsplash"
+                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+              >
                 Unsplash
               </option>
             )}
             {keyedAvailable.pixabay && (
-              <option value="pixabay" className="bg-[#181614] text-[#F3EFEA]">
+              <option
+                value="pixabay"
+                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+              >
                 Pixabay
               </option>
             )}
             {keyedAvailable.flickr && (
-              <option value="flickr" className="bg-[#181614] text-[#F3EFEA]">
+              <option
+                value="flickr"
+                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+              >
                 Flickr
               </option>
             )}
@@ -461,7 +728,7 @@ export function DiscoveryNav({
 
         {/* Purity */}
         <div className="space-y-2">
-          <span className="block text-[11px] font-medium tracking-[0.04em] text-[#847D74] uppercase">
+          <span className="block text-[11px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
             Purity
           </span>
           <div className="grid grid-cols-2 gap-1.5">
@@ -469,10 +736,10 @@ export function DiscoveryNav({
               type="button"
               aria-pressed={!allowSketchy}
               onClick={() => onToggleSketchy(false)}
-              className={`rounded-[5px] border px-3 text-[12px] transition-colors ${tapHeight} ${
+              className={`wr-press rounded-[6px] border px-3 text-[12px] ${tapHeight} ${
                 !allowSketchy
-                  ? "border-[rgba(243,239,234,0.22)] bg-[#211F1C] font-medium text-[#F3EFEA]"
-                  : "border-[rgba(243,239,234,0.07)] bg-[#141312] text-[#A69F95] hover:text-[#F3EFEA]"
+                  ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               SFW
@@ -481,10 +748,10 @@ export function DiscoveryNav({
               type="button"
               aria-pressed={allowSketchy}
               onClick={() => onToggleSketchy(true)}
-              className={`rounded-[5px] border px-3 text-[12px] transition-colors ${tapHeight} ${
+              className={`wr-press rounded-[6px] border px-3 text-[12px] ${tapHeight} ${
                 allowSketchy
-                  ? "border-[rgba(243,239,234,0.22)] bg-[#211F1C] font-medium text-[#F3EFEA]"
-                  : "border-[rgba(243,239,234,0.07)] bg-[#141312] text-[#A69F95] hover:text-[#F3EFEA]"
+                  ? "border-[var(--border-visible)] bg-[var(--bg-surface-hover)] font-medium text-[var(--ink-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               Relaxed
@@ -493,34 +760,36 @@ export function DiscoveryNav({
         </div>
 
         {/* 1:1 Pixel Verification Toggle */}
-        <div className="border-t border-[rgba(243,239,234,0.07)] pt-3">
+        <div className="border-t border-[var(--border-subtle)] pt-3">
           <button
             type="button"
             role="switch"
             aria-checked={strictVerify}
             onClick={() => onToggleStrictVerify(!strictVerify)}
-            className={`flex w-full items-center justify-between gap-3 rounded-[5px] px-1 text-left transition-colors ${
+            className={`wr-press flex w-full items-center justify-between gap-3 rounded-[6px] px-1 text-left ${
               isMobile ? "min-h-[44px]" : "py-1"
             }`}
           >
             <div>
-              <div className="text-[12.5px] font-medium text-[#F3EFEA]">
+              <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                 1:1 pixel verification
               </div>
-              <div className="text-[11px] text-[#847D74]">
+              <div className="text-[11px] text-[var(--ink-muted)]">
                 Auto-audit open sources; verify others on demand
               </div>
             </div>
             <span
-              className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                strictVerify ? "bg-[#F3EFEA]" : "bg-[#2A2724]"
+              className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 ${
+                strictVerify
+                  ? "bg-[var(--cta-bg)]"
+                  : "bg-[var(--border-visible)]"
               }`}
             >
               <span
-                className={`h-4 w-4 rounded-full transition-transform ${
+                className={`h-4 w-4 rounded-full transition-transform duration-200 ${
                   strictVerify
-                    ? "translate-x-4 bg-[#11100F]"
-                    : "translate-x-0 bg-[#847D74]"
+                    ? "translate-x-4 bg-[var(--cta-ink)]"
+                    : "translate-x-0 bg-[var(--ink-secondary)]"
                 }`}
               />
             </span>
@@ -529,7 +798,7 @@ export function DiscoveryNav({
 
         {/* Quiet Review Skipped & Reset Footer */}
         {(skippedCount > 0 || (hasNonDefaultFilters && onResetFilters)) && (
-          <div className="flex items-center justify-between gap-2 border-t border-[rgba(243,239,234,0.07)] pt-3">
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
             {skippedCount > 0 ? (
               <button
                 type="button"
@@ -538,11 +807,13 @@ export function DiscoveryNav({
                   onToggleSkippedDrawer();
                   setOpenMenu(null);
                 }}
-                className={`inline-flex items-center gap-1.5 text-[12px] text-[#A69F95] transition-colors hover:text-[#F3EFEA] ${
+                className={`wr-press inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] ${
                   isMobile ? "min-h-[40px]" : "py-0.5"
                 }`}
               >
-                {showSkippedDrawer && <Check className="h-3 w-3 text-[#C8A878]" />}
+                {showSkippedDrawer && (
+                  <Check className="h-3 w-3 text-[var(--accent-brass)]" />
+                )}
                 <span>Review skipped ({skippedCount})</span>
               </button>
             ) : (
@@ -556,7 +827,7 @@ export function DiscoveryNav({
                   onResetFilters();
                   setOpenMenu(null);
                 }}
-                className={`text-[12px] text-[#847D74] transition-colors hover:text-[#F3EFEA] ${
+                className={`wr-press text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] ${
                   isMobile ? "min-h-[40px] px-1" : "py-0.5"
                 }`}
               >
@@ -579,296 +850,348 @@ export function DiscoveryNav({
     : 100;
 
   return (
-    <div className="relative w-full shrink-0 bg-[#11100F]">
-      <div className="mx-auto w-full max-w-[1600px] px-4 sm:px-6 lg:px-10">
-        {/* Row 1 (44px desktop / 40px mobile): 6 Unboxed Interest Tabs + 3 Quiet Right Controls */}
-        <div className="flex h-10 items-center justify-between gap-2 sm:h-[44px] sm:gap-4">
-          {/* Interest Tabs */}
-          <div className="relative min-w-0 flex-1">
-            <nav
-              ref={tabsStripRef}
-              aria-label="Discovery interests"
-              className="scrollbar-none flex snap-x snap-mandatory items-center gap-5 overflow-x-auto pr-4 sm:gap-6 sm:pr-0"
+    <>
+      <div className="relative z-20 w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-glass)] backdrop-blur-md transition-colors duration-200">
+        <div className="mx-auto w-full max-w-[1600px] px-4 sm:px-6 lg:px-10">
+          {/* Row 1 (44px desktop / 40px mobile): 6 Interest Tabs with Spring-Gliding Glass Pill + 3 Quiet Controls */}
+          <div className="flex h-10 items-center justify-between gap-2 sm:h-[44px] sm:gap-4">
+            {/* Interest Tabs with CSS mask-image overflow fade */}
+            <div className="relative min-w-0 flex-1" style={tabsMaskStyle}>
+              <nav
+                ref={tabsStripRef}
+                aria-label="Discovery interests"
+                className="scrollbar-none relative flex h-10 snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-4 sm:h-[44px] sm:gap-1.5 sm:pr-0"
+              >
+                {/* Sliding luminous glass pill */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 z-0 rounded-[7px]"
+                  style={{
+                    top: tabsIndicator.top,
+                    height: tabsIndicator.height,
+                    width: tabsIndicator.width,
+                    transform: `translate3d(${tabsIndicator.left}px, 0, 0)`,
+                    opacity: tabsIndicator.visible ? 1 : 0,
+                    background: "var(--pill-active-bg)",
+                    border: "1px solid var(--pill-active-border)",
+                    boxShadow: "var(--pill-active-shadow)",
+                    transition: tabsIndicator.animate
+                      ? "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), width 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
+                      : "opacity 200ms ease",
+                  }}
+                />
+
+                {INTEREST_TABS.map((tab) => {
+                  const isActive =
+                    viewMode === "collection" && activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        if (el) tabBtnRefs.current.set(tab.id, el);
+                        else tabBtnRefs.current.delete(tab.id);
+                      }}
+                      type="button"
+                      aria-current={isActive ? "page" : undefined}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onSelectTab(tab.id);
+                      }}
+                      className={`wr-press relative z-10 shrink-0 snap-start whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[13.5px] sm:px-3 sm:py-1.5 sm:text-[14px] ${
+                        isActive
+                          ? "font-medium text-[var(--ink-primary)]"
+                          : "font-normal text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            {/* Right-aligned 3 Quiet Triggers: Display, Filters, Shuffle */}
+            <div
+              ref={controlsWrapRef}
+              className="relative flex shrink-0 items-center gap-1 border-l border-[var(--border-subtle)] pl-2 sm:gap-1.5 sm:border-l-0 sm:pl-0"
             >
-              {INTEREST_TABS.map((tab) => {
-                const isActive =
-                  viewMode === "collection" && activeTab === tab.id;
+              {/* 1. Display Trigger */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-expanded={openMenu === "display"}
+                  aria-haspopup="dialog"
+                  aria-label={`Display settings (${displaySummary})`}
+                  title={`Display · ${displaySummary}`}
+                  onClick={() =>
+                    setOpenMenu((prev) => (prev === "display" ? null : "display"))
+                  }
+                  className={`wr-press wr-press-sm inline-flex h-8 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] sm:px-2.5 ${
+                    openMenu === "display"
+                      ? "bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+                  <span className="hidden md:inline">Display</span>
+                  <span className="font-mono-tabular hidden text-[11.5px] text-[var(--ink-muted)] sm:inline">
+                    {displaySummary}
+                  </span>
+                  <ChevronDown
+                    className={`hidden h-3 w-3 text-[var(--ink-muted)] transition-transform duration-200 sm:inline ${
+                      openMenu === "display" ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {/* Desktop Display Popover */}
+                {openMenu === "display" && (
+                  <div
+                    role="dialog"
+                    aria-label="Display settings"
+                    className="wr-popover-enter absolute top-full right-0 z-40 mt-2 hidden w-[290px] rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 shadow-[var(--popover-shadow)] backdrop-blur-xl sm:block"
+                  >
+                    {renderDisplayPanelBody(false)}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Filters Trigger (6px brass dot when non-default) */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-expanded={openMenu === "filters"}
+                  aria-haspopup="dialog"
+                  aria-label="Filters"
+                  title="Filters"
+                  onClick={() =>
+                    setOpenMenu((prev) => (prev === "filters" ? null : "filters"))
+                  }
+                  className={`wr-press wr-press-sm relative inline-flex h-8 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] sm:px-2.5 ${
+                    openMenu === "filters"
+                      ? "bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <SlidersHorizontal
+                    className="h-3.5 w-3.5 shrink-0"
+                    strokeWidth={1.6}
+                  />
+                  <span className="hidden sm:inline">Filters</span>
+                  {hasNonDefaultFilters && (
+                    <span
+                      aria-label="Active filters"
+                      className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
+                    />
+                  )}
+                </button>
+
+                {/* Desktop Filters Popover */}
+                {openMenu === "filters" && (
+                  <div
+                    role="dialog"
+                    aria-label="Gallery filters"
+                    className="wr-popover-enter absolute top-full right-0 z-40 mt-2 hidden w-[328px] rounded-[10px] border border-[var(--border-visible)] bg-[var(--bg-glass-strong)] p-4 shadow-[var(--popover-shadow)] backdrop-blur-xl sm:block"
+                  >
+                    {renderFiltersPanelBody(false)}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Kinetic Shuffle Quiet Trigger */}
+              <button
+                type="button"
+                onClick={handleShuffleClick}
+                disabled={shuffling}
+                aria-label="Shuffle wallpapers"
+                title="Shuffle current view"
+                className="wr-press wr-press-sm inline-flex h-8 items-center gap-1.5 rounded-[6px] px-2 text-[12.5px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] disabled:opacity-50 sm:px-2.5"
+              >
+                <span
+                  className={`inline-flex shrink-0 ${
+                    shuffling ? "animate-pulse" : ""
+                  }`}
+                >
+                  <Shuffle
+                    key={spinKey}
+                    className={`h-3.5 w-3.5 ${
+                      spinKey > 0 ? "wr-spin-once" : ""
+                    }`}
+                    strokeWidth={1.6}
+                  />
+                </span>
+                <span className="hidden sm:inline">Shuffle</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2 (40px desktop / 38px mobile): Single-Row Subcategory & Mood Strip with Spring-Gliding Pill */}
+          <div
+            className="relative flex h-[38px] items-center sm:h-10"
+            style={moodMaskStyle}
+          >
+            <div
+              ref={moodStripRef}
+              role="tablist"
+              aria-label="Moods & subcategories"
+              className="scrollbar-none relative flex h-full w-full snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-8 sm:gap-1.5"
+            >
+              {/* Sliding frosted subcategory pill */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-0 z-0 rounded-[6px]"
+                style={{
+                  top: moodIndicator.top,
+                  height: moodIndicator.height,
+                  width: moodIndicator.width,
+                  transform: `translate3d(${moodIndicator.left}px, 0, 0)`,
+                  opacity: moodIndicator.visible ? 1 : 0,
+                  background: "var(--pill-active-bg)",
+                  border: "1px solid var(--pill-active-border)",
+                  boxShadow: "var(--pill-active-shadow)",
+                  transition: moodIndicator.animate
+                    ? "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), width 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
+                    : "opacity 200ms ease",
+                }}
+              />
+
+              {collections.map((col) => {
+                const isSelected =
+                  viewMode === "collection" && activeCollectionId === col.id;
+                const isDefaultPill = Boolean(col.isCategoryAll || col.isYourMix);
+                const pillTitle =
+                  isSelected && !isDefaultPill
+                    ? `${col.subtitle} (click again for ${defaultPillLabel})`
+                    : col.subtitle;
                 return (
                   <button
-                    key={tab.id}
-                    type="button"
-                    aria-current={isActive ? "page" : undefined}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      onSelectTab(tab.id);
+                    key={col.id}
+                    ref={(el) => {
+                      if (el) moodBtnRefs.current.set(col.id, el);
+                      else moodBtnRefs.current.delete(col.id);
                     }}
-                    className={`relative shrink-0 snap-start whitespace-nowrap border-b-[1.5px] py-2.5 text-[13.5px] transition-colors sm:text-[14px] ${
-                      isActive
-                        ? "border-[#F3EFEA] font-medium text-[#F3EFEA]"
-                        : "border-transparent font-normal text-[#847D74] hover:text-[#F3EFEA]"
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    title={pillTitle}
+                    onClick={() => onSelectCollection(col)}
+                    className={`wr-press relative z-10 shrink-0 snap-start whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[12.5px] sm:px-3 sm:text-[13px] ${
+                      isSelected
+                        ? "font-medium text-[var(--ink-primary)]"
+                        : "font-normal text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
-                    {tab.label}
+                    {col.label}
                   </button>
                 );
               })}
-            </nav>
-
-            {tabsOverflowRight && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#11100F] to-transparent"
-              />
-            )}
-          </div>
-
-          {/* Right-aligned 3 Quiet Triggers: Display, Filters, Shuffle */}
-          <div
-            ref={controlsWrapRef}
-            className="relative flex shrink-0 items-center gap-1 border-l border-[rgba(243,239,234,0.07)] pl-2 sm:gap-1.5 sm:border-l-0 sm:pl-0"
-          >
-            {/* 1. Display Trigger */}
-            <div className="relative">
-              <button
-                type="button"
-                aria-expanded={openMenu === "display"}
-                aria-haspopup="dialog"
-                aria-label={`Display settings (${displaySummary})`}
-                title={`Display · ${displaySummary}`}
-                onClick={() =>
-                  setOpenMenu((prev) => (prev === "display" ? null : "display"))
-                }
-                className={`inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12.5px] transition-colors sm:px-2.5 ${
-                  openMenu === "display"
-                    ? "bg-[#181614] text-[#F3EFEA]"
-                    : "text-[#A69F95] hover:bg-[#181614] hover:text-[#F3EFEA]"
-                }`}
-              >
-                <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-                <span className="hidden md:inline">Display</span>
-                <span className="font-mono-tabular hidden text-[11.5px] text-[#847D74] sm:inline">
-                  {displaySummary}
-                </span>
-                <ChevronDown
-                  className={`hidden h-3 w-3 text-[#847D74] transition-transform sm:inline ${
-                    openMenu === "display" ? "rotate-180" : ""
-                  }`}
-                />
-              </button>
-
-              {/* Desktop Display Popover */}
-              {openMenu === "display" && (
-                <div
-                  role="dialog"
-                  aria-label="Display settings"
-                  className="absolute top-full right-0 z-40 mt-2 hidden w-[290px] rounded-[8px] border border-[rgba(243,239,234,0.14)] bg-[#181614] p-4 shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:block"
-                >
-                  {renderDisplayPanelBody(false)}
-                </div>
-              )}
             </div>
-
-            {/* 2. Filters Trigger (6px brass dot when non-default) */}
-            <div className="relative">
-              <button
-                type="button"
-                aria-expanded={openMenu === "filters"}
-                aria-haspopup="dialog"
-                aria-label="Filters"
-                title="Filters"
-                onClick={() =>
-                  setOpenMenu((prev) => (prev === "filters" ? null : "filters"))
-                }
-                className={`relative inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12.5px] transition-colors sm:px-2.5 ${
-                  openMenu === "filters"
-                    ? "bg-[#181614] text-[#F3EFEA]"
-                    : "text-[#A69F95] hover:bg-[#181614] hover:text-[#F3EFEA]"
-                }`}
-              >
-                <SlidersHorizontal
-                  className="h-3.5 w-3.5 shrink-0"
-                  strokeWidth={1.6}
-                />
-                <span className="hidden sm:inline">Filters</span>
-                {hasNonDefaultFilters && (
-                  <span
-                    aria-label="Active filters"
-                    className="h-1.5 w-1.5 rounded-full bg-[#C8A878]"
-                  />
-                )}
-              </button>
-
-              {/* Desktop Filters Popover */}
-              {openMenu === "filters" && (
-                <div
-                  role="dialog"
-                  aria-label="Gallery filters"
-                  className="absolute top-full right-0 z-40 mt-2 hidden w-[328px] rounded-[8px] border border-[rgba(243,239,234,0.14)] bg-[#181614] p-4 shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:block"
-                >
-                  {renderFiltersPanelBody(false)}
-                </div>
-              )}
-            </div>
-
-            {/* 3. Shuffle Quiet Trigger */}
-            <button
-              type="button"
-              onClick={onShuffle}
-              disabled={shuffling}
-              aria-label="Shuffle wallpapers"
-              title="Shuffle current view"
-              className="inline-flex h-8 items-center gap-1.5 rounded-[5px] px-2 text-[12.5px] text-[#A69F95] transition-colors hover:bg-[#181614] hover:text-[#F3EFEA] disabled:opacity-50 sm:px-2.5"
-            >
-              <Shuffle
-                className={`h-3.5 w-3.5 shrink-0 ${shuffling ? "animate-pulse" : ""}`}
-                strokeWidth={1.6}
-              />
-              <span className="hidden sm:inline">Shuffle</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Row 2 (40px desktop / 38px mobile): Single-Row Horizontal Subcategory & Mood Strip */}
-        <div className="relative flex h-[38px] items-center sm:h-10">
-          <div
-            ref={moodStripRef}
-            role="tablist"
-            aria-label="Moods & subcategories"
-            className="scrollbar-none flex w-full snap-x snap-mandatory items-center gap-1.5 overflow-x-auto pr-8 sm:gap-2"
-          >
-            {collections.map((col) => {
-              const isSelected =
-                viewMode === "collection" && activeCollectionId === col.id;
-              const isDefaultPill = Boolean(col.isCategoryAll || col.isYourMix);
-              const pillTitle =
-                isSelected && !isDefaultPill
-                  ? `${col.subtitle} (click again for ${defaultPillLabel})`
-                  : col.subtitle;
-              return (
-                <button
-                  key={col.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  title={pillTitle}
-                  onClick={() => onSelectCollection(col)}
-                  className={`shrink-0 snap-start whitespace-nowrap rounded-[5px] border px-2.5 py-1 text-[12.5px] transition-colors sm:px-3 sm:text-[13px] ${
-                    isSelected
-                      ? "border-[rgba(243,239,234,0.14)] bg-[#181614] font-medium text-[#F3EFEA]"
-                      : "border-transparent bg-transparent text-[#847D74] hover:bg-[#181614]/60 hover:text-[#F3EFEA]"
-                  }`}
-                >
-                  {col.label}
-                </button>
-              );
-            })}
           </div>
 
-          {moodOverflowRight && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#11100F] via-[#11100F]/80 to-transparent"
-            />
-          )}
-        </div>
-
-        {/* Conditional Row 3 (0px when inactive): Are.na Back-Breadcrumb + Baymard Removable Filter Chips */}
-        {showConditionalRow && (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1.5 pb-1 text-[12.5px]">
-            {/* Left: Are.na Breadcrumb */}
-            {breadcrumbCurrentLabel ? (
-              <div className="flex min-w-0 flex-wrap items-center gap-2 text-[#A69F95]">
-                {onBreadcrumbBack && breadcrumbBackLabel && (
-                  <>
+          {/* Conditional Row 3 (0px when inactive): Are.na Back-Breadcrumb + Baymard Removable Filter Chips */}
+          {showConditionalRow && (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1.5 pb-1.5 text-[12.5px]">
+              {/* Left: Are.na Breadcrumb */}
+              {breadcrumbCurrentLabel ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-[var(--ink-secondary)]">
+                  {onBreadcrumbBack && breadcrumbBackLabel && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={onBreadcrumbBack}
+                        className="wr-press inline-flex items-center gap-1.5 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      >
+                        <ArrowLeft
+                          className="h-3.5 w-3.5 shrink-0"
+                          strokeWidth={1.65}
+                        />
+                        <span>Back to {breadcrumbBackLabel}</span>
+                      </button>
+                      <span
+                        aria-hidden="true"
+                        className="text-[var(--ink-faint)]"
+                      >
+                        ·
+                      </span>
+                    </>
+                  )}
+                  <span className="truncate font-medium text-[var(--ink-primary)]">
+                    {breadcrumbCurrentLabel}
+                  </span>
+                  {!breadcrumbBackLabel && onBreadcrumbBack && (
                     <button
                       type="button"
                       onClick={onBreadcrumbBack}
-                      className="inline-flex items-center gap-1.5 text-[#A69F95] transition-colors hover:text-[#F3EFEA]"
+                      aria-label="Clear view"
+                      className="wr-press wr-press-sm inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
                     >
-                      <ArrowLeft className="h-3.5 w-3.5 shrink-0" strokeWidth={1.65} />
-                      <span>Back to {breadcrumbBackLabel}</span>
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                    <span aria-hidden="true" className="text-[#5C5750]">
-                      ·
-                    </span>
-                  </>
-                )}
-                <span className="truncate font-medium text-[#F3EFEA]">
-                  {breadcrumbCurrentLabel}
-                </span>
-                {!breadcrumbBackLabel && onBreadcrumbBack && (
-                  <button
-                    type="button"
-                    onClick={onBreadcrumbBack}
-                    aria-label="Clear view"
-                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[#847D74] transition-colors hover:text-[#F3EFEA]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div />
-            )}
+                  )}
+                </div>
+              ) : (
+                <div />
+              )}
 
-            {/* Right: Baymard Removable Active Filter Chips */}
-            {activeFilterChips.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {activeFilterChips.map((chip) => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    onClick={chip.onRemove}
-                    aria-label={`Remove ${chip.label} filter`}
-                    className="inline-flex items-center gap-1.5 rounded-[4px] border border-[rgba(243,239,234,0.12)] bg-[#181614] px-2 py-0.5 text-[12px] text-[#F3EFEA] transition-colors hover:border-[rgba(243,239,234,0.24)] hover:bg-[#211F1C]"
-                  >
-                    {chip.swatchHex && (
-                      <span
-                        className="h-2.5 w-2.5 rounded-full ring-1 ring-inset ring-white/25"
-                        style={{ backgroundColor: chip.swatchHex }}
-                      />
-                    )}
-                    <span>{chip.label}</span>
-                    <X className="h-3 w-3 text-[#847D74]" />
-                  </button>
-                ))}
-                {onResetFilters && activeFilterChips.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={onResetFilters}
-                    className="px-1.5 py-0.5 text-[12px] text-[#847D74] transition-colors hover:text-[#F3EFEA]"
-                  >
-                    Reset
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+              {/* Right: Baymard Removable Active Filter Chips */}
+              {activeFilterChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeFilterChips.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={chip.onRemove}
+                      aria-label={`Remove ${chip.label} filter`}
+                      className="wr-press inline-flex items-center gap-1.5 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[12px] text-[var(--ink-primary)] hover:border-[var(--border-visible)] hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      {chip.swatchHex && (
+                        <span
+                          className="h-2.5 w-2.5 rounded-full ring-1 ring-inset ring-[var(--border-visible)]"
+                          style={{ backgroundColor: chip.swatchHex }}
+                        />
+                      )}
+                      <span>{chip.label}</span>
+                      <X className="h-3 w-3 text-[var(--ink-muted)]" />
+                    </button>
+                  ))}
+                  {onResetFilters && activeFilterChips.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={onResetFilters}
+                      className="wr-press px-1.5 py-0.5 text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
-      {/* 1.5px Warm-Brass Curation Progress Hairline flush along bottom */}
-      <div
-        aria-hidden={!isCurating}
-        role={isCurating ? "progressbar" : undefined}
-        aria-label={isCurating ? "Curating wallpapers" : undefined}
-        aria-valuemin={isCurating ? 0 : undefined}
-        aria-valuemax={isCurating ? 100 : undefined}
-        aria-valuenow={
-          isCurating && isDeterminateProgress ? progressPct : undefined
-        }
-        className={`pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden bg-white/[0.04] transition-opacity duration-500 ease-out ${
-          isCurating ? "opacity-100" : "opacity-0"
-        }`}
-      >
-        {isCurating && !isDeterminateProgress ? (
-          <div className="wr-brass-indeterminate h-full bg-gradient-to-r from-transparent via-[#C8A878]/75 to-transparent" />
-        ) : (
-          <div
-            className="h-full bg-[#C8A878]/70 transition-[width] duration-500 ease-out"
-            style={{ width: isCurating ? `${progressPct}%` : "100%" }}
-          />
-        )}
+        {/* 1.5px Gemini-Inspired Curation Progress Hairline flush along bottom */}
+        <div
+          aria-hidden={!isCurating}
+          role={isCurating ? "progressbar" : undefined}
+          aria-label={isCurating ? "Curating wallpapers" : undefined}
+          aria-valuemin={isCurating ? 0 : undefined}
+          aria-valuemax={isCurating ? 100 : undefined}
+          aria-valuenow={
+            isCurating && isDeterminateProgress ? progressPct : undefined
+          }
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden bg-[var(--border-subtle)] transition-opacity duration-500 ease-out ${
+            isCurating ? "opacity-100" : "opacity-0"
+          }`}
+        >
+          {isCurating && !isDeterminateProgress ? (
+            <div className="wr-brass-indeterminate h-full bg-gradient-to-r from-[var(--gemini-a)] via-[var(--gemini-b)] to-[var(--accent-brass)]" />
+          ) : (
+            <div
+              className="h-full bg-gradient-to-r from-[var(--gemini-a)] via-[var(--gemini-b)] to-[var(--accent-brass)] transition-[width] duration-500 ease-out"
+              style={{ width: isCurating ? `${progressPct}%` : "100%" }}
+            />
+          )}
+        </div>
       </div>
 
       {/* Mobile Native-Feeling Bottom Sheets (< 640px) with 44px Tap Targets */}
@@ -877,26 +1200,28 @@ export function DiscoveryNav({
           className="fixed inset-0 z-50 flex items-end sm:hidden"
           role="dialog"
           aria-modal="true"
-          aria-label={openMenu === "display" ? "Display settings" : "Gallery filters"}
+          aria-label={
+            openMenu === "display" ? "Display settings" : "Gallery filters"
+          }
         >
           <div
-            className="absolute inset-0 bg-black/65 backdrop-blur-[2px]"
+            className="absolute inset-0 bg-black/50 backdrop-blur-[3px]"
             onClick={() => setOpenMenu(null)}
           />
-          <div className="relative max-h-[82vh] w-full overflow-y-auto rounded-t-[12px] border-t border-[rgba(243,239,234,0.14)] bg-[#181614] px-4 pt-3 pb-7 shadow-[0_-18px_48px_rgba(0,0,0,0.75)]">
+          <div className="wr-popover-enter relative max-h-[82vh] w-full overflow-y-auto rounded-t-[14px] border-t border-[var(--border-visible)] bg-[var(--bg-surface)] px-4 pt-3 pb-7 shadow-[var(--popover-shadow)]">
             <div
               aria-hidden="true"
-              className="mx-auto mb-3 h-1 w-9 rounded-full bg-white/15"
+              className="mx-auto mb-3 h-1 w-9 rounded-full bg-[var(--border-visible)]"
             />
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-serif text-[18px] font-normal text-[#F3EFEA]">
+              <h2 className="font-serif text-[18px] font-normal text-[var(--ink-primary)]">
                 {openMenu === "display" ? "Display" : "Filters"}
               </h2>
               <button
                 type="button"
                 aria-label="Close panel"
                 onClick={() => setOpenMenu(null)}
-                className="flex h-10 w-10 items-center justify-center rounded-full text-[#A69F95] hover:bg-[#211F1C] hover:text-[#F3EFEA]"
+                className="wr-press wr-press-sm flex h-10 w-10 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -907,6 +1232,6 @@ export function DiscoveryNav({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
