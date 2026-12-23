@@ -414,6 +414,31 @@ function hexToOklab(hex: string): [number, number, number] | null {
   return [L, a, bOut];
 }
 
+function hexPerceivedLuma255(hex: string): number | null {
+  if (typeof hex !== "string") return null;
+  let s = hex.trim().replace(/^#/, "");
+  if (s.length === 3) {
+    s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+  }
+  if (!/^[0-9a-f]{6}$/i.test(s)) return null;
+  const r = Number.parseInt(s.slice(0, 2), 16);
+  const g = Number.parseInt(s.slice(2, 4), 16);
+  const b = Number.parseInt(s.slice(4, 6), 16);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function minPerceivedLuma255(colorsHex: string[]): number | null {
+  if (!colorsHex || colorsHex.length === 0) return null;
+  let minL = Number.POSITIVE_INFINITY;
+  for (const hex of colorsHex) {
+    const l = hexPerceivedLuma255(hex);
+    if (l !== null && l < minL) {
+      minL = l;
+    }
+  }
+  return Number.isFinite(minL) ? minL : null;
+}
+
 function meanOklabLuma(colorsHex: string[]): number | null {
   if (!colorsHex || colorsHex.length === 0) return null;
   let sumL = 0;
@@ -1183,6 +1208,70 @@ const WALLHAVEN_GENERIC_TAGS = new Set([
   "desktop",
 ]);
 
+const WATERMARK_HARD_REJECT_TAG_RE =
+  /^(?:watermark|watermarked|watermark[\s_-]*text|web[\s_-]*address|sample|copyright[\s_-]*notice|paid[\s_-]*reward)$/i;
+
+const BANNER_OR_TEXT_DEMOTE_TAG_RE =
+  /^(?:commission|commissioned|text|english[\s_-]*text|artist[\s_-]*name|signature|twitter[\s_-]*username|patreon[\s_-]*username|logo)$/i;
+
+const TITLE_CASE_MINOR_WORDS = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "but",
+  "or",
+  "nor",
+  "for",
+  "yet",
+  "so",
+  "as",
+  "at",
+  "by",
+  "in",
+  "of",
+  "off",
+  "on",
+  "per",
+  "to",
+  "up",
+  "via",
+  "with",
+  "from",
+  "into",
+  "over",
+]);
+
+function formatEditorialTitle(raw: string, fallback: string, maxLen = 64): string {
+  const cleaned = raw
+    .replace(/^unsplash\s*[:\-–—]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return fallback;
+  const isAllUpper = cleaned === cleaned.toUpperCase() && cleaned !== cleaned.toLowerCase();
+  const words = cleaned.split(" ");
+  const formatted = words
+    .map((word, idx) => {
+      const isFirstOrLast = idx === 0 || idx === words.length - 1;
+      const lower = word.toLowerCase();
+      if (!isFirstOrLast && TITLE_CASE_MINOR_WORDS.has(lower)) {
+        return lower;
+      }
+      return word
+        .split("-")
+        .map((part) => {
+          if (!part) return "";
+          if (!isAllUpper && /^[0-9]*[A-Z]{2,4}[0-9]*$/.test(part)) {
+            return part;
+          }
+          return part[0].toUpperCase() + part.slice(1).toLowerCase();
+        })
+        .join("-");
+    })
+    .join(" ");
+  return formatted.slice(0, maxLen).trim() || fallback;
+}
+
 function titleCaseTag(tag: string): string {
   return tag
     .trim()
@@ -1673,6 +1762,14 @@ export async function collectWallhavenCandidates(
       const colorsHex = Array.isArray(item.colors) ? item.colors.map(String) : [];
       const ext = fileExtFromUrl(imgUrl, ".jpg");
 
+      // Strict true-black verification when explicit OLED tone is requested:
+      // reject mid-charcoal/grey wallpapers (e.g. #383635, luma ~54) that contain zero true black.
+      const minLuma = minPerceivedLuma255(colorsHex);
+      if (payload.tone === "oled" && minLuma !== null && minLuma > 42) {
+        if (stats) stats.nonWallpaper++;
+        continue;
+      }
+
       // Server-side KB/MP density pre-filter (exempt OLED-black compositions)
       const meanL = meanOklabLuma(colorsHex);
       const isOledBlack =
@@ -1721,13 +1818,15 @@ export async function collectWallhavenCandidates(
       }
 
       // When OLED tone is active, boost candidates with primary #000000 swatches
-      // and demote bright non-black images so true OLED wallpapers lead the grid.
+      // and strongly demote non-black / mid-charcoal images so genuine OLED walls always lead.
       if (effectiveTone === "oled" && colorsHex.length > 0) {
         const primaryBlack = colorsHex
           .slice(0, 2)
           .some((c) => c.trim().toLowerCase() === "#000000");
         const anyBlack = colorsHex.some((c) => c.trim().toLowerCase() === "#000000");
-        if (primaryBlack) {
+        if (minLuma !== null && minLuma > 36) {
+          pre = Math.max(10.0, pre - 22.0);
+        } else if (primaryBlack) {
           pre = Math.min(96.0, pre + 5.0);
         } else if (!anyBlack && meanL !== null && meanL > 0.24) {
           pre = Math.max(20.0, pre - 14.0);
@@ -1938,6 +2037,32 @@ export async function collectWallhavenCandidates(
 
   out.sort((a, b) => b.preScore - a.preScore);
 
+  const applyUnverifiedPenalty = (cand: DiscoveryCandidate): DiscoveryCandidate => {
+    if (cand.provenance?.tagsVerified === true) {
+      return cand;
+    }
+    const isAnimeCand =
+      resolvedProfile === "anime" ||
+      cand.provenance?.detectedProfile === "anime" ||
+      cand.provenance?.providerCategory === "anime";
+    const isStrictDemotion =
+      isAnimeCand || resolvedProfile === "art" || effectiveTone === "oled";
+    let penalty = isStrictDemotion ? 7.5 : 4.0;
+    const hasKnownSource = Boolean(cand.provenance?.sourceDomain || cand.artistSourceUrl);
+    if (isAnimeCand && !hasKnownSource) {
+      penalty += 6.0;
+    }
+    const nextPre = Math.max(0.0, cand.preScore - penalty);
+    return {
+      ...cand,
+      preScore: Math.round(nextPre * 10) / 10,
+      provenance: {
+        ...cand.provenance,
+        tagsVerified: false,
+      },
+    };
+  };
+
   // Real Anti-AI tag & source metadata audit on top candidates when strictAiFilter !== false.
   // Scale detail lookups adaptively via the 60s sliding-window governor (<15 -> 5, 15..26 -> 2,
   // >=27 -> 0) so Wallhaven's 45 req/min cap is never tripped during rapid browsing.
@@ -1992,6 +2117,22 @@ export async function collectWallhavenCandidates(
 
         const tagsVerified = meta.tags.length > 0;
 
+        // Hard-reject explicit watermark / web-address / sample / paid-reward tags
+        if (
+          tagsVerified &&
+          meta.tags.some((t) => WATERMARK_HARD_REJECT_TAG_RE.test(t.trim()))
+        ) {
+          if (stats) stats.nonWallpaper++;
+          return null;
+        }
+
+        // Strongly demote commission / text / artist-signature / banner tags
+        const bannerPenalty =
+          tagsVerified &&
+          meta.tags.some((t) => BANNER_OR_TEXT_DEMOTE_TAG_RE.test(t.trim()))
+            ? -14.0
+            : 0.0;
+
         // Reject 4K TV/anime screenshot upscales; strongly demote on 2K fallback
         let screenshotPenalty = 0.0;
         if (tagsVerified && !userAskedForScreenshot && hasScreenshotTag(meta.tags)) {
@@ -2039,7 +2180,7 @@ export async function collectWallhavenCandidates(
           : cand.title;
         const eraBoost = era.isPreAiEra ? 2.0 : tagsVerified ? 0.5 : 0.0;
 
-        let adjustedPre = cand.preScore + eraBoost + screenshotPenalty;
+        let adjustedPre = cand.preScore + eraBoost + screenshotPenalty + bannerPenalty;
         if (isTraditionalArtSearch) {
           adjustedPre = hasTraditionalFineArtTag
             ? Math.min(85.0, adjustedPre + 2.0)
@@ -2074,19 +2215,24 @@ export async function collectWallhavenCandidates(
         };
       });
 
-      const verified = audited.filter((c): c is DiscoveryCandidate => c !== null);
-      verified.sort((a, b) => {
+      const combined = [
+        ...audited.filter((c): c is DiscoveryCandidate => c !== null),
+        ...remainder,
+      ].map(applyUnverifiedPenalty);
+      combined.sort((a, b) => {
         const av = a.provenance?.tagsVerified ? 1 : 0;
         const bv = b.provenance?.tagsVerified ? 1 : 0;
         if (av !== bv) return bv - av;
         return b.preScore - a.preScore;
       });
-      remainder.sort((a, b) => b.preScore - a.preScore);
-      return [...verified, ...remainder].slice(0, maxItems);
+      return combined.slice(0, maxItems);
     }
   }
 
-  return out.slice(0, maxItems);
+  return out
+    .map(applyUnverifiedPenalty)
+    .sort((a, b) => b.preScore - a.preScore)
+    .slice(0, maxItems);
 }
 
 // ---------------------------------------------------------------------------
@@ -2193,6 +2339,8 @@ const WIKIMEDIA_JURIED_RE = /\b(Featured pictures|Quality images)\b/i;
 const WIKIMEDIA_FINE_ART_CATEGORY_RE =
   /\b(paintings?|ukiyo-e|woodblock|watercolors?|artwork|fine\s+art|frescoes?|drawings?|engraving|museum|pd-art|oil\s+on\s+canvas|impressionis(?:m|t))\b/i;
 const WIKIMEDIA_SPACE_CATEGORY_RE = /\b(astronomy|nebula|nebulae|galaxy|galaxies|astrophotography|space)\b/i;
+const WIKIMEDIA_CURATED_BUSY_TEXTURE_RE =
+  /\b(?:geolog[a-z]*|erosion|eroded|pinnacles?|badlands|macro|close-?ups?|textures?|minerals?|fossils?|bark|soil|mud)\b/i;
 
 function parseWikimediaPages(
   res: WikimediaQueryResponse,
@@ -2369,6 +2517,16 @@ function parseWikimediaPages(
     else if (kbPerMp >= 180) pre += 2.5;
     else if (kbPerMp >= 90) pre += 1.0;
 
+    let finalPre = Math.max(40.0, Math.min(95.0, pre));
+    const isCuratedBlankPhoto = !userQuery.trim() && opts.mediaProfile === "photo";
+    if (
+      isCuratedBlankPhoto &&
+      (WIKIMEDIA_CURATED_BUSY_TEXTURE_RE.test(cleanTitle) ||
+        WIKIMEDIA_CURATED_BUSY_TEXTURE_RE.test(categoriesStr))
+    ) {
+      finalPre = Math.max(40.0, finalPre - 6.0);
+    }
+
     out.push({
       uid: `wm-${key}`,
       title: cleanTitle,
@@ -2380,7 +2538,7 @@ function parseWikimediaPages(
       width: w,
       height: h,
       fileSize: size,
-      preScore: Math.round(Math.max(40.0, Math.min(95.0, pre)) * 10) / 10,
+      preScore: Math.round(finalPre * 10) / 10,
       license: licenseStr || undefined,
       licenseUrl,
       attribution,
@@ -3126,6 +3284,17 @@ export async function collectKonachanCandidates(
       continue;
     }
 
+    // Hard-reject explicit watermark / web_address / sample / copyright_notice / paid_reward tags
+    const hasWatermarkTag = rawTags.some(
+      (t) =>
+        WATERMARK_HARD_REJECT_TAG_RE.test(t) ||
+        WATERMARK_HARD_REJECT_TAG_RE.test(t.replace(/_/g, " ")),
+    );
+    if (hasWatermarkTag) {
+      if (stats) stats.nonWallpaper++;
+      continue;
+    }
+
     // When SFW (!allowSketchy), also block swimsuit/bikini/lingerie/ecchi/cleavage/breasts tags
     if (!allowSketchy) {
       const hasSketchyTag =
@@ -3136,6 +3305,13 @@ export async function collectKonachanCandidates(
         continue;
       }
     }
+
+    // Strongly demote posts tagged with commission / text / artist-signature / banner tags
+    const hasBannerOrTextTag = rawTags.some(
+      (t) =>
+        BANNER_OR_TEXT_DEMOTE_TAG_RE.test(t) ||
+        BANNER_OR_TEXT_DEMOTE_TAG_RE.test(t.replace(/_/g, " ")),
+    );
 
     const rawThumb =
       normalizeKonachanUrl(post.sample_url) || normalizeKonachanUrl(post.preview_url);
@@ -3149,7 +3325,11 @@ export async function collectKonachanCandidates(
     const scoreBoost = Math.min(12.0, Math.log1p(score) * 2.5);
     const resBonus = w >= 5120 ? 5.0 : w >= 3840 ? 3.5 : 1.5;
     const eraBonus = era.isPreAiEra ? 2.0 : 0.0;
-    const pre = Math.max(62.0, Math.min(94.0, 74.0 + scoreBoost + resBonus + eraBonus - idx * 0.8));
+    const basePre = Math.max(
+      62.0,
+      Math.min(94.0, 74.0 + scoreBoost + resBonus + eraBonus - idx * 0.8),
+    );
+    const pre = Math.max(0.0, basePre - (hasBannerOrTextTag ? 14.0 : 0.0));
 
     out.push({
       uid: `kn-${id}`,
@@ -3463,6 +3643,16 @@ const ESA_NON_WALLPAPER_TITLE_RE =
 const ESA_NON_WALLPAPER_DESC_LEAD_RE =
   /^(?:an?\s+|this\s+)?(?:artist'?s?\s+impression|diagram|chart|graph|infographic|spectrum|annotated\s+image)\b/i;
 
+const ESA_ANNOTATION_OR_DIAGRAM_RE =
+  /\b(?:annotated|labelled|labeled|compass(?:\s+image)?|inset|callout|comparison|side[- ]by[- ]side|infographic|diagrams?|finder\s+chart|spectra|spectrum|graphs?|charts?|poster|logo|zoom[- ]in|zoom\s+box|white\s+box|pullout|artist'?s?\s+(?:impression|concept|illustration))\b/i;
+
+const ESA_MULTI_INSTRUMENT_CALLOUT_RE =
+  /\b(?:nircam|miri|nirspec|niriss)\s*(?:\+|&|and)\s*(?:nircam|miri|nirspec|niriss)\b/i;
+
+const ESA_ANNOTATED_ID_RE = /(?:[-_]annotated|[-_]?compass)$/i;
+
+const ESA_ANNOTATED_TITLE_RE = /^\s*annotated\b|\(\s*annotated\s*\)/i;
+
 const ESA_BROAD_SPACE_TOKENS = new Set([
   "space",
   "deep",
@@ -3734,7 +3924,13 @@ export async function collectEsaCandidates(
     if (
       NON_WALLPAPER_CATEGORY_PATTERNS.test(item.title) ||
       ESA_NON_WALLPAPER_TITLE_RE.test(item.title) ||
-      ESA_NON_WALLPAPER_DESC_LEAD_RE.test(item.description)
+      ESA_NON_WALLPAPER_DESC_LEAD_RE.test(item.description) ||
+      ESA_ANNOTATION_OR_DIAGRAM_RE.test(item.title) ||
+      ESA_ANNOTATION_OR_DIAGRAM_RE.test(item.description) ||
+      ESA_MULTI_INSTRUMENT_CALLOUT_RE.test(item.title) ||
+      ESA_MULTI_INSTRUMENT_CALLOUT_RE.test(item.description) ||
+      ESA_ANNOTATED_ID_RE.test(item.id) ||
+      ESA_ANNOTATED_TITLE_RE.test(item.title)
     ) {
       if (stats) stats.nonWallpaper++;
       continue;
@@ -5033,9 +5229,26 @@ export async function collectUnsplashCandidates(
       continue;
     }
 
+    let deliveredW = w;
+    let deliveredH = h;
+    if (isPortrait) {
+      const capH = aspect.minHeight;
+      if (h > capH) {
+        deliveredH = capH;
+        deliveredW = Math.round((w * capH) / h);
+      }
+    } else {
+      const capW = aspect.unsplashTargetWidth;
+      if (w > capW) {
+        deliveredW = capW;
+        deliveredH = Math.round((h * capW) / w);
+      }
+    }
+
     const rawThumb = String(u.urls?.small || u.urls?.regular || sizedUrl);
     const thumbUrl = isAllowedProxyUrl(rawThumb).ok ? rawThumb : sizedUrl;
-    const resBonus = w >= 5120 ? 4.5 : w >= 3840 ? 3.0 : w >= 2560 ? 1.5 : 0.0;
+    const resBonus =
+      deliveredW >= 5120 ? 4.5 : deliveredW >= 3840 ? 3.0 : deliveredW >= 2560 ? 1.5 : 0.0;
     const pre = Math.max(67.0, Math.min(93.0, 85.0 + resBonus - idx * 1.1));
 
     const rawAuthorUrl =
@@ -5053,14 +5266,14 @@ export async function collectUnsplashCandidates(
 
     out.push({
       uid: `unsplash-${id}`,
-      title: `Unsplash: ${(alt || id).slice(0, 48)}`,
+      title: formatEditorialTitle(alt, "Unsplash Photography"),
       filename: `unsplash-${id}.jpg`,
       url: sizedUrl,
       thumbUrl,
       provider: "unsplash",
-      resolutionHint: `${w}x${h}`,
-      width: w,
-      height: h,
+      resolutionHint: `${deliveredW}x${deliveredH}`,
+      width: deliveredW,
+      height: deliveredH,
       preScore: Math.round(pre * 10) / 10,
       license: "Unsplash License",
       attribution: String(u.user?.name ?? "").trim() || undefined,
@@ -5306,7 +5519,25 @@ export async function discoverWallpapers(
       limit: Math.min(60, limit + 12),
       excludeUids,
     });
-    const candidates = deduplicateCandidatesPerceptually(rawInterleaved).slice(0, limit);
+    let deduped = deduplicateCandidatesPerceptually(rawInterleaved);
+    if (res.resolvedMediaProfile === "anime") {
+      const isUnverifiedSourcelessWh = (c: DiscoveryCandidate): boolean =>
+        c.provider === "wallhaven" &&
+        c.provenance?.tagsVerified !== true &&
+        !c.provenance?.sourceDomain &&
+        !c.artistSourceUrl;
+      const preferred: DiscoveryCandidate[] = [];
+      const demoted: DiscoveryCandidate[] = [];
+      for (const cand of deduped) {
+        if (isUnverifiedSourcelessWh(cand)) {
+          demoted.push(cand);
+        } else {
+          preferred.push(cand);
+        }
+      }
+      deduped = [...preferred, ...demoted];
+    }
+    const candidates = deduped.slice(0, limit);
     return {
       candidates,
       enabledProviders: [...res.enabledProviders],

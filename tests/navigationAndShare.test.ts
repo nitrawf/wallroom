@@ -27,6 +27,7 @@ function makeDefaultRouteState(
     tab: "for-you",
     collectionId: "for-you-mix",
     searchQuery: "",
+    searchProfile: null,
     aspect: "16:9",
     minRes: "4k",
     tone: null,
@@ -113,17 +114,55 @@ describe("navigationHistory: buildWallroomUrl & parseWallroomSearchParams", () =
     );
   });
 
-  it("emits q in search mode and omits tab/mood", () => {
-    const url = buildWallroomUrl(
+  it("emits q in search mode, preserves explicit type=<profile>, and omits type for auto/null", () => {
+    const plainSearchUrl = buildWallroomUrl(
       makeDefaultRouteState({
         mode: "search",
         tab: "photo",
         collectionId: "photo-nordic-mist",
         searchQuery: "  brutalist architecture  ",
+        searchProfile: null,
         tone: "dark",
       }),
     );
-    expect(url).toBe("/?q=brutalist+architecture&tone=dark");
+    expect(plainSearchUrl).toBe("/?q=brutalist+architecture&tone=dark");
+
+    const autoProfileUrl = buildWallroomUrl(
+      makeDefaultRouteState({
+        mode: "search",
+        tab: "for-you",
+        searchQuery: "anime night sky",
+        searchProfile: "auto",
+      }),
+    );
+    expect(autoProfileUrl).toBe("/?q=anime+night+sky");
+
+    const explicitAnimeUrl = buildWallroomUrl(
+      makeDefaultRouteState({
+        mode: "search",
+        tab: "anime",
+        collectionId: "anime-all",
+        searchQuery: "anime night sky",
+        searchProfile: "anime",
+      }),
+    );
+    expect(explicitAnimeUrl).toBe("/?q=anime+night+sky&type=anime");
+  });
+
+  it("parses ?q=...&type=<profile> preserving explicit searchProfile and category tab", () => {
+    const parsed = parseWallroomSearchParams("?q=anime+night+sky&type=anime");
+    expect(parsed.mode).toBe("search");
+    expect(parsed.searchQuery).toBe("anime night sky");
+    expect(parsed.tab).toBe("anime");
+    expect(parsed.collectionId).toBe("anime-all");
+    expect(parsed.searchProfile).toBe("anime");
+
+    const parsedWithTabOnly = parseWallroomSearchParams("?q=alpine+peaks&tab=photo");
+    expect(parsedWithTabOnly.mode).toBe("search");
+    expect(parsedWithTabOnly.searchQuery).toBe("alpine peaks");
+    expect(parsedWithTabOnly.tab).toBe("photo");
+    expect(parsedWithTabOnly.collectionId).toBe("photo-all");
+    expect(parsedWithTabOnly.searchProfile).toBeNull();
   });
 
   it("emits view=saved and omits curate-only parameters", () => {
@@ -175,6 +214,13 @@ describe("navigationHistory: buildWallroomUrl & parseWallroomSearchParams", () =
         searchQuery: "webb nebula",
         tone: "oled",
         wp: "esa-webb-weic2623a",
+      }),
+      makeDefaultRouteState({
+        mode: "search",
+        tab: "anime",
+        collectionId: "anime-all",
+        searchQuery: "anime night sky",
+        searchProfile: "anime",
       }),
       makeDefaultRouteState({
         appTab: "saved",
@@ -262,6 +308,24 @@ describe("navigationHistory: areRouteStatesEquivalent", () => {
     ).toBe(false);
     expect(
       areRouteStatesEquivalent(base, makeDefaultRouteState({ similarUid: "wh-123456" })),
+    ).toBe(false);
+    expect(
+      areRouteStatesEquivalent(
+        makeDefaultRouteState({ mode: "search", searchQuery: "sky", searchProfile: null }),
+        makeDefaultRouteState({ mode: "search", searchQuery: "sky", searchProfile: "auto" }),
+      ),
+    ).toBe(true);
+    expect(
+      areRouteStatesEquivalent(
+        makeDefaultRouteState({ mode: "search", searchQuery: "sky", searchProfile: "anime" }),
+        makeDefaultRouteState({ mode: "search", searchQuery: "sky", searchProfile: null }),
+      ),
+    ).toBe(false);
+    expect(
+      areRouteStatesEquivalent(
+        makeDefaultRouteState({ mode: "search", searchQuery: "sky", searchProfile: "anime" }),
+        makeDefaultRouteState({ mode: "search", searchQuery: "sky", searchProfile: "photo" }),
+      ),
     ).toBe(false);
   });
 });
@@ -353,6 +417,20 @@ describe("navigationHistory: commitWallroomHistory & readWallroomHistoryState", 
     expect(mock.replaceState).toHaveBeenCalledTimes(3);
     expect(mock.getUrl()).toBe("/?view=saved");
     expect(readWallroomHistoryState(mock.getState())?.appTab).toBe("saved");
+
+    // Search with explicit searchProfile preserves &type=anime in URL and history.state
+    const { depth: _d3, ...animeSearchPayload } = makeDefaultRouteState({
+      mode: "search",
+      tab: "anime",
+      collectionId: "anime-all",
+      searchQuery: "anime night sky",
+      searchProfile: "anime",
+    });
+    const s3 = commitWallroomHistory(animeSearchPayload, "push");
+    expect(s3.depth).toBe(2);
+    expect(s3.searchProfile).toBe("anime");
+    expect(mock.getUrl()).toBe("/?q=anime+night+sky&type=anime");
+    expect(readWallroomHistoryState(mock.getState())?.searchProfile).toBe("anime");
   });
 
   it("returns null from readWallroomHistoryState for missing or malformed state", () => {

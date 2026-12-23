@@ -40,3 +40,16 @@ Judge like a picky desktop-setup enthusiast who actually sets 4K wallpapers on a
 ### Stop False Alarms (1 cases where Critic was TOO HARSH)
 - **[anime | konachan] "Animal Ears · Building · Cape"** (query: `anime night sky`) — Critic said `borderline` (cluttered_for_icons), Human ground truth: `keep`. Human note: "its not exactly my style and kinda doesnt match the query but the wallpaper is pretty high quality for someone who prefers anime girls"
 <!-- /calibration-run:v1-baseline -->
+
+<!-- calibration-run:v2-flagship -->
+## Calibration Patch From Run `v2-flagship` (v2 -> next version)
+
+- **Graded:** 18/18 wallpapers
+- **Binary Agreement:** 100% | **Exact Match:** 100% | **Cohen's κ:** 1
+- **Hallucination / Too-Harsh Rate:** 0% | **Miss / Too-Lenient Rate:** 0%
+- **Sanity Verdict:** `sane`
+
+### Confirmed Human Taste Preferences From Notes
+- **[photo | esa] "Hebe and GN-z11 in GOODS North Field (NIRCam Image)"** (`reject_low_quality`) — Human note: *"Yea this is not a wallpaper looks like an infographic"* → Keep hard-rejecting scientific callout/inset diagrams, labeled press-release plates, and multi-panel figures.
+- **[anime | konachan] "Animal · Animal Ears · Bow"** (`borderline`) — Human note: *"I would skip because of the huge watermark"* → Treat large prominent corner commission banners / multi-line text watermarks strictly (user would skip them even on high-craft illustrations).
+<!-- /calibration-run:v2-flagship -->

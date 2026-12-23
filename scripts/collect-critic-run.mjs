@@ -5,15 +5,24 @@
  *  - 6 diverse real human queries (3 sampled wallpapers each = up to 18 images)
  *  - Thumbnail + full-res raw asset downloaded with strict timeouts
  *  - 3 real rendered headless Chrome UI screenshots (Desktop Home, Desktop Anime, Mobile)
+ *    captured via CDP device emulation (`Emulation.setDeviceMetricsOverride`) and live image
+ *    readiness waits (up to 15s + 700ms settle).
+ *
+ * Usage:
+ *   node --experimental-websocket scripts/collect-critic-run.mjs [runId]
+ *   (Note: `--experimental-websocket` enables native WebSocket on Node 20 for true CDP capture;
+ *    Node 22+ includes WebSocket natively.)
  *
  * Output: `.critic/runs/<runId>/bundle.json` + `.critic/runs/<runId>/assets/*`
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const BASE = process.env.WALLROOM_URL || "http://127.0.0.1:3000";
+const CDP_PORT = Number(process.env.WALLROOM_CDP_PORT || 9331);
 const RUN_ID =
   process.argv[2] ||
   `v1-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}`;
@@ -100,6 +109,279 @@ async function fetchBufferWithTimeout(url, timeoutMs = 15000) {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitForCdpPageWsUrl(port, timeoutMs = 12000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetchBufferWithTimeout(
+        `http://127.0.0.1:${port}/json/list`,
+        1500,
+      );
+      if (res.ok && res.buf.byteLength > 0) {
+        const targets = JSON.parse(res.buf.toString("utf8"));
+        if (Array.isArray(targets)) {
+          const page = targets.find(
+            (t) => t.type === "page" && typeof t.webSocketDebuggerUrl === "string",
+          );
+          if (page) return page.webSocketDebuggerUrl;
+        }
+      }
+    } catch {
+      // Chrome still booting
+    }
+    await sleep(200);
+  }
+  throw new Error(`Timed out waiting for headless Chrome CDP on port ${port}`);
+}
+
+async function createCdpClient(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let nextId = 1;
+  const pending = new Map();
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error("Timed out opening CDP WebSocket"));
+    }, 8000);
+    ws.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+    ws.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error("CDP WebSocket connection failed"));
+      },
+      { once: true },
+    );
+  });
+
+  ws.addEventListener("message", (event) => {
+    try {
+      const msg = JSON.parse(String(event.data));
+      if (msg.id && pending.has(msg.id)) {
+        const entry = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error) {
+          entry.reject(
+            new Error(msg.error.message || JSON.stringify(msg.error)),
+          );
+        } else {
+          entry.resolve(msg.result);
+        }
+      }
+    } catch {
+      // Ignore non-JSON CDP notifications
+    }
+  });
+
+  ws.addEventListener("close", () => {
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("CDP WebSocket closed"));
+      pending.delete(id);
+    }
+  });
+
+  const send = (method, params = {}, timeoutMs = 15000) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP timeout on ${method}`));
+      }, timeoutMs);
+      pending.set(id, { resolve, reject, timer });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  const close = () => {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  return { send, close };
+}
+
+async function captureScreenshotsViaCdp(chromeBin, shots, baseOrigin) {
+  const uiScreenshots = [];
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wallroom-cdp-"));
+  const chromeProc = spawn(
+    chromeBin,
+    [
+      "--headless=new",
+      `--remote-debugging-port=${CDP_PORT}`,
+      "--remote-allow-origins=*",
+      `--user-data-dir=${userDataDir}`,
+      "--disable-gpu",
+      "--hide-scrollbars",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--window-size=1440,900",
+      "about:blank",
+    ],
+    { stdio: "ignore", windowsHide: true },
+  );
+
+  let client = null;
+  try {
+    const wsUrl = await waitForCdpPageWsUrl(CDP_PORT, 12000);
+    client = await createCdpClient(wsUrl);
+    await client.send("Page.enable");
+    await client.send("Runtime.enable");
+
+    const READY_EXPR = `(() => {
+      const imgs = Array.from(document.querySelectorAll('article[data-uid] img'));
+      const loaded = imgs.filter((img) => img.complete && img.naturalWidth > 0).length;
+      const heroImgs = Array.from(document.querySelectorAll('section img'));
+      const heroLoaded = heroImgs.filter((img) => img.complete && img.naturalWidth > 0).length;
+      return {
+        href: window.location.href,
+        readyState: document.readyState,
+        imgs: imgs.length,
+        loaded,
+        heroImgs: heroImgs.length,
+        heroLoaded,
+      };
+    })()`;
+
+    for (const s of shots) {
+      const targetPath = path.join(ASSETS_DIR, s.file);
+      const targetUrlObj = new URL(s.url);
+
+      try {
+        // Reset tab to about:blank and clear origin storage so each viewport boots cleanly
+        await client.send("Page.navigate", { url: "about:blank" });
+        await sleep(150);
+        await client
+          .send("Storage.clearDataForOrigin", {
+            origin: baseOrigin,
+            storageTypes: "local_storage",
+          })
+          .catch(() => {});
+
+        // True CDP device metrics emulation (bypasses Win32 min-window-width clipping for 390px mobile!)
+        await client.send("Emulation.setDeviceMetricsOverride", {
+          width: s.width,
+          height: s.height,
+          deviceScaleFactor: s.deviceScaleFactor,
+          mobile: s.mobile,
+          screenWidth: s.width,
+          screenHeight: s.height,
+        });
+
+        await client.send("Page.navigate", { url: s.url });
+
+        // Poll up to 15s until real rendered cards (`article[data-uid] img`) have loaded images
+        const deadline = Date.now() + 15000;
+        const startedAt = Date.now();
+        let lastState = { imgs: 0, loaded: 0, heroImgs: 0, heroLoaded: 0 };
+
+        while (Date.now() < deadline) {
+          await sleep(250);
+          let val = null;
+          try {
+            const evalRes = await client.send("Runtime.evaluate", {
+              expression: READY_EXPR,
+              returnByValue: true,
+            });
+            val = evalRes?.result?.value || null;
+          } catch {
+            // Navigation context transition in progress
+            continue;
+          }
+          if (!val || typeof val.href !== "string") continue;
+
+          let onTarget = false;
+          try {
+            const curUrl = new URL(val.href);
+            onTarget =
+              curUrl.origin === targetUrlObj.origin &&
+              curUrl.pathname === targetUrlObj.pathname;
+          } catch {
+            onTarget = false;
+          }
+          if (!onTarget) continue;
+
+          lastState = val;
+          const elapsed = Date.now() - startedAt;
+          const minCardsNeeded = Math.min(4, Math.max(1, val.imgs));
+          const cardsReady = val.imgs > 0 && val.loaded >= minCardsNeeded;
+          const heroReady = val.heroImgs === 0 || val.heroLoaded > 0;
+
+          if ((cardsReady && heroReady) || (elapsed >= 10000 && val.loaded > 0)) {
+            break;
+          }
+        }
+
+        // Allow CSS fade-ins, Hero ambient transitions, and fonts to settle cleanly
+        await sleep(700);
+
+        const shotRes = await client.send(
+          "Page.captureScreenshot",
+          { format: "png", captureBeyondViewport: false },
+          15000,
+        );
+        if (shotRes?.data) {
+          fs.writeFileSync(targetPath, Buffer.from(shotRes.data, "base64"));
+          uiScreenshots.push({
+            id: s.id,
+            label: s.label,
+            url: s.url,
+            viewport: s.viewport,
+            assetFile: s.file,
+          });
+          console.log(
+            `  ✓ screenshot: ${s.file} (CDP ${s.viewport} @${s.deviceScaleFactor}x, ${lastState.loaded}/${lastState.imgs} card imgs loaded)`,
+          );
+        } else {
+          console.warn(`  [screenshot warn] ${s.file}: empty CDP screenshot payload`);
+        }
+      } catch (err) {
+        console.warn(
+          `  [screenshot warn] ${s.file} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  } finally {
+    client?.close();
+    try {
+      chromeProc.kill();
+    } catch {
+      // ignore
+    }
+    if (process.platform === "win32" && chromeProc.pid) {
+      await sleep(300);
+      if (chromeProc.exitCode === null) {
+        spawnSync("taskkill", ["/PID", String(chromeProc.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      }
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        fs.rmSync(userDataDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await sleep(250);
+      }
+    }
+  }
+
+  return uiScreenshots;
 }
 
 async function main() {
@@ -227,7 +509,7 @@ async function main() {
   }
 
   // 3. Capture real rendered UI screenshots via headless Chrome/Edge
-  const uiScreenshots = [];
+  let uiScreenshots = [];
   const chromeBin = findChromeBinary();
   if (chromeBin) {
     const shots = [
@@ -237,6 +519,10 @@ async function main() {
         url: `${BASE}/`,
         viewport: "1440x900",
         sizeArg: "1440,900",
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
         file: "ui_desktop_home.png",
       },
       {
@@ -245,6 +531,10 @@ async function main() {
         url: `${BASE}/?q=anime+night+sky&type=anime`,
         viewport: "1440x900",
         sizeArg: "1440,900",
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
         file: "ui_desktop_anime.png",
       },
       {
@@ -253,38 +543,59 @@ async function main() {
         url: `${BASE}/`,
         viewport: "390x844",
         sizeArg: "390,844",
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
         file: "ui_mobile_home.png",
       },
     ];
 
-    for (const s of shots) {
-      const targetPath = path.join(ASSETS_DIR, s.file);
-      const res = spawnSync(
-        chromeBin,
-        [
-          "--headless=new",
-          "--disable-gpu",
-          "--hide-scrollbars",
-          "--no-first-run",
-          "--disable-extensions",
-          `--window-size=${s.sizeArg}`,
-          "--virtual-time-budget=4500",
-          `--screenshot=${targetPath}`,
-          s.url,
-        ],
-        { timeout: 35000, stdio: "ignore" },
+    if (typeof WebSocket !== "undefined") {
+      try {
+        uiScreenshots = await captureScreenshotsViaCdp(
+          chromeBin,
+          shots,
+          new URL(BASE).origin,
+        );
+      } catch (err) {
+        console.warn(
+          `  [cdp warn] CDP screenshot capture failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      console.warn(
+        "  [cdp info] Global WebSocket unavailable (run with `node --experimental-websocket scripts/collect-critic-run.mjs` on Node 20 for true CDP device emulation); falling back to legacy --screenshot mode.",
       );
-      if (res.status === 0 && fs.existsSync(targetPath)) {
-        uiScreenshots.push({
-          id: s.id,
-          label: s.label,
-          url: s.url,
-          viewport: s.viewport,
-          assetFile: s.file,
-        });
-        console.log(`  ✓ screenshot: ${s.file}`);
-      } else {
-        console.warn(`  [screenshot warn] ${s.file} failed (status=${res.status})`);
+      for (const s of shots) {
+        const targetPath = path.join(ASSETS_DIR, s.file);
+        const res = spawnSync(
+          chromeBin,
+          [
+            "--headless=new",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--disable-extensions",
+            `--window-size=${s.sizeArg}`,
+            "--virtual-time-budget=4500",
+            `--screenshot=${targetPath}`,
+            s.url,
+          ],
+          { timeout: 35000, stdio: "ignore" },
+        );
+        if (res.status === 0 && fs.existsSync(targetPath)) {
+          uiScreenshots.push({
+            id: s.id,
+            label: s.label,
+            url: s.url,
+            viewport: s.viewport,
+            assetFile: s.file,
+          });
+          console.log(`  ✓ screenshot: ${s.file} (fallback)`);
+        } else {
+          console.warn(`  [screenshot warn] ${s.file} failed (status=${res.status})`);
+        }
       }
     }
   } else {

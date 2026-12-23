@@ -5,6 +5,7 @@ import {
 } from "@/lib/discovery/collections";
 import type {
   AspectRatioId,
+  MediaProfile,
   MediaProfileFilter,
   ResolutionTier,
   ToneFilter,
@@ -21,6 +22,8 @@ export interface WallroomRouteState {
   tab: InterestTabId;
   collectionId: string;
   searchQuery: string;
+  /** Optional explicit media profile filter for search mode (`?q=...&type=anime`) */
+  searchProfile?: MediaProfileFilter | null;
   aspect: AspectRatioId;
   minRes: ResolutionTier;
   tone: ToneFilter | null;
@@ -49,6 +52,21 @@ const VALID_TABS = new Set<InterestTabId>([
 const VALID_ASPECTS = new Set<AspectRatioId>(["16:9", "16:10", "21:9", "9:19.5"]);
 const VALID_RESOLUTIONS = new Set<ResolutionTier>(["4k", "2k"]);
 const VALID_TONES = new Set<ToneFilter>(["any", "dark", "oled", "light"]);
+const VALID_SEARCH_PROFILES = new Set<MediaProfile>([
+  "photo",
+  "anime",
+  "art",
+  "digital",
+]);
+
+function normalizeSearchProfile(raw: unknown): MediaProfile | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (VALID_SEARCH_PROFILES.has(trimmed as MediaProfile)) {
+    return trimmed as MediaProfile;
+  }
+  return null;
+}
 
 /**
  * Extracts a clean Wikimedia Commons filename (`Foo_Bar.jpg`) from a Wikimedia `sourceUrl`
@@ -114,6 +132,7 @@ export function buildWallroomUrl(
     | "tab"
     | "collectionId"
     | "searchQuery"
+    | "searchProfile"
     | "aspect"
     | "minRes"
     | "tone"
@@ -132,6 +151,10 @@ export function buildWallroomUrl(
   if (state.appTab === "curate") {
     if (state.mode === "search" && state.searchQuery.trim()) {
       sp.set("q", state.searchQuery.trim());
+      const cleanProfile = normalizeSearchProfile(state.searchProfile);
+      if (cleanProfile) {
+        sp.set("type", cleanProfile);
+      }
     } else if (state.mode === "collection") {
       if (state.tab !== "for-you") {
         sp.set("tab", state.tab);
@@ -182,7 +205,7 @@ export function parseWallroomSearchParams(
   const urlQ = (sp.get("q") || "").trim();
   const urlTabRaw = sp.get("tab") as InterestTabId | null;
   const urlMood = sp.get("mood") || "";
-  const urlType = sp.get("type") as MediaProfileFilter | null;
+  const urlType = normalizeSearchProfile(sp.get("type"));
 
   const rawAspect = sp.get("aspect");
   const aspect: AspectRatioId =
@@ -209,10 +232,19 @@ export function parseWallroomSearchParams(
   let collectionId = "for-you-mix";
   let mode: DiscoveryMode = "collection";
   let tone: ToneFilter | null = null;
+  let searchProfile: MediaProfile | null = null;
 
   if (urlQ) {
     mode = "search";
     tone = urlTone && urlTone !== "any" ? urlTone : null;
+    if (urlType) {
+      tab = urlType;
+      collectionId = getDefaultCollectionForTab(urlType).id;
+      searchProfile = urlType;
+    } else if (urlTabRaw && VALID_TABS.has(urlTabRaw)) {
+      tab = urlTabRaw;
+      collectionId = getDefaultCollectionForTab(urlTabRaw).id;
+    }
   } else {
     if (urlMood) {
       const foundCol = getCollectionById(urlMood);
@@ -223,7 +255,7 @@ export function parseWallroomSearchParams(
     } else if (urlTabRaw && VALID_TABS.has(urlTabRaw)) {
       tab = urlTabRaw;
       collectionId = getDefaultCollectionForTab(urlTabRaw).id;
-    } else if (urlType && urlType !== "auto") {
+    } else if (urlType) {
       const mapped = urlType as InterestTabId;
       if (VALID_TABS.has(mapped)) {
         tab = mapped;
@@ -249,6 +281,7 @@ export function parseWallroomSearchParams(
     tab,
     collectionId,
     searchQuery: urlQ,
+    searchProfile,
     aspect,
     minRes,
     tone,
@@ -277,6 +310,7 @@ export function readWallroomHistoryState(rawState: unknown): WallroomRouteState 
     tab: s.tab && VALID_TABS.has(s.tab) ? s.tab : "for-you",
     collectionId: s.collectionId || getDefaultCollectionForTab(s.tab || "for-you").id,
     searchQuery: typeof s.searchQuery === "string" ? s.searchQuery : "",
+    searchProfile: normalizeSearchProfile(s.searchProfile),
     aspect: s.aspect && VALID_ASPECTS.has(s.aspect) ? s.aspect : "16:9",
     minRes: s.minRes && VALID_RESOLUTIONS.has(s.minRes) ? s.minRes : "4k",
     tone: s.tone ?? null,
@@ -315,6 +349,8 @@ export function areRouteStatesEquivalent(
     a.tab === b.tab &&
     a.collectionId === b.collectionId &&
     a.searchQuery === b.searchQuery &&
+    normalizeSearchProfile(a.searchProfile) ===
+      normalizeSearchProfile(b.searchProfile) &&
     a.aspect === b.aspect &&
     a.minRes === b.minRes &&
     a.tone === b.tone &&
@@ -346,6 +382,7 @@ export function commitWallroomHistory(
 
   const nextState: WallroomRouteState = {
     ...next,
+    searchProfile: normalizeSearchProfile(next.searchProfile),
     depth: effectiveAction === "push" ? baseDepth + 1 : baseDepth,
   };
 

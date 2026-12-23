@@ -136,6 +136,7 @@ export interface CuratorDiscoveryRouteSnapshot {
   tab: InterestTabId;
   collectionId: string;
   searchQuery: string;
+  searchProfile?: MediaProfileFilter | null;
   aspect: AspectRatioId;
   minRes: ResolutionTier;
   tone: ToneFilter | null;
@@ -190,6 +191,7 @@ interface PriorGallerySnapshot {
   label: string;
   viewMode: "collection" | "search";
   searchQuery: string;
+  searchProfile: MediaProfileFilter;
   toneOverride: ToneFilter | null;
   colorOverride: string;
   sourceFilter: ProviderId | "all";
@@ -668,6 +670,8 @@ export function CuratorView({
     "collection"
   );
   const [activeSearchQuery, setActiveSearchQuery] = useState("");
+  const [searchProfileOverride, setSearchProfileOverride] =
+    useState<MediaProfileFilter>("auto");
   const [searchPrior, setSearchPrior] = useState<PriorGallerySnapshot | null>(null);
   const [similarCtx, setSimilarCtx] = useState<SimilarContextState | null>(null);
   const [resolvedProfile, setResolvedProfile] = useState<MediaProfile>("photo");
@@ -737,6 +741,8 @@ export function CuratorView({
   activeCollectionIdRef.current = activeCollectionId;
   const activeSearchQueryRef = useRef<string>(activeSearchQuery);
   activeSearchQueryRef.current = activeSearchQuery;
+  const searchProfileOverrideRef = useRef<MediaProfileFilter>(searchProfileOverride);
+  searchProfileOverrideRef.current = searchProfileOverride;
   const lightboxUidRef = useRef<string | null>(lightboxUid);
   lightboxUidRef.current = lightboxUid;
   const deepLinkItemRef = useRef<CuratedCardItem | null>(deepLinkItem);
@@ -1672,23 +1678,50 @@ export function CuratorView({
       setIsHydratingBatch(true);
 
       try {
-        const lookupResults = await Promise.all(
+        // Bound L1b IndexedDB audit_cache lookups so a cold/locked browser DB never stalls initial card reveal
+        const L1B_LOOKUP_TIMEOUT_MS = 400;
+        const lookupPromise = Promise.all(
           candidates.map(async (cand) => ({
             cand,
             cachedReport: await loadCachedAuditReport(cand.uid).catch(() => null),
           }))
         );
+        const lookupResults = await new Promise<
+          Array<{ cand: DiscoveryCandidate; cachedReport: QualityReport | null }>
+        >((resolve) => {
+          let settled = false;
+          const finish = (
+            val: Array<{ cand: DiscoveryCandidate; cachedReport: QualityReport | null }>
+          ) => {
+            if (settled) return;
+            settled = true;
+            globalThis.clearTimeout(timer);
+            resolve(val);
+          };
+          const timer = globalThis.setTimeout(() => {
+            finish(candidates.map((cand) => ({ cand, cachedReport: null })));
+          }, L1B_LOOKUP_TIMEOUT_MS);
+          void lookupPromise.then(finish, () =>
+            finish(candidates.map((cand) => ({ cand, cachedReport: null })))
+          );
+        });
 
         const signal = verifyAbortRef.current?.signal;
         if (!signal || signal.aborted || searchGenRef.current !== gen) return;
 
-        // Evaluate learning adjustments for all L1b cache hits in parallel
+        // Evaluate learning adjustments for all L1b cache hits in parallel (fault-tolerant per item)
         const evaluatedHits = await Promise.all(
           lookupResults.map(async ({ cand, cachedReport }) => {
             if (!cachedReport || isContextDependentRejection(cachedReport)) {
               return { cand, cachedReport: null, learningAdj: null };
             }
-            const learningAdj = await evaluateCandidateWithLearning(cand, cachedReport);
+            const learningAdj = await evaluateCandidateWithLearning(
+              cand,
+              cachedReport
+            ).catch(() => null);
+            if (!learningAdj) {
+              return { cand, cachedReport: null, learningAdj: null };
+            }
             return { cand, cachedReport, learningAdj };
           })
         );
@@ -2402,6 +2435,7 @@ export function CuratorView({
         tab: InterestTabId;
         collectionId: string;
         searchQuery: string;
+        searchProfile?: MediaProfileFilter | null;
         aspect: AspectRatioId;
         minRes: ResolutionTier;
         tone: ToneFilter | null;
@@ -2416,11 +2450,16 @@ export function CuratorView({
     ) => {
       const wpVal = p.wp ?? null;
       const wfVal = wpVal && wpVal.startsWith("wm-") ? p.wf ?? null : null;
+      const searchProfileVal: MediaProfileFilter | null =
+        p.mode === "search" && p.searchProfile && p.searchProfile !== "auto"
+          ? p.searchProfile
+          : null;
       const snapshot: CuratorDiscoveryRouteSnapshot = {
         mode: p.mode,
         tab: p.tab,
         collectionId: p.collectionId,
         searchQuery: p.searchQuery,
+        searchProfile: searchProfileVal,
         aspect: p.aspect,
         minRes: p.minRes,
         tone: p.tone,
@@ -2448,6 +2487,7 @@ export function CuratorView({
           tab: p.tab,
           collectionId: p.collectionId,
           searchQuery: p.searchQuery,
+          searchProfile: searchProfileVal,
           aspect: p.aspect,
           minRes: p.minRes,
           tone: p.tone,
@@ -2603,6 +2643,10 @@ export function CuratorView({
             tab: activeTabRef.current,
             collectionId: activeCollectionIdRef.current,
             searchQuery: activeSearchQueryRef.current,
+            searchProfile:
+              viewModeRef.current === "search"
+                ? searchProfileOverrideRef.current
+                : null,
             aspect: curF.aspectRatio,
             minRes: curF.minResolution,
             tone: curF.toneOverride,
@@ -2626,7 +2670,7 @@ export function CuratorView({
   // Unified discovery feed loader supporting:
   // 1) For You 3-stage local mix (2-3 Edge-cached curated slots)
   // 2) Single curated mood (intent="curated", limit=42)
-  // 3) Free-text search (intent="search", mediaProfile="auto", limit=42)
+  // 3) Free-text search (intent="search", mediaProfile=opts.searchProfile ?? "auto", limit=42)
   // 4) Multi-provider More Like This (intent="curated", RBF-kNN rerank)
   const executeFeedLoad = useCallback(
     async (opts: {
@@ -2634,6 +2678,7 @@ export function CuratorView({
       tab: InterestTabId;
       collectionId: string;
       searchQuery: string;
+      searchProfile?: MediaProfileFilter;
       similar: SimilarContextState | null;
       aspect: AspectRatioId;
       minRes: ResolutionTier;
@@ -2648,6 +2693,8 @@ export function CuratorView({
       historyAction?: "push" | "replace" | "none";
     }) => {
       const gen = opts.append ? searchGenRef.current : ++searchGenRef.current;
+      const effectiveSearchProfile: MediaProfileFilter =
+        opts.mode === "search" ? (opts.searchProfile ?? "auto") : "auto";
 
       if (!opts.append) {
         verifyAbortRef.current?.abort();
@@ -2689,6 +2736,8 @@ export function CuratorView({
               tab: opts.tab,
               collectionId: opts.collectionId,
               searchQuery: opts.searchQuery,
+              searchProfile:
+                opts.mode === "search" ? effectiveSearchProfile : null,
               aspect: opts.aspect,
               minRes: opts.minRes,
               tone: opts.toneOvr,
@@ -2733,7 +2782,7 @@ export function CuratorView({
         opts.mode === "similar" && opts.similar
           ? opts.similar.recipe.profile
           : opts.mode === "search"
-            ? "auto"
+            ? effectiveSearchProfile
             : isYourMix
               ? "auto"
               : collection.recipe.profile;
@@ -2939,7 +2988,7 @@ export function CuratorView({
           } else if (opts.mode === "search") {
             payload = {
               query: opts.searchQuery.trim() || undefined,
-              mediaProfile: "auto",
+              mediaProfile: effectiveSearchProfile,
               aspectRatio: opts.aspect,
               minResolution: opts.minRes,
               tone: opts.toneOvr ?? "any",
@@ -3112,9 +3161,12 @@ export function CuratorView({
           });
         }
 
-        // Hydrate from L1b audit_cache immediately & queue initial verified-first wave (zero gap before setLoading(false))
+        // Hydrate from L1b audit_cache & reveal all pre-screened candidates BEFORE clearing `loading`
+        // so neither collection nor search mode ever flashes `1:1 Live · 0 ready` with empty cards.
         if (opts.strict && mergedCandidates.length > 0) {
-          void hydrateAndQueueBatch(mergedCandidates, gen, vp, opts.append);
+          await hydrateAndQueueBatch(mergedCandidates, gen, vp, opts.append).catch(
+            () => {}
+          );
         }
 
         // Opt-in Phase 5B: Non-blocking Crowd Technical Consensus enrichment (0 calls when disabled/unconfigured)
@@ -3213,6 +3265,7 @@ export function CuratorView({
         label: activeSearchQuery ? `“${activeSearchQuery}”` : "Search",
         viewMode: "search",
         searchQuery: activeSearchQuery,
+        searchProfile: searchProfileOverride,
         toneOverride,
         colorOverride,
         sourceFilter,
@@ -3226,6 +3279,7 @@ export function CuratorView({
         : activeCollection.label,
       viewMode: "collection",
       searchQuery: "",
+      searchProfile: "auto",
       toneOverride,
       colorOverride,
       sourceFilter,
@@ -3238,6 +3292,7 @@ export function CuratorView({
     activeSearchQuery,
     activeTab,
     colorOverride,
+    searchProfileOverride,
     sourceFilter,
     toneOverride,
     viewMode,
@@ -3280,6 +3335,12 @@ export function CuratorView({
     const bootMode: "collection" | "search" =
       parsed.mode === "search" ? "search" : "collection";
     const bootQ = parsed.searchQuery;
+    const bootSearchProfile: MediaProfileFilter =
+      bootMode === "search" &&
+      parsed.searchProfile &&
+      parsed.searchProfile !== "auto"
+        ? parsed.searchProfile
+        : "auto";
     const bootToneOverride = parsed.tone;
     const bootColor = parsed.color;
     const bootWp = parsed.appTab === "curate" ? parsed.wp : null;
@@ -3295,6 +3356,7 @@ export function CuratorView({
     setActiveCollectionId(bootCollectionId);
     setViewMode(bootMode);
     setActiveSearchQuery(bootQ);
+    setSearchProfileOverride(bootSearchProfile);
     setToneOverride(bootToneOverride);
     setColorOverride(bootColor);
 
@@ -3302,6 +3364,7 @@ export function CuratorView({
     viewModeRef.current = bootMode;
     activeCollectionIdRef.current = bootCollectionId;
     activeSearchQueryRef.current = bootQ;
+    searchProfileOverrideRef.current = bootSearchProfile;
     filterStateRef.current = {
       aspectRatio: bootAspect,
       minResolution: bootRes,
@@ -3331,6 +3394,7 @@ export function CuratorView({
           tab: bootTab,
           collectionId: bootCollectionId,
           searchQuery: bootQ,
+          searchProfile: bootMode === "search" ? bootSearchProfile : null,
           aspect: bootAspect,
           minRes: bootRes,
           tone: bootToneOverride,
@@ -3353,6 +3417,10 @@ export function CuratorView({
         tab: bootTab,
         collectionId: bootCollectionId,
         searchQuery: bootQ,
+        searchProfile:
+          bootMode === "search" && bootSearchProfile !== "auto"
+            ? bootSearchProfile
+            : null,
         aspect: bootAspect,
         minRes: bootRes,
         tone: bootToneOverride,
@@ -3371,6 +3439,7 @@ export function CuratorView({
         tab: bootTab,
         collectionId: bootCollectionId,
         searchQuery: bootQ,
+        searchProfile: bootSearchProfile,
         similar: null,
         aspect: bootAspect,
         minRes: bootRes,
@@ -3404,6 +3473,7 @@ export function CuratorView({
       tab?: InterestTabId;
       collectionId?: string;
       searchQuery?: string;
+      searchProfile?: MediaProfileFilter;
       similar?: SimilarContextState | null;
       aspect?: AspectRatioId;
       minRes?: ResolutionTier;
@@ -3420,6 +3490,12 @@ export function CuratorView({
       const nextTab = overrides?.tab ?? activeTab;
       const nextColId = overrides?.collectionId ?? activeCollectionId;
       const nextQ = overrides?.searchQuery !== undefined ? overrides.searchQuery : activeSearchQuery;
+      const nextSearchProfile: MediaProfileFilter =
+        overrides?.searchProfile !== undefined
+          ? overrides.searchProfile
+          : nextMode === "search"
+            ? searchProfileOverride
+            : "auto";
       const nextSimilar = overrides?.similar !== undefined ? overrides.similar : similarCtx;
       const nextAspect = overrides?.aspect ?? aspectRatio;
       const nextMinRes = overrides?.minRes ?? minResolution;
@@ -3434,6 +3510,7 @@ export function CuratorView({
         tab: nextTab,
         collectionId: nextColId,
         searchQuery: nextQ,
+        searchProfile: nextSearchProfile,
         similar: nextSimilar,
         aspect: nextAspect,
         minRes: nextMinRes,
@@ -3457,6 +3534,7 @@ export function CuratorView({
       colorOverride,
       executeFeedLoad,
       minResolution,
+      searchProfileOverride,
       similarCtx,
       sourceFilter,
       strictVerify,
@@ -3511,6 +3589,7 @@ export function CuratorView({
       setActiveCollectionId(opts.collectionId);
       setViewMode("collection");
       setActiveSearchQuery("");
+      setSearchProfileOverride("auto");
       setSearchPrior(null);
       setSimilarCtx(null);
       setAspectRatio(nextAspect);
@@ -3527,6 +3606,7 @@ export function CuratorView({
       viewModeRef.current = "collection";
       activeCollectionIdRef.current = opts.collectionId;
       activeSearchQueryRef.current = "";
+      searchProfileOverrideRef.current = "auto";
       filterStateRef.current = {
         aspectRatio: nextAspect,
         minResolution: nextMinRes,
@@ -3656,53 +3736,17 @@ export function CuratorView({
             pendingScrollRestoreRef.current = null;
           }
 
-          // Resume auditing ONLY if strictVerify is on and there are unfinished direct-CORS pending cards
+          // If restored snapshot had its revealed cards pruned/blocked, reveal pre-screened pending cards immediately
           if (nextStrict) {
-            const pendingDirect = pruned.cards
-              .map((c, idx) => ({ card: c, idx }))
-              .filter(
-                ({ card }) =>
-                  card.status === "pending" &&
-                  !card.curatedByMetadata &&
-                  isDirectCorsUrl(card.candidate.url)
-              );
-
-            if (pendingDirect.length > 0) {
-              const auditedDirectCount = pruned.cards.filter(
-                (c) => isDirectCorsUrl(c.candidate.url) && c.status !== "pending"
-              ).length;
-              const visibleRestoredCount = pruned.cards.filter(
-                (c) =>
-                  c.status === "verified" ||
-                  c.status === "caution" ||
-                  c.curatedByMetadata ||
-                  c.userRestored
-              ).length;
-              const resumeCount = Math.max(
-                Math.max(0, INITIAL_VERIFY_BATCH - auditedDirectCount),
-                visibleRestoredCount < 9 ? SCROLL_VERIFY_BATCH : 0
-              );
-
-              if (resumeCount > 0) {
-                const toQueue = pendingDirect
-                  .map(({ card, idx }) => ({
-                    uid: card.candidate.uid,
-                    score: scoreQueuedCandidate(card.candidate, idx),
-                  }))
-                  .sort((a, b) => b.score - a.score)
-                  .slice(0, resumeCount);
-
-                for (const item of toQueue) {
-                  pendingQueueRef.current.push(item.uid);
-                  waveUidsRef.current.add(item.uid);
-                }
-
-                if (toQueue.length > 0) {
-                  window.setTimeout(() => {
-                    if (searchGenRef.current === gen) pumpQueue();
-                  }, 16);
-                }
-              }
+            const visibleRestoredCount = pruned.cards.filter(
+              (c) =>
+                c.status === "verified" ||
+                c.status === "caution" ||
+                c.curatedByMetadata ||
+                c.userRestored
+            ).length;
+            if (visibleRestoredCount < 9) {
+              queueNextPendingBatch(INITIAL_METADATA_REVEAL);
             }
           }
 
@@ -3719,6 +3763,7 @@ export function CuratorView({
         tab: opts.tab,
         collectionId: opts.collectionId,
         searchQuery: "",
+        searchProfile: "auto",
         similar: null,
         aspect: nextAspect,
         minRes: nextMinRes,
@@ -3737,10 +3782,9 @@ export function CuratorView({
       commitDiscoveryHistory,
       minResolution,
       onActiveSearchChange,
-      pumpQueue,
+      queueNextPendingBatch,
       reloadWithOverrides,
       saveCurrentViewSnapshotIfReady,
-      scoreQueuedCandidate,
       sourceFilter,
       strictVerify,
       toneOverride,
@@ -3973,10 +4017,13 @@ export function CuratorView({
       viewModeRef.current = "search";
       setActiveSearchQuery(cleaned);
       activeSearchQueryRef.current = cleaned;
+      setSearchProfileOverride("auto");
+      searchProfileOverrideRef.current = "auto";
       setSimilarCtx(null);
       reloadWithOverrides({
         mode: "search",
         searchQuery: cleaned,
+        searchProfile: "auto",
         similar: null,
         historyAction: "push",
       });
@@ -4087,6 +4134,8 @@ export function CuratorView({
       setSimilarCtx(nextCtx);
       setViewMode("similar");
       viewModeRef.current = "similar";
+      setSearchProfileOverride("auto");
+      searchProfileOverrideRef.current = "auto";
       setToneOverride(null);
       setColorOverride("");
       setSourceFilter("all");
@@ -4094,6 +4143,7 @@ export function CuratorView({
 
       reloadWithOverrides({
         mode: "similar",
+        searchProfile: "auto",
         similar: nextCtx,
         toneOvr: null,
         colorOvr: "",
@@ -4159,6 +4209,8 @@ export function CuratorView({
     viewModeRef.current = target.viewMode;
     setActiveSearchQuery(target.searchQuery);
     activeSearchQueryRef.current = target.searchQuery;
+    setSearchProfileOverride(target.searchProfile);
+    searchProfileOverrideRef.current = target.searchProfile;
     setSimilarCtx(null);
     setSearchPrior(null);
     setToneOverride(target.toneOverride);
@@ -4171,6 +4223,7 @@ export function CuratorView({
       tab: target.tab,
       collectionId: target.collectionId,
       searchQuery: target.searchQuery,
+      searchProfile: target.searchProfile,
       similar: null,
       toneOvr: target.toneOverride,
       colorOvr: target.colorOverride,
@@ -4212,8 +4265,16 @@ export function CuratorView({
       const curTab = activeTabRef.current;
       const curCol = activeCollectionIdRef.current;
       const curSearch = activeSearchQueryRef.current;
+      const curSearchProfile = searchProfileOverrideRef.current;
       const curF = filterStateRef.current;
       const curSimilarUid = similarCtxRef.current?.seedUid ?? null;
+
+      const targetSearchProfile: MediaProfileFilter =
+        target.mode === "search" &&
+        target.searchProfile &&
+        target.searchProfile !== "auto"
+          ? target.searchProfile
+          : "auto";
 
       const filtersChanged =
         curF.aspectRatio !== target.aspect ||
@@ -4243,6 +4304,8 @@ export function CuratorView({
         const searchChanged =
           curMode !== "search" ||
           curSearch !== target.searchQuery ||
+          curSearchProfile !== targetSearchProfile ||
+          curTab !== target.tab ||
           filtersChanged;
         if (searchChanged) {
           if (curMode === "collection") {
@@ -4256,6 +4319,8 @@ export function CuratorView({
           viewModeRef.current = "search";
           setActiveSearchQuery(target.searchQuery);
           activeSearchQueryRef.current = target.searchQuery;
+          setSearchProfileOverride(targetSearchProfile);
+          searchProfileOverrideRef.current = targetSearchProfile;
           setSimilarCtx(null);
           setAspectRatio(target.aspect);
           setMinResolution(target.minRes);
@@ -4274,6 +4339,7 @@ export function CuratorView({
             tab: target.tab,
             collectionId: target.collectionId,
             searchQuery: target.searchQuery,
+            searchProfile: targetSearchProfile,
             similar: null,
             aspect: target.aspect,
             minRes: target.minRes,
@@ -4299,6 +4365,8 @@ export function CuratorView({
           setSimilarCtx(cachedSimilar);
           setViewMode("similar");
           viewModeRef.current = "similar";
+          setSearchProfileOverride("auto");
+          searchProfileOverrideRef.current = "auto";
           setAspectRatio(target.aspect);
           setMinResolution(target.minRes);
           setToneOverride(target.tone);
@@ -4313,6 +4381,7 @@ export function CuratorView({
           };
           reloadWithOverrides({
             mode: "similar",
+            searchProfile: "auto",
             similar: cachedSimilar,
             aspect: target.aspect,
             minRes: target.minRes,
@@ -4351,6 +4420,10 @@ export function CuratorView({
         tab: target.tab,
         collectionId: target.collectionId,
         searchQuery: target.searchQuery,
+        searchProfile:
+          target.mode === "search" && targetSearchProfile !== "auto"
+            ? targetSearchProfile
+            : null,
         aspect: target.aspect,
         minRes: target.minRes,
         tone: target.tone,
@@ -4618,6 +4691,7 @@ export function CuratorView({
       tab: activeTab,
       collectionId: activeCollectionId,
       searchQuery: activeSearchQuery,
+      searchProfile: viewMode === "search" ? searchProfileOverride : "auto",
       similar: similarCtx,
       aspect: aspectRatio,
       minRes: minResolution,
@@ -4641,6 +4715,7 @@ export function CuratorView({
     loadingMore,
     minResolution,
     page,
+    searchProfileOverride,
     similarCtx,
     sourceFilter,
     strictVerify,
@@ -5383,6 +5458,10 @@ export function CuratorView({
           tab: activeTabRef.current,
           collectionId: activeCollectionIdRef.current,
           searchQuery: activeSearchQueryRef.current,
+          searchProfile:
+            viewModeRef.current === "search"
+              ? searchProfileOverrideRef.current
+              : null,
           aspect: curF.aspectRatio,
           minRes: curF.minResolution,
           tone: curF.toneOverride,
@@ -5417,6 +5496,10 @@ export function CuratorView({
           tab: activeTabRef.current,
           collectionId: activeCollectionIdRef.current,
           searchQuery: activeSearchQueryRef.current,
+          searchProfile:
+            viewModeRef.current === "search"
+              ? searchProfileOverrideRef.current
+              : null,
           aspect: curF.aspectRatio,
           minRes: curF.minResolution,
           tone: curF.toneOverride,
@@ -5454,6 +5537,10 @@ export function CuratorView({
         tab: activeTabRef.current,
         collectionId: activeCollectionIdRef.current,
         searchQuery: activeSearchQueryRef.current,
+        searchProfile:
+          viewModeRef.current === "search"
+            ? searchProfileOverrideRef.current
+            : null,
         aspect: curF.aspectRatio,
         minRes: curF.minResolution,
         tone: curF.toneOverride,

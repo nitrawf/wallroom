@@ -5868,3 +5868,675 @@ describe("Multi-provider curated diversity, empty-query optional routing & fair 
     ]);
   });
 });
+
+describe("Critic v2 regressions: ESA callouts, Wallhaven unverified bypass, watermarks/banners, OLED luma, Unsplash dims/titles, and Wikimedia texture nudge", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+    resetProviderGovernors();
+  });
+
+  it("ESA rejects multi-instrument callouts ('NIRCam + NIRSpec'), inset/white-box figures, and annotated/compass IDs while keeping clean single-instrument plates", async () => {
+    const webbXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESA/Webb Images</title>
+  <item>
+    <title>Hebe and GN-z11 (NIRCam + NIRSpec)</title>
+    <link>https://esawebb.org/images/weic2623a/</link>
+    <pubDate>Thu, 20 Mar 2026 14:00:00 +0000</pubDate>
+    <description>Press-release composite showing GN-z11 with callout labels.</description>
+  </item>
+  <item>
+    <title>Distant Galaxy Field</title>
+    <link>https://esawebb.org/images/weic2624a/</link>
+    <pubDate>Wed, 19 Mar 2026 14:00:00 +0000</pubDate>
+    <description>A white box highlights an inset pullout region of a distant quasar.</description>
+  </item>
+  <item>
+    <title>Spiral Galaxy NGC 1234</title>
+    <link>https://esawebb.org/images/weic2625a-annotated/</link>
+    <pubDate>Tue, 18 Mar 2026 14:00:00 +0000</pubDate>
+    <description>Deep field spiral galaxy observation.</description>
+  </item>
+  <item>
+    <title>Annotated View of Orion Bar</title>
+    <link>https://esawebb.org/images/weic2626a/</link>
+    <pubDate>Mon, 17 Mar 2026 14:00:00 +0000</pubDate>
+    <description>Orientation reference plate.</description>
+  </item>
+  <item>
+    <title>Carina Nebula (NIRCam Image)</title>
+    <link>https://esawebb.org/images/weic2205a/</link>
+    <pubDate>Sun, 16 Mar 2026 14:00:00 +0000</pubDate>
+    <description>Infrared view of the Cosmic Cliffs star-forming region captured by NIRCam.</description>
+  </item>
+  <item>
+    <title>Pillars of Creation</title>
+    <link>https://esawebb.org/images/weic2216a/</link>
+    <pubDate>Sat, 15 Mar 2026 14:00:00 +0000</pubDate>
+    <description>Towering columns of cool interstellar gas and dust in the Eagle Nebula.</description>
+  </item>
+</channel></rss>`;
+
+    const hubbleXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESA/Hubble Images</title>
+  <item>
+    <title>Sombrero Galaxy Orientation</title>
+    <link>https://esahubble.org/images/heic2502_compass/</link>
+    <pubDate>Fri, 14 Mar 2026 10:00:00 +0000</pubDate>
+    <description>North and east sky orientation arrows.</description>
+  </item>
+</channel></rss>`;
+
+    const esoXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESO Images</title>
+  <item>
+    <title>Atacama Milky Way Over VLT</title>
+    <link>https://www.eso.org/public/images/eso2618a/</link>
+    <pubDate>Thu, 13 Mar 2026 10:00:00 +0000</pubDate>
+    <description>Night sky arch over Paranal Observatory in Chile.</description>
+  </item>
+</channel></rss>`;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://esawebb.org/images/feed/") {
+        return new Response(webbXml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      if (url === "https://esahubble.org/images/feed/") {
+        return new Response(hubbleXml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      if (url === "https://www.eso.org/public/images/feed/") {
+        return new Response(esoXml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const items = await collectEsaCandidates({ query: "" }, 12, undefined, stats);
+
+    expect(stats.totalScanned).toBe(8);
+    expect(stats.nonWallpaper).toBe(5);
+    expect(items.map((c) => c.uid)).toEqual(
+      expect.arrayContaining(["esa-webb-weic2205a", "esa-webb-weic2216a", "esa-eso-eso2618a"]),
+    );
+    expect(items).toHaveLength(3);
+    expect(items.some((c) => c.uid === "esa-webb-weic2623a")).toBe(false);
+    expect(items.some((c) => c.uid === "esa-webb-weic2624a")).toBe(false);
+    expect(items.some((c) => c.uid === "esa-webb-weic2625a-annotated")).toBe(false);
+    expect(items.some((c) => c.uid === "esa-webb-weic2626a")).toBe(false);
+    expect(items.some((c) => c.uid === "esa-hubble-heic2502_compass")).toBe(false);
+  });
+
+  it("Wallhaven tagsVerified: false candidates are demoted below verified Wallhaven and Konachan hits on anime queries", async () => {
+    // 6 Wallhaven anime items: top 5 audited (4 rejected as AI/screenshots, 1 clean verified),
+    // 6th (wh-yq5l3d) exceeds the 5-item audit budget -> tagsVerified: false with no known artist source!
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "shot01",
+                path: "https://w.wallhaven.cc/full/sh/wallhaven-shot01.jpg",
+                url: "https://wallhaven.cc/w/shot01",
+                category: "anime",
+                file_size: 3_200_000,
+                favorites: 1200,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "shot02",
+                path: "https://w.wallhaven.cc/full/sh/wallhaven-shot02.jpg",
+                url: "https://wallhaven.cc/w/shot02",
+                category: "anime",
+                file_size: 3_100_000,
+                favorites: 1100,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "shot03",
+                path: "https://w.wallhaven.cc/full/sh/wallhaven-shot03.jpg",
+                url: "https://wallhaven.cc/w/shot03",
+                category: "anime",
+                file_size: 3_000_000,
+                favorites: 1000,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "shot04",
+                path: "https://w.wallhaven.cc/full/sh/wallhaven-shot04.jpg",
+                url: "https://wallhaven.cc/w/shot04",
+                category: "anime",
+                file_size: 2_900_000,
+                favorites: 900,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "ver005",
+                path: "https://w.wallhaven.cc/full/ve/wallhaven-ver005.jpg",
+                url: "https://wallhaven.cc/w/ver005",
+                category: "anime",
+                file_size: 2_600_000,
+                favorites: 180,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "yq5l3d",
+                path: "https://w.wallhaven.cc/full/yq/wallhaven-yq5l3d.jpg",
+                url: "https://wallhaven.cc/w/yq5l3d",
+                category: "anime",
+                file_size: 2_500_000,
+                favorites: 160,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/shot0")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "Frieren" }, { name: "anime screenshot" }],
+              source: "",
+              uploader: { username: "tv_cap" },
+              created_at: "2024-03-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/ver005")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "Frieren" }, { name: "scenery" }, { name: "night sky" }],
+              source: "https://www.pixiv.net/artworks/123456",
+              uploader: { username: "clean_art" },
+              created_at: "2024-03-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("konachan.net/post.json")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 88001,
+              tags: "frieren scenic sky_clouds",
+              created_at: 1700000000,
+              author: "booru_u1",
+              source: "https://www.pixiv.net/artworks/7771",
+              score: 65,
+              file_size: 2_400_000,
+              file_url: "https://konachan.net/image/k1/Konachan.com%20-%2088001.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 88002,
+              tags: "frieren night_sky stars",
+              created_at: 1700000000,
+              author: "booru_u2",
+              source: "https://www.pixiv.net/artworks/7772",
+              score: 55,
+              file_size: 2_300_000,
+              file_url: "https://konachan.net/image/k2/Konachan.com%20-%2088002.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 88003,
+              tags: "frieren forest sunrise",
+              created_at: 1700000000,
+              author: "booru_u3",
+              source: "https://www.pixiv.net/artworks/7773",
+              score: 45,
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/k3/Konachan.com%20-%2088003.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "frieren",
+      sources: ["wallhaven", "konachan"],
+      strictAiFilter: true,
+      limit: 10,
+    });
+
+    expect(res.candidates).toHaveLength(5);
+    // Top 4 are 100% verified (wh-ver005 + 3 verified Konachan hits); unverified wh-yq5l3d is strictly last!
+    const top4 = res.candidates.slice(0, 4);
+    expect(top4.every((c) => c.provenance?.tagsVerified === true)).toBe(true);
+    expect(top4.some((c) => c.uid === "wh-yq5l3d")).toBe(false);
+
+    const verifiedWh = res.candidates.find((c) => c.uid === "wh-ver005")!;
+    const unverifiedWh = res.candidates.find((c) => c.uid === "wh-yq5l3d")!;
+    expect(res.candidates[res.candidates.length - 1].uid).toBe("wh-yq5l3d");
+    expect(unverifiedWh.provenance?.tagsVerified).toBe(false);
+    expect(verifiedWh.preScore - unverifiedWh.preScore).toBeGreaterThanOrEqual(7.5);
+  });
+
+  it("Konachan and Wallhaven hard-reject watermark/web_address/paid_reward tags and demote commission/english_text banners by -14", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("konachan.net/post.json")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 411941,
+              tags: "frieren commission english_text twitter_username scenic",
+              created_at: 1700000000,
+              author: "banner_uploader",
+              source: "https://www.pixiv.net/artworks/411941",
+              score: 90,
+              file_size: 2_500_000,
+              file_url: "https://konachan.net/image/b1/Konachan.com%20-%20411941.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 411942,
+              tags: "frieren scenic night_sky stars",
+              created_at: 1700000000,
+              author: "clean_uploader",
+              source: "https://www.pixiv.net/artworks/411942",
+              score: 90,
+              file_size: 2_500_000,
+              file_url: "https://konachan.net/image/b2/Konachan.com%20-%20411942.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 411943,
+              tags: "frieren watermark scenic",
+              created_at: 1700000000,
+              author: "wm_uploader",
+              source: "",
+              score: 120,
+              file_size: 2_500_000,
+              file_url: "https://konachan.net/image/b3/Konachan.com%20-%20411943.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 411944,
+              tags: "frieren web_address paid_reward scenic",
+              created_at: 1700000000,
+              author: "ad_uploader",
+              source: "",
+              score: 120,
+              file_size: 2_500_000,
+              file_url: "https://konachan.net/image/b4/Konachan.com%20-%20411944.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 411945,
+              tags: "frieren sample copyright_notice",
+              created_at: 1700000000,
+              author: "sample_uploader",
+              source: "",
+              score: 120,
+              file_size: 2_500_000,
+              file_url: "https://konachan.net/image/b5/Konachan.com%20-%20411945.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "whban1",
+                path: "https://w.wallhaven.cc/full/wb/wallhaven-whban1.jpg",
+                url: "https://wallhaven.cc/w/whban1",
+                category: "anime",
+                file_size: 2_600_000,
+                favorites: 300,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "whcln2",
+                path: "https://w.wallhaven.cc/full/wc/wallhaven-whcln2.jpg",
+                url: "https://wallhaven.cc/w/whcln2",
+                category: "anime",
+                file_size: 2_600_000,
+                favorites: 300,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "whwmk3",
+                path: "https://w.wallhaven.cc/full/ww/wallhaven-whwmk3.jpg",
+                url: "https://wallhaven.cc/w/whwmk3",
+                category: "anime",
+                file_size: 2_600_000,
+                favorites: 300,
+                colors: ["#223344", "#556677"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/whban1")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "Frieren" }, { name: "commission" }, { name: "signature" }],
+              source: "https://www.pixiv.net/artworks/1",
+              uploader: { username: "u1" },
+              created_at: "2024-01-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/whcln2")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "Frieren" }, { name: "scenery" }],
+              source: "https://www.pixiv.net/artworks/2",
+              uploader: { username: "u2" },
+              created_at: "2024-01-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/w/whwmk3")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              tags: [{ name: "Frieren" }, { name: "web address" }],
+              source: "",
+              uploader: { username: "u3" },
+              created_at: "2024-01-01 00:00:00",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const knStats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const knItems = await collectKonachanCandidates(
+      { query: "frieren", aspectRatio: "16:9", minResolution: "4k" },
+      20,
+      undefined,
+      knStats,
+    );
+    // 3 watermark/web_address/sample posts hard-rejected under stats.nonWallpaper
+    expect(knStats.nonWallpaper).toBe(3);
+    expect(knItems.map((c) => c.uid)).toEqual(["kn-411942", "kn-411941"]);
+    // Clean post outranks commission/english_text banner post by ~13.2 pts (-14 penalty minus 0.8 idx offset)
+    expect(knItems[0].preScore - knItems[1].preScore).toBeGreaterThanOrEqual(12);
+
+    // Wallhaven tag inspection mirrors hard-reject + -14 banner demotion
+    const whRes = await discoverWallpapers({
+      query: "frieren",
+      sources: ["wallhaven"],
+      strictAiFilter: true,
+      limit: 10,
+    });
+    expect(whRes.candidates.map((c) => c.uid)).toEqual(["wh-whcln2", "wh-whban1"]);
+    expect(whRes.candidates[0].preScore - whRes.candidates[1].preScore).toBeGreaterThanOrEqual(12);
+    expect(whRes.filteredStats?.nonWallpaper).toBeGreaterThanOrEqual(1);
+  });
+
+  it("OLED tone='oled' rejects mid-charcoal #383635 Wallhaven items, demotes borderline #282828, and keeps #000000 true-black items", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("wallhaven.cc/api/v1/search")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "2y1xey",
+                path: "https://w.wallhaven.cc/full/2y/wallhaven-2y1xey.jpg",
+                url: "https://wallhaven.cc/w/2y1xey",
+                category: "general",
+                file_size: 3_200_000,
+                favorites: 950,
+                // Mid-charcoal ~luma 54 (>42) -> must be rejected on tone="oled"!
+                colors: ["#383635", "#5a5755", "#7a7572", "#9e9894", "#c2bcb7"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "dim002",
+                path: "https://w.wallhaven.cc/full/di/wallhaven-dim002.jpg",
+                url: "https://wallhaven.cc/w/dim002",
+                category: "general",
+                file_size: 2_800_000,
+                favorites: 800,
+                // Borderline dark grey luma 40 (36 < 40 <= 42) -> heavily demoted (-22)
+                colors: ["#282828", "#444444", "#666666"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+              {
+                id: "blk003",
+                path: "https://w.wallhaven.cc/full/bl/wallhaven-blk003.jpg",
+                url: "https://wallhaven.cc/w/blk003",
+                category: "general",
+                file_size: 350_000, // low density pure-black OLED JPEG preserved!
+                favorites: 120,
+                colors: ["#000000", "#080810", "#1e1e1e"],
+                resolution: "3840x2160",
+                dimension_x: 3840,
+                dimension_y: 2160,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await discoverWallpapers({
+      query: "minimal abstract",
+      tone: "oled",
+      sources: ["wallhaven"],
+      strictAiFilter: false,
+      limit: 10,
+    });
+
+    // Mid-charcoal wh-2y1xey is rejected; true-black wh-blk003 leads far ahead of borderline wh-dim002
+    expect(res.candidates.map((c) => c.uid)).toEqual(["wh-blk003", "wh-dim002"]);
+    expect(res.candidates[0].preScore - res.candidates[1].preScore).toBeGreaterThanOrEqual(20);
+    expect(res.filteredStats?.nonWallpaper).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Unsplash computes accurate delivered dimensions (6000x4000 capped to w=3840 -> 3840x2560) and produces clean editorial titles without 'Unsplash: ' prefix", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              id: "plnt01",
+              width: 6000,
+              height: 4000,
+              alt_description: "a planet in space",
+              urls: { raw: "https://images.unsplash.com/photo-plnt01?ixid=abc" },
+              links: { html: "https://unsplash.com/photos/plnt01" },
+              user: { name: "Cosmos Lens", username: "cosmoslens" },
+            },
+            {
+              id: "notit2",
+              width: 3840,
+              height: 2160,
+              alt_description: "",
+              urls: { raw: "https://images.unsplash.com/photo-notit2" },
+              links: { html: "https://unsplash.com/photos/notit2" },
+              user: { name: "Empty Alt", username: "emptyalt" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const items4k = await collectUnsplashCandidates(
+      { query: "planet space", intent: "search", page: 1, aspectRatio: "16:9", minResolution: "4k" },
+      "test-unsplash-key",
+    );
+    expect(items4k).toHaveLength(2);
+    expect(items4k[0].url).toContain("w=3840");
+    expect(items4k[0].width).toBe(3840);
+    expect(items4k[0].height).toBe(2560);
+    expect(items4k[0].resolutionHint).toBe("3840x2560");
+    expect(items4k[0].title).toBe("A Planet in Space");
+    expect(items4k[0].title).not.toMatch(/^Unsplash:/i);
+    expect(items4k[1].width).toBe(3840);
+    expect(items4k[1].height).toBe(2160);
+    expect(items4k[1].resolutionHint).toBe("3840x2160");
+    expect(items4k[1].title).toBe("Unsplash Photography");
+
+    // 2K cap (w=2560): 6000x4000 -> 2560x1707
+    resetProviderGovernors();
+    const items2k = await collectUnsplashCandidates(
+      { query: "planet space", intent: "search", page: 1, aspectRatio: "16:9", minResolution: "2k" },
+      "test-unsplash-key",
+    );
+    expect(items2k[0].url).toContain("w=2560");
+    expect(items2k[0].width).toBe(2560);
+    expect(items2k[0].height).toBe(1707);
+    expect(items2k[0].resolutionHint).toBe("2560x1707");
+  });
+
+  it("Wikimedia blank-query Curated Home nudges busy geological/erosion/macro textures by -6 so calm landscapes take Rank #1", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              "1": {
+                title: "File:Erosion_Pinnacles_Rock_Texture_Closeup.jpg",
+                imageinfo: [
+                  {
+                    url: "https://upload.wikimedia.org/wikipedia/commons/1/1a/Erosion_Pinnacles_Rock_Texture_Closeup.jpg",
+                    width: 5120,
+                    height: 2880,
+                    size: 6_500_000,
+                    mime: "image/jpeg",
+                    extmetadata: {
+                      Artist: { value: "Geo Photog" },
+                      LicenseShortName: { value: "CC BY-SA 4.0" },
+                      Categories: { value: "Featured pictures of landscapes|Geology|Erosion" },
+                    },
+                    metadata: [
+                      { name: "Make", value: "SONY" },
+                      { name: "Model", value: "ILCE-7RM4" },
+                      { name: "DateTimeOriginal", value: "2020:06:10 12:00:00" },
+                    ],
+                  },
+                ],
+              },
+              "2": {
+                title: "File:Calm_Alpine_Lake_Horizon_Dawn.jpg",
+                imageinfo: [
+                  {
+                    url: "https://upload.wikimedia.org/wikipedia/commons/2/2b/Calm_Alpine_Lake_Horizon_Dawn.jpg",
+                    width: 4096,
+                    height: 2304,
+                    size: 4_200_000,
+                    mime: "image/jpeg",
+                    extmetadata: {
+                      Artist: { value: "Horizon Photog" },
+                      LicenseShortName: { value: "CC BY-SA 4.0" },
+                      Categories: { value: "Featured pictures of landscapes|Mountains|Lakes" },
+                    },
+                    metadata: [
+                      { name: "Make", value: "NIKON" },
+                      { name: "Model", value: "NIKON Z7" },
+                      { name: "DateTimeOriginal", value: "2020:06:10 06:00:00" },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    // Blank-query Curated Home (mediaProfile: "photo"): calm lake horizon beats 5K geological erosion pinnacles!
+    const curated = await collectWikimediaCandidates({
+      query: "",
+      mediaProfile: "photo",
+      wikimediaCategories: ["Featured_pictures_of_landscapes"],
+    });
+    expect(curated).toHaveLength(2);
+    expect(curated[0].title).toBe("Calm Alpine Lake Horizon Dawn");
+    expect(curated[1].title).toBe("Erosion Pinnacles Rock Texture Closeup");
+    expect(curated[0].preScore).toBeGreaterThan(curated[1].preScore);
+
+    // Explicit user search for geology/erosion must NOT penalize geological results
+    const searched = await collectWikimediaCandidates({
+      query: "erosion pinnacles",
+      mediaProfile: "photo",
+    });
+    const searchedGeo = searched.find((c) => c.title.includes("Erosion Pinnacles"))!;
+    expect(searchedGeo.preScore).toBe(95);
+  });
+});
