@@ -1,3 +1,11 @@
+import {
+  DEFAULT_STUDIO_ADJUSTMENTS,
+  clampStudioAdjustments,
+  computeStudioExportCropRect,
+  isNeutralStudioAdjustments,
+  type StudioAdjustments,
+  type StudioCropPresetId,
+} from "./darkroomStudio";
 import type { HeatmapMode } from "./types";
 
 export interface WebGLRenderOptions {
@@ -6,6 +14,7 @@ export interface WebGLRenderOptions {
   heatmapMode: HeatmapMode;
   dither: boolean;
   oledBlack: boolean;
+  studio?: StudioAdjustments;
 }
 
 export interface WebGLContextOptions {
@@ -15,6 +24,16 @@ export interface WebGLContextOptions {
 export interface Export8BitOptions {
   dither: boolean;
   oledBlack: boolean;
+  studio?: StudioAdjustments;
+}
+
+export interface StudioExportOptions {
+  studio: StudioAdjustments;
+  dither: boolean;
+  oledBlack: boolean;
+  cropPreset: StudioCropPresetId;
+  format: "png" | "jpeg";
+  quality?: number;
 }
 
 const VERTEX_SHADER_SOURCE = `#version 300 es
@@ -45,6 +64,12 @@ uniform float u_split;
 uniform int u_heatmapMode;
 uniform float u_dither;
 uniform float u_oledBlack;
+uniform float u_exposure;
+uniform float u_contrast;
+uniform float u_saturation;
+uniform float u_dim;
+uniform float u_vignette;
+uniform float u_grain;
 
 in vec2 v_uv;
 out vec4 outColor;
@@ -66,13 +91,73 @@ void main() {
   }
 
   if (onAfterSide) {
-    if (u_oledBlack > 0.5) {
-      float maxC = max(color.r, max(color.g, color.b));
-      if (maxC <= (3.0 / 255.0)) {
-        color = vec3(0.0);
+    // 1. Exposure compensation
+    if (abs(u_exposure) > 0.0001) {
+      color = clamp(color * exp2(u_exposure * 1.15), 0.0, 1.0);
+    }
+
+    // 2. Filmic sRGB midpoint S-curve / linear contrast around 0.5
+    if (abs(u_contrast) > 0.0001) {
+      if (u_contrast > 0.0) {
+        vec3 scurve = color * color * (3.0 - 2.0 * color);
+        vec3 lin = clamp((color - 0.5) * (1.0 + u_contrast * 0.65) + 0.5, 0.0, 1.0);
+        color = clamp(mix(lin, scurve, u_contrast * 0.85), 0.0, 1.0);
+      } else {
+        color = clamp((color - 0.5) * (1.0 + u_contrast * 1.15) + 0.5, 0.0, 1.0);
       }
     }
 
+    // 3. Rec.709 luminance saturation mix
+    if (abs(u_saturation) > 0.0001) {
+      float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+      color = clamp(mix(vec3(luma), color, 1.0 + u_saturation), 0.0, 1.0);
+    }
+
+    // 4. Icon-friendly dimming
+    if (u_dim > 0.0001) {
+      color *= (1.0 - clamp(u_dim, 0.0, 0.95));
+    }
+
+    // 5. Smooth radial edge darkening vignette
+    if (u_vignette > 0.0001) {
+      float dist = length((v_uv - vec2(0.5)) * 2.0);
+      float vig = smoothstep(0.32, 1.15, dist);
+      color *= (1.0 - vig * u_vignette * 0.78);
+    }
+
+    // 6. OLED Pure-Black crush: smooth toe below 12/255 + true #000000 clamp below 5/255
+    if (u_oledBlack > 0.5) {
+      float maxC = max(color.r, max(color.g, color.b));
+      if (maxC <= (5.0 / 255.0)) {
+        color = vec3(0.0);
+      } else if (maxC < (12.0 / 255.0)) {
+        float toe = smoothstep(5.0 / 255.0, 12.0 / 255.0, maxC);
+        color *= toe;
+      }
+    }
+
+    // 7. Organic screen-space film grain (skipping pure OLED #000000 blacks)
+    if (u_grain > 0.0001) {
+      float maxC = max(color.r, max(color.g, color.b));
+      bool skipOledBlack = (u_oledBlack > 0.5) && (maxC <= (0.5 / 255.0));
+      if (!skipOledBlack) {
+        float g1 = interleavedGradientNoise(gl_FragCoord.xy + vec2(3.7, 11.3));
+        float g2 = interleavedGradientNoise(gl_FragCoord.yx + vec2(29.1, 7.9));
+        float grainDelta = (g1 - g2) * (u_grain * 0.22);
+        float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        float envelope = 0.65 + 0.35 * (1.0 - abs(luma * 2.0 - 1.0));
+        color = clamp(color + vec3(grainDelta * envelope), 0.0, 1.0);
+
+        if (u_oledBlack > 0.5) {
+          float postGrainMax = max(color.r, max(color.g, color.b));
+          if (postGrainMax <= (5.0 / 255.0)) {
+            color = vec3(0.0);
+          }
+        }
+      }
+    }
+
+    // 8. Anti-banding triangular-PDF dither
     if (u_dither > 0.5) {
       float maxC = max(color.r, max(color.g, color.b));
       bool skipPureBlack = (u_oledBlack > 0.5) && (maxC <= 0.0001);
@@ -85,7 +170,7 @@ void main() {
 
         if (u_oledBlack > 0.5) {
           float postMax = max(color.r, max(color.g, color.b));
-          if (postMax <= (3.0 / 255.0)) {
+          if (postMax <= (5.0 / 255.0)) {
             color = vec3(0.0);
           }
         }
@@ -287,6 +372,12 @@ interface UniformLocations {
   u_heatmapMode: WebGLUniformLocation | null;
   u_dither: WebGLUniformLocation | null;
   u_oledBlack: WebGLUniformLocation | null;
+  u_exposure: WebGLUniformLocation | null;
+  u_contrast: WebGLUniformLocation | null;
+  u_saturation: WebGLUniformLocation | null;
+  u_dim: WebGLUniformLocation | null;
+  u_vignette: WebGLUniformLocation | null;
+  u_grain: WebGLUniformLocation | null;
 }
 
 /**
@@ -358,6 +449,12 @@ export class WebGLLutRenderer {
       u_heatmapMode: gl.getUniformLocation(this.program, "u_heatmapMode"),
       u_dither: gl.getUniformLocation(this.program, "u_dither"),
       u_oledBlack: gl.getUniformLocation(this.program, "u_oledBlack"),
+      u_exposure: gl.getUniformLocation(this.program, "u_exposure"),
+      u_contrast: gl.getUniformLocation(this.program, "u_contrast"),
+      u_saturation: gl.getUniformLocation(this.program, "u_saturation"),
+      u_dim: gl.getUniformLocation(this.program, "u_dim"),
+      u_vignette: gl.getUniformLocation(this.program, "u_vignette"),
+      u_grain: gl.getUniformLocation(this.program, "u_grain"),
     };
 
     const vao = gl.createVertexArray();
@@ -691,13 +788,24 @@ export class WebGLLutRenderer {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_3D, this.lutTexture);
 
+    const studio = opts.studio
+      ? clampStudioAdjustments(opts.studio)
+      : DEFAULT_STUDIO_ADJUSTMENTS;
+    const effectiveOledBlack = Boolean(opts.oledBlack || studio.oledBlack);
+
     gl.uniform1f(this.uniforms.u_lutSize, this.lutGridSize);
     gl.uniform1f(this.uniforms.u_lutEnabled, opts.lutEnabled ? 1.0 : 0.0);
     gl.uniform1f(this.uniforms.u_hasLut, this.hasLut ? 1.0 : 0.0);
     gl.uniform1f(this.uniforms.u_split, clamp01(opts.split));
     gl.uniform1i(this.uniforms.u_heatmapMode, heatmapModeToInt(opts.heatmapMode));
     gl.uniform1f(this.uniforms.u_dither, opts.dither ? 1.0 : 0.0);
-    gl.uniform1f(this.uniforms.u_oledBlack, opts.oledBlack ? 1.0 : 0.0);
+    gl.uniform1f(this.uniforms.u_oledBlack, effectiveOledBlack ? 1.0 : 0.0);
+    gl.uniform1f(this.uniforms.u_exposure, studio.exposure);
+    gl.uniform1f(this.uniforms.u_contrast, studio.contrast);
+    gl.uniform1f(this.uniforms.u_saturation, studio.saturation);
+    gl.uniform1f(this.uniforms.u_dim, studio.dim);
+    gl.uniform1f(this.uniforms.u_vignette, studio.vignette);
+    gl.uniform1f(this.uniforms.u_grain, studio.grain);
 
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -726,17 +834,27 @@ export class WebGLLutRenderer {
   }
 }
 
-function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  format: "png" | "jpeg" = "png",
+  quality = 0.93
+): Promise<Blob> {
+  const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
+  const clampedQuality =
+    format === "jpeg"
+      ? Math.max(0.1, Math.min(1, Number.isFinite(quality) ? quality : 0.93))
+      : undefined;
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
         if (blob) {
           resolve(blob);
         } else {
-          reject(new Error("Canvas failed to encode PNG blob."));
+          reject(new Error(`Canvas failed to encode ${format.toUpperCase()} blob.`));
         }
       },
-      "image/png"
+      mimeType,
+      clampedQuality
     );
   });
 }
@@ -748,13 +866,181 @@ function ignCpu(x: number, y: number): number {
   return s - Math.floor(s);
 }
 
-function exportGradedPng8BitCanvas2DFallback(
+function smoothstepCpu(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+function getSourceDimensions(
+  source: HTMLImageElement | ImageBitmap | HTMLCanvasElement
+): { width: number; height: number } {
+  if (typeof HTMLImageElement !== "undefined" && source instanceof HTMLImageElement) {
+    return {
+      width: source.naturalWidth || source.width,
+      height: source.naturalHeight || source.height,
+    };
+  }
+  return {
+    width: source.width,
+    height: source.height,
+  };
+}
+
+/**
+ * Crops the source image and applies edge-clamped Gaussian blur (matching Lockscreen Silk
+ * preview radius relative to output resolution with zero edge bleed) when needed.
+ */
+function prepareStudioSourceCanvas(
+  source: HTMLImageElement | ImageBitmap | HTMLCanvasElement,
+  srcW: number,
+  srcH: number,
+  cropPreset: StudioCropPresetId,
+  studio: StudioAdjustments
+): {
+  source: HTMLImageElement | ImageBitmap | HTMLCanvasElement;
+  width: number;
+  height: number;
+  cleanup: () => void;
+} {
+  const cropRect = computeStudioExportCropRect(srcW, srcH, cropPreset);
+  const outW = cropRect.cw;
+  const outH = cropRect.ch;
+  const needsCrop =
+    cropRect.sx !== 0 || cropRect.sy !== 0 || outW !== srcW || outH !== srcH;
+  const needsBlur = studio.blur > 0.05;
+
+  if (!needsCrop && !needsBlur) {
+    return {
+      source,
+      width: srcW,
+      height: srcH,
+      cleanup: () => {},
+    };
+  }
+
+  if (!needsBlur) {
+    const cropped = document.createElement("canvas");
+    cropped.width = outW;
+    cropped.height = outH;
+    const ctx = cropped.getContext("2d");
+    if (!ctx) {
+      throw new Error("Unable to acquire Canvas2D context for export crop.");
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(
+      source,
+      cropRect.sx,
+      cropRect.sy,
+      outW,
+      outH,
+      0,
+      0,
+      outW,
+      outH
+    );
+    return {
+      source: cropped,
+      width: outW,
+      height: outH,
+      cleanup: () => {
+        cropped.width = 0;
+        cropped.height = 0;
+      },
+    };
+  }
+
+  // Scale blur radius proportionally relative to output dimensions so 10px preview blur
+  // visually matches 4K desktop & high-DPI mobile exports.
+  const blurScale = Math.max(0.5, Math.min(6, Math.max(outW, outH * 0.75) / 960));
+  const scaledBlur = Math.min(160, studio.blur * blurScale);
+  const pad = Math.min(256, Math.max(4, Math.ceil(scaledBlur * 2.5)));
+
+  const padded = document.createElement("canvas");
+  padded.width = outW + pad * 2;
+  padded.height = outH + pad * 2;
+  const pCtx = padded.getContext("2d");
+  if (!pCtx) {
+    throw new Error("Unable to acquire Canvas2D context for padded blur export.");
+  }
+
+  pCtx.imageSmoothingEnabled = true;
+  pCtx.imageSmoothingQuality = "high";
+  pCtx.drawImage(
+    source,
+    cropRect.sx,
+    cropRect.sy,
+    outW,
+    outH,
+    pad,
+    pad,
+    outW,
+    outH
+  );
+
+  // CLAMP_TO_EDGE border replication prevents dark/transparent Gaussian edge halos
+  pCtx.imageSmoothingEnabled = false;
+  pCtx.drawImage(padded, pad, pad, outW, 1, pad, 0, outW, pad);
+  pCtx.drawImage(padded, pad, pad + outH - 1, outW, 1, pad, pad + outH, outW, pad);
+  pCtx.drawImage(padded, pad, pad, 1, outH, 0, pad, pad, outH);
+  pCtx.drawImage(padded, pad + outW - 1, pad, 1, outH, pad + outW, pad, pad, outH);
+  pCtx.drawImage(padded, pad, pad, 1, 1, 0, 0, pad, pad);
+  pCtx.drawImage(padded, pad + outW - 1, pad, 1, 1, pad + outW, 0, pad, pad);
+  pCtx.drawImage(padded, pad, pad + outH - 1, 1, 1, 0, pad + outH, pad, pad);
+  pCtx.drawImage(
+    padded,
+    pad + outW - 1,
+    pad + outH - 1,
+    1,
+    1,
+    pad + outW,
+    pad + outH,
+    pad,
+    pad
+  );
+
+  const blurred = document.createElement("canvas");
+  blurred.width = outW;
+  blurred.height = outH;
+  const bCtx = blurred.getContext("2d");
+  if (!bCtx) {
+    padded.width = 0;
+    padded.height = 0;
+    throw new Error("Unable to acquire Canvas2D context for Gaussian blur export.");
+  }
+  bCtx.imageSmoothingEnabled = true;
+  bCtx.imageSmoothingQuality = "high";
+  bCtx.filter = `blur(${scaledBlur.toFixed(2)}px)`;
+  bCtx.drawImage(padded, -pad, -pad);
+  bCtx.filter = "none";
+
+  padded.width = 0;
+  padded.height = 0;
+
+  return {
+    source: blurred,
+    width: outW,
+    height: outH,
+    cleanup: () => {
+      blurred.width = 0;
+      blurred.height = 0;
+    },
+  };
+}
+
+function exportCanvas2DFallback(
   source: HTMLImageElement | ImageBitmap | HTMLCanvasElement,
   width: number,
   height: number,
   lutRgbFloat: Float32Array | null,
   gridSize: number,
-  opts: Export8BitOptions
+  opts: {
+    dither: boolean;
+    oledBlack: boolean;
+    studio?: StudioAdjustments;
+    format: "png" | "jpeg";
+    quality?: number;
+  }
 ): Promise<Blob> {
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -766,18 +1052,37 @@ function exportGradedPng8BitCanvas2DFallback(
 
   ctx.drawImage(source, 0, 0, width, height);
 
+  const studio = opts.studio
+    ? clampStudioAdjustments(opts.studio)
+    : DEFAULT_STUDIO_ADJUSTMENTS;
+  const effectiveOledBlack = Boolean(opts.oledBlack || studio.oledBlack);
   const useLut = Boolean(lutRgbFloat && gridSize >= 2);
-  if (useLut || opts.oledBlack || opts.dither) {
+  const hasStudioGrade = !isNeutralStudioAdjustments(studio);
+
+  if (useLut || hasStudioGrade || effectiveOledBlack || opts.dither) {
     const imgData = ctx.getImageData(0, 0, width, height);
     const data = imgData.data;
     const g = gridSize;
     const gMinus1 = g - 1;
     const inv255 = 1 / 255;
-    const blackCut = 3 / 255;
+    const blackCut = 5 / 255;
+    const toeHi = 12 / 255;
     const ditherScale = 0.6 / 255;
+    const hasExposure = Math.abs(studio.exposure) > 0.0001;
+    const exposureMul = hasExposure ? Math.pow(2, studio.exposure * 1.15) : 1;
+    const hasContrast = Math.abs(studio.contrast) > 0.0001;
+    const hasSaturation = Math.abs(studio.saturation) > 0.0001;
+    const hasDim = studio.dim > 0.0001;
+    const dimMul = 1 - Math.max(0, Math.min(0.95, studio.dim));
+    const hasVignette = studio.vignette > 0.0001;
+    const hasGrain = studio.grain > 0.0001;
+    const invW = 1 / Math.max(1, width);
+    const invH = 1 / Math.max(1, height);
 
     for (let y = 0; y < height; y++) {
       const fragY = height - 1 - y + 0.5;
+      const uvY = (y + 0.5) * invH;
+      const cy = (uvY - 0.5) * 2;
       const rowOffset = y * width * 4;
       for (let x = 0; x < width; x++) {
         const idx = rowOffset + x * 4;
@@ -825,14 +1130,95 @@ function exportGradedPng8BitCanvas2DFallback(
           }
         }
 
-        if (opts.oledBlack && Math.max(r, gr, b) <= blackCut) {
-          r = 0;
-          gr = 0;
-          b = 0;
+        if (hasExposure) {
+          r = clamp01(r * exposureMul);
+          gr = clamp01(gr * exposureMul);
+          b = clamp01(b * exposureMul);
+        }
+
+        if (hasContrast) {
+          if (studio.contrast > 0) {
+            const k = studio.contrast * 0.85;
+            const slope = 1 + studio.contrast * 0.65;
+            const scR = r * r * (3 - 2 * r);
+            const scG = gr * gr * (3 - 2 * gr);
+            const scB = b * b * (3 - 2 * b);
+            const lR = clamp01((r - 0.5) * slope + 0.5);
+            const lG = clamp01((gr - 0.5) * slope + 0.5);
+            const lB = clamp01((b - 0.5) * slope + 0.5);
+            r = clamp01(lR * (1 - k) + scR * k);
+            gr = clamp01(lG * (1 - k) + scG * k);
+            b = clamp01(lB * (1 - k) + scB * k);
+          } else {
+            const slope = 1 + studio.contrast * 1.15;
+            r = clamp01((r - 0.5) * slope + 0.5);
+            gr = clamp01((gr - 0.5) * slope + 0.5);
+            b = clamp01((b - 0.5) * slope + 0.5);
+          }
+        }
+
+        if (hasSaturation) {
+          const luma = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+          const sFactor = 1 + studio.saturation;
+          r = clamp01(luma + (r - luma) * sFactor);
+          gr = clamp01(luma + (gr - luma) * sFactor);
+          b = clamp01(luma + (b - luma) * sFactor);
+        }
+
+        if (hasDim) {
+          r *= dimMul;
+          gr *= dimMul;
+          b *= dimMul;
+        }
+
+        if (hasVignette) {
+          const cx = ((x + 0.5) * invW - 0.5) * 2;
+          const dist = Math.sqrt(cx * cx + cy * cy);
+          const vig = smoothstepCpu(0.32, 1.15, dist);
+          const vMul = 1 - vig * studio.vignette * 0.78;
+          r *= vMul;
+          gr *= vMul;
+          b *= vMul;
+        }
+
+        if (effectiveOledBlack) {
+          const maxC = Math.max(r, gr, b);
+          if (maxC <= blackCut) {
+            r = 0;
+            gr = 0;
+            b = 0;
+          } else if (maxC < toeHi) {
+            const toe = smoothstepCpu(blackCut, toeHi, maxC);
+            r *= toe;
+            gr *= toe;
+            b *= toe;
+          }
+        }
+
+        if (hasGrain) {
+          const maxC = Math.max(r, gr, b);
+          const skipOledBlack = effectiveOledBlack && maxC <= 0.5 / 255;
+          if (!skipOledBlack) {
+            const fragX = x + 0.5;
+            const g1 = ignCpu(fragX + 3.7, fragY + 11.3);
+            const g2 = ignCpu(fragY + 29.1, fragX + 7.9);
+            const luma = 0.2126 * r + 0.7152 * gr + 0.0722 * b;
+            const envelope = 0.65 + 0.35 * (1 - Math.abs(luma * 2 - 1));
+            const delta = (g1 - g2) * (studio.grain * 0.22) * envelope;
+            r = clamp01(r + delta);
+            gr = clamp01(gr + delta);
+            b = clamp01(b + delta);
+
+            if (effectiveOledBlack && Math.max(r, gr, b) <= blackCut) {
+              r = 0;
+              gr = 0;
+              b = 0;
+            }
+          }
         }
 
         if (opts.dither) {
-          const skipPureBlack = opts.oledBlack && Math.max(r, gr, b) <= 0.0001;
+          const skipPureBlack = effectiveOledBlack && Math.max(r, gr, b) <= 0.0001;
           if (!skipPureBlack) {
             const fragX = x + 0.5;
             const tpdf = ignCpu(fragX, fragY) - ignCpu(fragY + 17, fragX + 31);
@@ -841,7 +1227,7 @@ function exportGradedPng8BitCanvas2DFallback(
             gr = clamp01(gr + delta);
             b = clamp01(b + delta);
 
-            if (opts.oledBlack && Math.max(r, gr, b) <= blackCut) {
+            if (effectiveOledBlack && Math.max(r, gr, b) <= blackCut) {
               r = 0;
               gr = 0;
               b = 0;
@@ -858,7 +1244,7 @@ function exportGradedPng8BitCanvas2DFallback(
     ctx.putImageData(imgData, 0, 0);
   }
 
-  return canvasToPngBlob(canvas).finally(() => {
+  return canvasToBlob(canvas, opts.format, opts.quality ?? 0.93).finally(() => {
     canvas.width = 0;
     canvas.height = 0;
   });
@@ -880,6 +1266,11 @@ export async function exportGradedPng8Bit(
   if (width <= 0 || height <= 0) {
     throw new Error(`Invalid export dimensions: ${width}x${height}`);
   }
+
+  const studio = opts.studio
+    ? clampStudioAdjustments(opts.studio)
+    : DEFAULT_STUDIO_ADJUSTMENTS;
+  const effectiveOledBlack = Boolean(opts.oledBlack || studio.oledBlack);
 
   if (isWebGL2Supported()) {
     const canvas = document.createElement("canvas");
@@ -905,10 +1296,11 @@ export async function exportGradedPng8Bit(
         split: 0,
         heatmapMode: "none",
         dither: opts.dither,
-        oledBlack: opts.oledBlack,
+        oledBlack: effectiveOledBlack,
+        studio,
       });
 
-      return await canvasToPngBlob(canvas);
+      return await canvasToBlob(canvas, "png");
     } catch {
       // Fall through to Canvas2D fallback if WebGL2 context creation or export fails
     } finally {
@@ -920,12 +1312,105 @@ export async function exportGradedPng8Bit(
     }
   }
 
-  return exportGradedPng8BitCanvas2DFallback(
+  return exportCanvas2DFallback(
     source,
     width,
     height,
     lutRgbFloat,
     gridSize,
-    opts
+    {
+      dither: opts.dither,
+      oledBlack: effectiveOledBlack,
+      studio,
+      format: "png",
+    }
   );
+}
+
+/**
+ * Exports a finished Darkroom Studio wallpaper with smart device crop, edge-clamped
+ * Lockscreen Silk Gaussian blur, WebGL2 3D-LUT + Studio adjustments shader (with seamless
+ * Canvas2D fallback), and lossless PNG or high-quality JPEG encoding.
+ */
+export async function exportStudioImage(
+  image: HTMLImageElement | ImageBitmap | HTMLCanvasElement,
+  lutData: Float32Array | null,
+  lutGridSize: number,
+  opts: StudioExportOptions
+): Promise<Blob> {
+  const { width: srcW, height: srcH } = getSourceDimensions(image);
+  if (srcW <= 0 || srcH <= 0) {
+    throw new Error(`Invalid studio export source dimensions: ${srcW}x${srcH}`);
+  }
+
+  const studio = clampStudioAdjustments(opts.studio);
+  const effectiveOledBlack = Boolean(opts.oledBlack || studio.oledBlack);
+  const quality = opts.quality ?? 0.93;
+
+  const prepared = prepareStudioSourceCanvas(
+    image,
+    srcW,
+    srcH,
+    opts.cropPreset,
+    studio
+  );
+
+  try {
+    if (isWebGL2Supported()) {
+      const canvas = document.createElement("canvas");
+      let renderer: WebGLLutRenderer | null = null;
+      try {
+        renderer = new WebGLLutRenderer(canvas, { preserveDrawingBuffer: true });
+        const limit = Math.min(
+          renderer.getMaxTextureSize(),
+          renderer.getMaxViewportDim()
+        );
+        const fitted = fitWithinLimit(prepared.width, prepared.height, limit);
+
+        renderer.resize(fitted.width, fitted.height, 1);
+        renderer.setImage(prepared.source, prepared.width, prepared.height);
+
+        const useLut = Boolean(lutData && lutGridSize >= 2);
+        if (useLut && lutData) {
+          renderer.setLut(lutData, lutGridSize);
+        }
+
+        renderer.render({
+          lutEnabled: useLut,
+          split: 0,
+          heatmapMode: "none",
+          dither: opts.dither,
+          oledBlack: effectiveOledBlack,
+          studio,
+        });
+
+        return await canvasToBlob(canvas, opts.format, quality);
+      } catch {
+        // Fall through cleanly to Canvas2D fallback if WebGL2 context fails
+      } finally {
+        if (renderer) {
+          renderer.dispose();
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+
+    return await exportCanvas2DFallback(
+      prepared.source,
+      prepared.width,
+      prepared.height,
+      lutData,
+      lutGridSize,
+      {
+        dither: opts.dither,
+        oledBlack: effectiveOledBlack,
+        studio,
+        format: opts.format,
+        quality,
+      }
+    );
+  } finally {
+    prepared.cleanup();
+  }
 }

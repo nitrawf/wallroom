@@ -2,87 +2,101 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Ban,
+  Aperture,
   Bookmark,
   BookmarkCheck,
+  Check,
+  ChevronDown,
+  ChevronsLeftRight,
   Columns2,
-  Eye,
-  Flame,
-  Layers,
+  Compass,
+  Crop,
   Loader2,
+  Monitor,
   Plus,
   RotateCcw,
   Upload,
+  X,
 } from "lucide-react";
-import { LAYOUT_PRESETS } from "@/lib/layouts";
+import {
+  DesktopMockupOverlay,
+  MOCKUP_OS_OPTIONS,
+  type MockupOsId,
+} from "@/components/DesktopMockupOverlay";
+import {
+  STUDIO_CROP_PRESETS,
+  buildStudioCssFilter,
+  computeStudioExportCropRect,
+  isNeutralStudioAdjustments,
+  type StudioAdjustments,
+  type StudioCropPresetId,
+} from "@/lib/darkroomStudio";
+import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import { WebGLLutRenderer, isWebGL2Supported } from "@/lib/webglLut";
 import type {
   HarmonizeSettings,
-  HeatmapMode,
-  LayoutPreset,
-  NormRect,
+  PinnedRecord,
   StudioItem,
-  WidgetZone,
 } from "@/lib/types";
 
-interface LightTableCanvasProps {
+export interface LightTableCanvasProps {
   items: StudioItem[];
   activeItem: StudioItem | null;
   activeImage: HTMLImageElement | null;
+  savedPins?: PinnedRecord[];
+  loadingRemote?: boolean;
   lutData: Float32Array | null;
   lutGridSize: number;
   harmonize: HarmonizeSettings;
-  layout: LayoutPreset;
-  showOverlay: boolean;
-  onToggleOverlay: () => void;
-  onSelectLayoutPreset: (layoutId: string) => void;
-  onUpdateWidgets: (widgets: WidgetZone[]) => void;
-  onResetLayout: () => void;
-  heatmapMode: HeatmapMode;
-  onHeatmapModeChange: (mode: HeatmapMode) => void;
+  studio: StudioAdjustments;
+  cropPreset: StudioCropPresetId;
+  onCropPresetChange: (crop: StudioCropPresetId) => void;
+  onSelectSavedPin?: (pin: PinnedRecord) => void;
+  onBrowseDiscover?: () => void;
+  onResetAll?: () => void;
   onSelectItem: (id: string) => void;
   onUploadFiles: (files: FileList | File[]) => void;
   onTogglePin: (item: StudioItem) => void;
-  onBlockItem: (item: StudioItem) => void;
+  onRemoveItem?: (id: string) => void;
 }
 
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "—";
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+const STUDIO_OS_LABELS: Record<MockupOsId, string> = {
+  macos: "macOS",
+  windows: "Windows",
+  hyprland: "Linux",
+  phone: "Phone",
+};
 
-function scoreColorClass(score: number): string {
-  if (score >= 80) return "text-[var(--ok)]";
-  if (score >= 65) return "text-[var(--warn)]";
-  return "text-[var(--danger)]";
-}
+const MAX_WEBGL_CROP_TEXTURE_DIM = 2560;
 
 export function LightTableCanvas({
   items,
   activeItem,
   activeImage,
+  savedPins,
+  loadingRemote = false,
   lutData,
   lutGridSize,
   harmonize,
-  layout,
-  showOverlay,
-  onToggleOverlay,
-  onSelectLayoutPreset,
-  onUpdateWidgets,
-  onResetLayout,
-  heatmapMode,
-  onHeatmapModeChange,
+  studio,
+  cropPreset,
+  onCropPresetChange,
+  onSelectSavedPin,
+  onBrowseDiscover,
+  onResetAll,
   onSelectItem,
   onUploadFiles,
   onTogglePin,
-  onBlockItem,
+  onRemoveItem,
 }: LightTableCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const cropScratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLLutRenderer | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cropMenuRef = useRef<HTMLDivElement>(null);
 
   const [webglReady, setWebglReady] = useState(false);
   const [webglFailed, setWebglFailed] = useState(false);
@@ -91,64 +105,157 @@ export function LightTableCanvas({
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
-  // Widget drag state
-  const [dragWidget, setDragWidget] = useState<{
-    id: string;
-    startClientX: number;
-    startClientY: number;
-    origRect: NormRect;
-  } | null>(null);
-
-  // Compute displayed image aspect ratio
-  const imgW = activeImage?.naturalWidth || activeItem?.report?.width || 1920;
-  const imgH = activeImage?.naturalHeight || activeItem?.report?.height || 1080;
-  const imgAspect = imgW / Math.max(1, imgH);
-
-  // Track available stage box so frame always fits cleanly with zero distortion
+  const [mockupOn, setMockupOn] = useState(false);
+  const [mockupOs, setMockupOs] = useState<MockupOsId>("macos");
+  const [cropMenuOpen, setCropMenuOpen] = useState(false);
   const [frameBox, setFrameBox] = useState<{ width: number; height: number }>({
-    width: 960,
-    height: 540,
+    width: 800,
+    height: 450,
   });
 
+  const hasCanvas = Boolean(activeItem && activeImage);
+  const imgW = activeImage?.naturalWidth || activeItem?.report?.width || 1920;
+  const imgH = activeImage?.naturalHeight || activeItem?.report?.height || 1080;
+
+  const cropRect = useMemo(
+    () => computeStudioExportCropRect(imgW, imgH, cropPreset),
+    [imgW, imgH, cropPreset]
+  );
+  const displayAspect = cropRect.cw / Math.max(1, cropRect.ch);
+
+  const activeCropMeta = useMemo(
+    () =>
+      STUDIO_CROP_PRESETS.find((preset) => preset.id === cropPreset) ??
+      STUDIO_CROP_PRESETS[0],
+    [cropPreset]
+  );
+
+  const hasLutGrade =
+    Boolean(lutData) &&
+    harmonize.preset !== "off" &&
+    (harmonize.strength > 0.001 || harmonize.oledBlack);
+
+  const hasAnyEdits =
+    !isNeutralStudioAdjustments(studio) ||
+    hasLutGrade ||
+    cropPreset !== "original";
+
+  const hasVisualGrade = !isNeutralStudioAdjustments(studio) || hasLutGrade;
+
+  // Match OS preview orientation naturally when switching wallpapers
+  useEffect(() => {
+    if (!activeItem) return;
+    if (cropPreset === "9:19.5") {
+      setMockupOs("phone");
+    } else if (imgH > imgW && cropPreset === "original") {
+      setMockupOs("phone");
+    } else {
+      setMockupOs((prev) => (prev === "phone" ? "macos" : prev));
+    }
+  }, [activeItem?.id, cropPreset, imgW, imgH]);
+
+  // Close crop popover on outside pointerdown or Escape
+  useEffect(() => {
+    if (!cropMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!cropMenuRef.current?.contains(e.target as Node)) {
+        setCropMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCropMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [cropMenuOpen]);
+
+  // Keyboard shortcut: '\' toggles Before/After split when editing
+  useEffect(() => {
+    if (!hasCanvas) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "\\") {
+        e.preventDefault();
+        setCompareSplit((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hasCanvas]);
+
+  // Measure available stage area and fit cropped aspect cleanly with zero distortion
   useEffect(() => {
     const stage = stageRef.current;
-    if (!stage) return;
+    if (!stage || !hasCanvas) return;
 
     const recalc = () => {
-      const pad = 28;
-      const availW = Math.max(240, stage.clientWidth - pad * 2);
-      const availH = Math.max(180, stage.clientHeight - pad * 2);
+      const rect = stage.getBoundingClientRect();
+      const padX = rect.width < 640 ? 20 : 44;
+      const padY = rect.width < 640 ? 14 : 28;
+      const availW = Math.max(120, rect.width - padX * 2);
+      const availH = Math.max(120, rect.height - padY * 2);
       let w = availW;
-      let h = w / imgAspect;
+      let h = w / displayAspect;
       if (h > availH) {
         h = availH;
-        w = h * imgAspect;
+        w = h * displayAspect;
       }
-      setFrameBox({ width: Math.floor(w), height: Math.floor(h) });
+      setFrameBox({
+        width: Math.max(1, Math.floor(w)),
+        height: Math.max(1, Math.floor(h)),
+      });
     };
 
     recalc();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", recalc);
+      return () => window.removeEventListener("resize", recalc);
+    }
     const ro = new ResizeObserver(recalc);
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [imgAspect]);
+  }, [displayAspect, hasCanvas, mockupOn, items.length]);
 
-  const hasCanvas = Boolean(activeItem && activeImage);
-
-  // Initialize WebGL2 renderer whenever the canvas mounts
+  // Clean up scratch crop canvas on unmount
   useEffect(() => {
-    if (!hasCanvas) return;
+    return () => {
+      if (cropScratchCanvasRef.current) {
+        cropScratchCanvasRef.current.width = 0;
+        cropScratchCanvasRef.current.height = 0;
+        cropScratchCanvasRef.current = null;
+      }
+    };
+  }, []);
+
+  // Initialize WebGL2 renderer when canvas mounts
+  useEffect(() => {
+    if (!hasCanvas || webglFailed) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (!isWebGL2Supported()) {
       setWebglFailed(true);
+      setWebglReady(false);
       return;
     }
     try {
-      const renderer = new WebGLLutRenderer(canvas, { preserveDrawingBuffer: false });
+      const renderer = new WebGLLutRenderer(canvas, {
+        preserveDrawingBuffer: true,
+      });
       rendererRef.current = renderer;
       setWebglReady(true);
-      setWebglFailed(false);
       return () => {
         renderer.dispose();
         rendererRef.current = null;
@@ -156,54 +263,138 @@ export function LightTableCanvas({
       };
     } catch {
       setWebglFailed(true);
+      setWebglReady(false);
       return undefined;
     }
-  }, [hasCanvas]);
+  }, [hasCanvas, webglFailed]);
 
-  // Upload image to WebGL2 when activeImage changes
+  // Upload exact (cropped or original) texture to WebGL2 whenever image or crop changes
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !webglReady || !activeImage) return;
-    renderer.setImage(activeImage, activeImage.naturalWidth, activeImage.naturalHeight);
-  }, [activeImage, webglReady]);
 
-  // Upload LUT to WebGL2 when lutData changes
+    const isFullFrame =
+      cropPreset === "original" ||
+      (cropRect.sx === 0 &&
+        cropRect.sy === 0 &&
+        cropRect.cw === imgW &&
+        cropRect.ch === imgH);
+
+    if (isFullFrame) {
+      renderer.setImage(activeImage, imgW, imgH);
+      return;
+    }
+
+    const maxDim = Math.min(
+      MAX_WEBGL_CROP_TEXTURE_DIM,
+      renderer.getMaxTextureSize()
+    );
+    const scale =
+      Math.max(cropRect.cw, cropRect.ch) > maxDim
+        ? maxDim / Math.max(cropRect.cw, cropRect.ch)
+        : 1;
+    const targetW = Math.max(1, Math.round(cropRect.cw * scale));
+    const targetH = Math.max(1, Math.round(cropRect.ch * scale));
+
+    let scratch = cropScratchCanvasRef.current;
+    if (!scratch) {
+      scratch = document.createElement("canvas");
+      cropScratchCanvasRef.current = scratch;
+    }
+    if (scratch.width !== targetW) scratch.width = targetW;
+    if (scratch.height !== targetH) scratch.height = targetH;
+
+    const ctx = scratch.getContext("2d");
+    if (!ctx) {
+      renderer.setImage(activeImage, imgW, imgH);
+      return;
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(
+      activeImage,
+      cropRect.sx,
+      cropRect.sy,
+      cropRect.cw,
+      cropRect.ch,
+      0,
+      0,
+      targetW,
+      targetH
+    );
+    renderer.setImage(scratch, targetW, targetH);
+  }, [activeImage, cropPreset, cropRect, imgW, imgH, webglReady]);
+
+  // Upload 3D LUT whenever lutData changes
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer || !webglReady || !lutData) return;
     renderer.setLut(lutData, lutGridSize);
   }, [lutData, lutGridSize, webglReady]);
 
-  // Resize & render WebGL2 frame whenever parameters change
+  // Real-time proportional blur scaling matching exportStudioImage (desktop & portrait phone)
+  const blurScale = Math.max(
+    0.45,
+    Math.min(1.15, Math.max(frameBox.width, frameBox.height * 0.75) / 960)
+  );
+  const displayBlurPx =
+    studio.blur > 0.05 ? Number((studio.blur * blurScale).toFixed(2)) : 0;
+  const blurOverscale =
+    displayBlurPx > 0
+      ? 1 +
+        Math.min(
+          0.11,
+          (displayBlurPx * 2.2) /
+            Math.max(180, Math.min(frameBox.width, frameBox.height))
+        )
+      : 1;
+
+  // Use a dedicated clipped pure-Original overlay whenever blur > 0 or Canvas2D fallback is active during split
+  const needsBeforeOverlay = compareSplit && (displayBlurPx > 0 || webglFailed);
+
+  // Render live WebGL2 (or clean Canvas2D fallback) frame whenever parameters change
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !activeImage) return;
 
-    if (webglReady && rendererRef.current && activeImage) {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+    if (webglReady && rendererRef.current) {
       rendererRef.current.resize(frameBox.width, frameBox.height, dpr);
-      const lutEnabled =
-        Boolean(lutData) &&
-        (harmonize.strength > 0.001 || harmonize.oledBlack) &&
-        harmonize.preset !== "off";
+      const webglSplit = compareSplit && displayBlurPx <= 0 ? splitPos : 0;
       rendererRef.current.render({
-        lutEnabled,
-        split: compareSplit ? splitPos : 0,
-        heatmapMode,
+        lutEnabled: hasLutGrade,
+        split: webglSplit,
+        heatmapMode: "none",
         dither: harmonize.dither,
-        oledBlack: harmonize.oledBlack,
+        oledBlack: Boolean(studio.oledBlack || harmonize.oledBlack),
+        studio,
       });
       return;
     }
 
-    // Graceful 2D fallback if WebGL2 is unavailable
-    if (webglFailed && activeImage) {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.max(1, Math.round(frameBox.width * dpr));
-      canvas.height = Math.max(1, Math.round(frameBox.height * dpr));
+    if (webglFailed) {
+      const targetW = Math.max(1, Math.round(frameBox.width * dpr));
+      const targetH = Math.max(1, Math.round(frameBox.height * dpr));
+      if (canvas.width !== targetW) canvas.width = targetW;
+      if (canvas.height !== targetH) canvas.height = targetH;
       const ctx = canvas.getContext("2d");
       if (ctx) {
-        ctx.drawImage(activeImage, 0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.clearRect(0, 0, targetW, targetH);
+        ctx.drawImage(
+          activeImage,
+          cropRect.sx,
+          cropRect.sy,
+          cropRect.cw,
+          cropRect.ch,
+          0,
+          0,
+          targetW,
+          targetH
+        );
       }
     }
   }, [
@@ -211,65 +402,68 @@ export function LightTableCanvas({
     webglFailed,
     activeImage,
     lutData,
+    lutGridSize,
+    hasLutGrade,
     harmonize,
+    studio,
     compareSplit,
     splitPos,
-    heatmapMode,
+    displayBlurPx,
     frameBox,
+    cropRect,
   ]);
 
-  // Split-curtain pointer handling
+  // Draw razor-sharp pure Original cropped frame onto beforeCanvasRef whenever split overlay is needed
+  useEffect(() => {
+    if (!needsBeforeOverlay || !activeImage) return;
+    const beforeCanvas = beforeCanvasRef.current;
+    if (!beforeCanvas) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.max(1, Math.round(frameBox.width * dpr));
+    const targetH = Math.max(1, Math.round(frameBox.height * dpr));
+    if (beforeCanvas.width !== targetW) beforeCanvas.width = targetW;
+    if (beforeCanvas.height !== targetH) beforeCanvas.height = targetH;
+
+    const ctx = beforeCanvas.getContext("2d");
+    if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(
+      activeImage,
+      cropRect.sx,
+      cropRect.sy,
+      cropRect.cw,
+      cropRect.ch,
+      0,
+      0,
+      targetW,
+      targetH
+    );
+  }, [needsBeforeOverlay, activeImage, frameBox, cropRect]);
+
+  // Split-curtain drag handling
+  const updateSplitFromClientX = useCallback((clientX: number) => {
+    const rect = frameRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const nx = Math.max(0.04, Math.min(0.96, (clientX - rect.left) / rect.width));
+    setSplitPos(nx);
+  }, []);
+
   useEffect(() => {
     if (!draggingSplit) return;
-    const onMove = (e: PointerEvent) => {
-      const rect = frameRef.current?.getBoundingClientRect();
-      if (!rect || rect.width <= 0) return;
-      const nx = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
-      setSplitPos(nx);
-    };
+    const onMove = (e: PointerEvent) => updateSplitFromClientX(e.clientX);
     const onUp = () => setDraggingSplit(false);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
-  }, [draggingSplit]);
-
-  // Draggable safe-zone widget handling
-  useEffect(() => {
-    if (!dragWidget) return;
-    const onMove = (e: PointerEvent) => {
-      const rect = frameRef.current?.getBoundingClientRect();
-      if (!rect || rect.width <= 0 || rect.height <= 0) return;
-      const dx = (e.clientX - dragWidget.startClientX) / rect.width;
-      const dy = (e.clientY - dragWidget.startClientY) / rect.height;
-      const [ox, oy, ow, oh] = dragWidget.origRect;
-      const nx = Math.max(0.0, Math.min(1.0 - ow, ox + dx));
-      const ny = Math.max(0.0, Math.min(1.0 - oh, oy + dy));
-      const updated = layout.widgets.map((w) =>
-        w.id === dragWidget.id
-          ? {
-              ...w,
-              rect: [
-                Number(nx.toFixed(4)),
-                Number(ny.toFixed(4)),
-                ow,
-                oh,
-              ] as NormRect,
-            }
-          : w
-      );
-      onUpdateWidgets(updated);
-    };
-    const onUp = () => setDragWidget(null);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, [dragWidget, layout.widgets, onUpdateWidgets]);
+  }, [draggingSplit, updateSplitFromClientX]);
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -282,283 +476,409 @@ export function LightTableCanvas({
     [onUploadFiles]
   );
 
-  const sortedItems = useMemo(() => {
-    return [...items].sort((a, b) => {
-      const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
-      if (pinDiff !== 0) return pinDiff;
-      const sa = a.report?.totalScore ?? -1;
-      const sb = b.report?.totalScore ?? -1;
-      return sb - sa;
-    });
-  }, [items]);
+  // Build clean CSS filter for Canvas2D fallback or live WebGL2 blur layer
+  const gradedCanvasStyle = useMemo<React.CSSProperties>(() => {
+    const style: React.CSSProperties = {
+      width: frameBox.width,
+      height: frameBox.height,
+    };
+
+    if (webglFailed) {
+      const baseCss = buildStudioCssFilter(studio);
+      const hasBlurInBase = /\bblur\(/i.test(baseCss);
+      const parts: string[] = [];
+      if (baseCss && baseCss !== "none") {
+        parts.push(
+          hasBlurInBase && displayBlurPx > 0
+            ? baseCss.replace(/\bblur\([^)]*\)/gi, `blur(${displayBlurPx}px)`)
+            : hasBlurInBase
+              ? baseCss.replace(/\bblur\([^)]*\)/gi, "").trim()
+              : baseCss
+        );
+      }
+      if (!hasBlurInBase && displayBlurPx > 0) {
+        parts.push(`blur(${displayBlurPx}px)`);
+      }
+      const joined = parts.filter(Boolean).join(" ").trim();
+      if (joined) style.filter = joined;
+      if (displayBlurPx > 0) {
+        style.transform = `scale(${blurOverscale.toFixed(4)})`;
+      }
+      return style;
+    }
+
+    if (displayBlurPx > 0) {
+      style.filter = `blur(${displayBlurPx}px)`;
+      style.transform = `scale(${blurOverscale.toFixed(4)})`;
+    }
+    return style;
+  }, [webglFailed, studio, displayBlurPx, blurOverscale, frameBox.width, frameBox.height]);
+
+  const ambientSrc =
+    activeItem?.objectUrl || activeImage?.src || activeItem?.thumbUrl || "";
+
+  const visibleSavedPins = useMemo(
+    () => (savedPins ? savedPins.slice(0, 8) : []),
+    [savedPins]
+  );
+
+  const openFilePicker = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const splitBadgeTopClass = !mockupOn
+    ? "top-3"
+    : mockupOs === "macos"
+      ? "top-9"
+      : mockupOs === "hyprland" || mockupOs === "phone"
+        ? "top-11"
+        : "top-3";
 
   return (
     <section
-      className="flex min-w-0 flex-1 flex-col bg-[var(--bg-stage)]"
+      className="wr-studio-stage relative flex min-w-0 shrink-0 flex-col overflow-hidden select-none lg:min-h-0 lg:flex-1"
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragOver(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOver(false);
+        }
       }}
       onDrop={handleDrop}
     >
-      {/* Top Optical Control Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Before / After Compare Toggle */}
-          <button
-            type="button"
-            onClick={() => setCompareSplit((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors ${
-              compareSplit
-                ? "border-[var(--accent)]/70 bg-[var(--accent-dim)] text-[var(--accent)]"
-                : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-            }`}
-            title="Toggle Before / After split curtain"
-          >
-            <Columns2 className="h-3.5 w-3.5" />
-            <span>Compare</span>
-          </button>
+      {/* Hidden persistent file input so upload works seamlessly in empty & loaded states */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onUploadFiles(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
 
-          {/* GPU Heatmap Mode Switcher */}
-          <div className="flex items-center rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5">
-            {(
-              [
-                { id: "none", label: "Clean" },
-                { id: "oled-banding", label: "OLED 1–10" },
-                { id: "glare", label: "Glare" },
-                { id: "both", label: "Both" },
-              ] as Array<{ id: HeatmapMode; label: string }>
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onHeatmapModeChange(opt.id)}
-                className={`flex items-center gap-1 rounded-[3px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                  heatmapMode === opt.id
-                    ? opt.id === "oled-banding"
-                      ? "bg-[#22f59e]/15 text-[var(--oled-mint)]"
-                      : opt.id === "glare" || opt.id === "both"
-                        ? "bg-[var(--danger-dim)] text-[var(--danger)]"
-                        : "bg-[var(--bg-raised)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
-                }`}
-              >
-                {opt.id === "oled-banding" && <Flame className="h-3 w-3" />}
-                <span>{opt.label}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Safe-Zone Layout Overlay Toggle + Selector */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onToggleOverlay}
-              className={`flex items-center gap-1.5 rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors ${
-                showOverlay
-                  ? "border-[var(--accent)]/70 bg-[var(--accent-dim)] text-[var(--accent)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-              title="Preview bar, dock & draggable desktop widget safe zones"
-            >
-              <Layers className="h-3.5 w-3.5" />
-              <span>Safe Zones</span>
-            </button>
-
-            <select
-              aria-label="Desktop layout preset"
-              value={layout.id}
-              onChange={(e) => onSelectLayoutPreset(e.target.value)}
-              className="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
-            >
-              {LAYOUT_PRESETS.map((lp) => (
-                <option key={lp.id} value={lp.id}>
-                  {lp.name}
-                </option>
-              ))}
-            </select>
-
-            {showOverlay && layout.widgets.length > 0 && (
-              <button
-                type="button"
-                onClick={onResetLayout}
-                className="rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                title="Reset widget positions"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
+      {/* Spatial Ambient Bleed (Active Wallpaper) */}
+      {activeItem && ambientSrc && (
+        <div
+          aria-hidden="true"
+          className="wr-studio-ambient z-0"
+          style={{ opacity: Math.max(0.55, 1 - studio.dim * 0.45) }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={ambientSrc}
+            alt=""
+            decoding="async"
+            draggable={false}
+            className="wr-studio-ambient-img"
+          />
+          <div className="wr-studio-ambient-veil" />
         </div>
+      )}
 
-        {/* Right File Telemetry & Quick Pin/Block */}
-        <div className="flex items-center gap-2">
-          {activeItem && (
-            <>
-              <span className="font-mono-tabular hidden text-[11px] text-[var(--ink-muted)] md:inline">
-                {imgW}×{imgH} · {formatBytes(activeItem.fileSize)}
-                {webglReady ? " · GPU" : ""}
-              </span>
+      {/* Subtle Ambient Breathing Halo (Empty State) */}
+      {!activeItem && (
+        <div aria-hidden="true" className="wr-studio-empty-glow z-0" />
+      )}
+
+      {/* Floating Liquid-Glass Top Stage Toolbar (Loaded State) */}
+      {activeItem && (
+        <div className="relative z-30 flex w-full shrink-0 flex-col gap-2 px-3 pt-3 pb-1 sm:px-5 sm:pt-4">
+          <div className="flex w-full min-w-0 items-center justify-between gap-2">
+            {/* Left Stage Controls */}
+            <div className="flex min-w-0 items-center gap-1.5">
+              {/* Before / After Split Wipe Toggle */}
+              <button
+                type="button"
+                aria-pressed={compareSplit}
+                aria-label="Toggle Before and After split comparison"
+                onClick={() => setCompareSplit((v) => !v)}
+                className={`wr-press flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium sm:px-3 ${
+                  compareSplit
+                    ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                    : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+                title="Compare original vs edited (\)"
+              >
+                <Columns2
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    compareSplit ? "text-[var(--accent-brass)]" : "opacity-85"
+                  }`}
+                  strokeWidth={1.75}
+                />
+                <span className="hidden sm:inline">Before / After</span>
+                <span className="sm:hidden">Split</span>
+              </button>
+
+              {/* OS Preview Toggle Pill */}
+              <button
+                type="button"
+                aria-pressed={mockupOn}
+                aria-label="Toggle OS Preview overlay"
+                onClick={() => setMockupOn((v) => !v)}
+                className={`wr-press flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium sm:px-3 ${
+                  mockupOn
+                    ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                    : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+                title="Preview behind real desktop & phone UI"
+              >
+                <Monitor
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    mockupOn ? "text-[var(--accent-brass)]" : "opacity-85"
+                  }`}
+                  strokeWidth={1.75}
+                />
+                <span className="hidden sm:inline">OS Preview</span>
+                <span className="sm:hidden">OS</span>
+              </button>
+
+              {/* Crop Frame Selector Compact Pill */}
+              <div ref={cropMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={cropMenuOpen}
+                  aria-label={`Crop frame: ${activeCropMeta.shortLabel}`}
+                  onClick={() => setCropMenuOpen((v) => !v)}
+                  className={`wr-press flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium sm:px-3 ${
+                    cropPreset !== "original" || cropMenuOpen
+                      ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                      : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                  title="Choose live output crop frame"
+                >
+                  <Crop
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      cropPreset !== "original"
+                        ? "text-[var(--accent-brass)]"
+                        : "opacity-85"
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                  <span>{activeCropMeta.shortLabel}</span>
+                  <ChevronDown
+                    className={`h-3 w-3 opacity-65 transition-transform duration-200 ${
+                      cropMenuOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {cropMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Crop frame presets"
+                    className="wr-glass-dock wr-popover-enter absolute top-full left-0 z-40 mt-2 w-[212px] max-w-[calc(100vw-24px)] rounded-[16px] p-1.5 shadow-[var(--popover-shadow)]"
+                  >
+                    {STUDIO_CROP_PRESETS.map((preset) => {
+                      const active = preset.id === cropPreset;
+                      const previewCrop = computeStudioExportCropRect(
+                        imgW,
+                        imgH,
+                        preset.id
+                      );
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => {
+                            onCropPresetChange(preset.id);
+                            setCropMenuOpen(false);
+                          }}
+                          className={`wr-press flex w-full items-center justify-between gap-2 rounded-[11px] px-2.5 py-2 text-left text-[12px] transition-colors ${
+                            active
+                              ? "wr-glass-active-pill font-medium text-[var(--ink-primary)]"
+                              : "text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={`flex h-4 w-4 items-center justify-center ${
+                                active
+                                  ? "text-[var(--accent-brass)]"
+                                  : "text-transparent"
+                              }`}
+                            >
+                              <Check className="h-3.5 w-3.5" strokeWidth={2.2} />
+                            </span>
+                            <span>{preset.label}</span>
+                          </span>
+                          <span className="font-mono-tabular text-[10.5px] text-[var(--ink-muted)]">
+                            {previewCrop.cw}×{previewCrop.ch}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right Circular Liquid-Glass Action Buttons */}
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={openFilePicker}
+                aria-label="Add wallpaper from device"
+                title="Add wallpaper from device"
+                className="wr-glass-pill wr-press flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                <Plus className="h-4 w-4" strokeWidth={1.85} />
+              </button>
+
               <button
                 type="button"
                 onClick={() => onTogglePin(activeItem)}
-                className={`flex items-center gap-1 rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors ${
+                aria-pressed={Boolean(activeItem.pinned)}
+                aria-label={
+                  activeItem.pinned ? "Remove from Saved" : "Save wallpaper"
+                }
+                title={activeItem.pinned ? "Saved in collection" : "Save wallpaper"}
+                className={`wr-glass-pill wr-press flex h-8 w-8 items-center justify-center rounded-full ${
                   activeItem.pinned
-                    ? "border-[var(--ok)]/60 bg-[var(--ok-dim)] text-[var(--ok)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    ? "border-[var(--ok)]/45 bg-[var(--ok-dim)] text-[var(--ok)]"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
-                title={activeItem.pinned ? "Unpin wallpaper" : "Pin to saved collection"}
               >
                 {activeItem.pinned ? (
-                  <BookmarkCheck className="h-3.5 w-3.5" />
+                  <BookmarkCheck className="h-3.5 w-3.5" strokeWidth={1.9} />
                 ) : (
-                  <Bookmark className="h-3.5 w-3.5" />
+                  <Bookmark className="h-3.5 w-3.5" strokeWidth={1.8} />
                 )}
-                <span className="hidden sm:inline">{activeItem.pinned ? "Pinned" : "Pin"}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onBlockItem(activeItem)}
-                className="flex items-center gap-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--danger)]/60 hover:bg-[var(--danger-dim)] hover:text-[var(--danger)]"
-                title="Reject & blocklist dHash"
+
+              {onResetAll && (
+                <button
+                  type="button"
+                  disabled={!hasAnyEdits}
+                  onClick={onResetAll}
+                  aria-label="Reset all studio adjustments"
+                  title={
+                    hasAnyEdits
+                      ? "Reset all adjustments & crop"
+                      : "No adjustments to reset"
+                  }
+                  className={`wr-glass-pill wr-press flex h-8 w-8 items-center justify-center rounded-full ${
+                    hasAnyEdits
+                      ? "text-[var(--ink-primary)]"
+                      : "cursor-default text-[var(--ink-muted)] opacity-45"
+                  }`}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Floating OS Selector Sub-Bar (Revealed cleanly when OS Preview is ON) */}
+          {mockupOn && (
+            <div className="flex justify-center">
+              <div
+                role="radiogroup"
+                aria-label="Operating system preview"
+                className="wr-glass-dock wr-popover-enter inline-flex max-w-full items-center gap-0.5 overflow-x-auto scrollbar-none rounded-full p-1"
               >
-                <Ban className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Block</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Main Pure-Black Optical Stage */}
-      <div
-        ref={stageRef}
-        className="wr-darkroom-grid relative flex h-[44dvh] min-h-[240px] flex-none items-center justify-center overflow-hidden select-none lg:h-auto lg:min-h-[340px] lg:flex-1"
-      >
-        {activeItem && activeImage ? (
-          <div
-            ref={frameRef}
-            className="relative overflow-hidden border border-white/10 bg-black shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
-            style={{ width: frameBox.width, height: frameBox.height }}
-          >
-            <canvas
-              ref={canvasRef}
-              className="block h-full w-full"
-              style={{ width: frameBox.width, height: frameBox.height }}
-            />
-
-            {/* Heatmap Legend Badge */}
-            {heatmapMode !== "none" && (
-              <div className="pointer-events-none absolute top-2.5 right-2.5 flex items-center gap-2 rounded-[4px] border border-white/15 bg-black/80 px-2 py-1 text-[10px] backdrop-blur-sm">
-                {(heatmapMode === "oled-banding" || heatmapMode === "both") && (
-                  <span className="flex items-center gap-1 text-[var(--oled-mint)]">
-                    <span className="h-2 w-2 rounded-full bg-[var(--oled-mint)]" />
-                    Near-black 1–10/255
-                  </span>
-                )}
-                {(heatmapMode === "glare" || heatmapMode === "both") && (
-                  <span className="flex items-center gap-1 text-[var(--danger)]">
-                    <span className="h-2 w-2 rounded-full bg-[var(--danger)]" />
-                    Glare ≥246
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Desktop Safe-Zone Overlay (Bar + Dock + Draggable Widgets) */}
-            {showOverlay && (
-              <div className="pointer-events-none absolute inset-0">
-                {layout.bar && (
-                  <div
-                    className="absolute flex items-center justify-center border border-dashed border-[var(--accent)]/80 bg-[var(--accent)]/12"
-                    style={{
-                      left: `${layout.bar.rect[0] * 100}%`,
-                      top: `${layout.bar.rect[1] * 100}%`,
-                      width: `${layout.bar.rect[2] * 100}%`,
-                      height: `${layout.bar.rect[3] * 100}%`,
-                    }}
-                  >
-                    <span className="font-mono-tabular rounded-[2px] bg-black/80 px-1.5 py-0.5 text-[9px] tracking-wider text-[var(--accent)] uppercase">
-                      {layout.bar.label}
-                    </span>
-                  </div>
-                )}
-
-                {layout.dock && (
-                  <div
-                    className="absolute flex items-center justify-center border border-dashed border-sky-400/75 bg-sky-400/10"
-                    style={{
-                      left: `${layout.dock.rect[0] * 100}%`,
-                      top: `${layout.dock.rect[1] * 100}%`,
-                      width: `${layout.dock.rect[2] * 100}%`,
-                      height: `${layout.dock.rect[3] * 100}%`,
-                    }}
-                  >
-                    <span className="font-mono-tabular rounded-[2px] bg-black/80 px-1.5 py-0.5 text-[9px] tracking-wider text-sky-300 uppercase">
-                      {layout.dock.label}
-                    </span>
-                  </div>
-                )}
-
-                {layout.widgets.map((widget) => {
-                  const isDragging = dragWidget?.id === widget.id;
+                {MOCKUP_OS_OPTIONS.map((opt) => {
+                  const selected = mockupOs === opt.id;
                   return (
-                    <div
-                      key={widget.id}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        setDragWidget({
-                          id: widget.id,
-                          startClientX: e.clientX,
-                          startClientY: e.clientY,
-                          origRect: [...widget.rect] as NormRect,
-                        });
-                      }}
-                      className={`pointer-events-auto touch-none absolute flex cursor-grab flex-col items-center justify-center rounded-[4px] border border-dashed transition-colors active:cursor-grabbing ${
-                        isDragging
-                          ? "border-white bg-white/15"
-                          : "border-white/70 bg-black/25 hover:border-[var(--accent)] hover:bg-black/35"
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setMockupOs(opt.id)}
+                      className={`wr-press shrink-0 rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                        selected
+                          ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
-                      style={{
-                        left: `${widget.rect[0] * 100}%`,
-                        top: `${widget.rect[1] * 100}%`,
-                        width: `${widget.rect[2] * 100}%`,
-                        height: `${widget.rect[3] * 100}%`,
-                      }}
-                      title={`Drag ${widget.label} zone to re-test quietness`}
                     >
-                      {widget.kind === "clock" ? (
-                        <span className="font-display text-[clamp(14px,3vw,34px)] font-light tracking-tight text-white/85 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
-                          23:18
-                        </span>
-                      ) : null}
-                      <span className="font-mono-tabular rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] tracking-wider text-white/90 uppercase">
-                        {widget.label} · drag
-                      </span>
-                    </div>
+                      {STUDIO_OS_LABELS[opt.id]}
+                    </button>
                   );
                 })}
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main Studio Projection Area */}
+      <div
+        ref={stageRef}
+        className={`relative z-10 flex w-full items-center justify-center overflow-hidden ${
+          activeItem
+            ? "h-[44dvh] min-h-[250px] max-h-[420px] shrink-0 lg:h-auto lg:min-h-[320px] lg:max-h-none lg:flex-1"
+            : "min-h-[380px] shrink-0 px-4 py-6 sm:px-8 sm:py-10 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+        }`}
+      >
+        {/* Case 1: Active Wallpaper Ready on Cinema Stage */}
+        {activeItem && activeImage ? (
+          <div
+            ref={frameRef}
+            className="wr-studio-frame relative overflow-hidden rounded-[14px] bg-black sm:rounded-[16px]"
+            style={{ width: frameBox.width, height: frameBox.height }}
+          >
+            {/* Layer 1: Live WebGL2 Graded Canvas (or Canvas2D Fallback) + Optional Clipped Blur */}
+            <canvas
+              key={webglFailed ? "studio-canvas-2d" : "studio-canvas-webgl2"}
+              ref={canvasRef}
+              className="block h-full w-full"
+              style={gradedCanvasStyle}
+            />
+
+            {/* Vignette fallback overlay when WebGL2 is unavailable */}
+            {webglFailed && studio.vignette > 0.01 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background: `radial-gradient(ellipse 75% 75% at 50% 50%, transparent 34%, rgba(0, 0, 0, ${(
+                    studio.vignette * 0.78
+                  ).toFixed(3)}) 100%)`,
+                }}
+              />
             )}
 
-            {/* Before / After Interactive Split Curtain */}
+            {/* Layer 2: Razor-Sharp Pure Original Left Half (when blur > 0 or Canvas2D fallback in Split mode) */}
+            {needsBeforeOverlay && (
+              <canvas
+                ref={beforeCanvasRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 block h-full w-full"
+                style={{
+                  width: frameBox.width,
+                  height: frameBox.height,
+                  clipPath: `inset(0 ${((1 - splitPos) * 100).toFixed(3)}% 0 0)`,
+                }}
+              />
+            )}
+
+            {/* Real OS Preview Chrome Overlay (macOS / Windows / Linux / Phone Lockscreen) */}
+            {mockupOn && <DesktopMockupOverlay os={mockupOs} />}
+
+            {/* Interactive Glowing Before / After Split Wipe Curtain */}
             {compareSplit && (
               <>
                 <div
-                  className="pointer-events-none absolute top-2.5 left-2.5 rounded-[3px] border border-white/15 bg-black/75 px-1.5 py-0.5 font-mono-tabular text-[10px] tracking-wider text-white/80 uppercase"
+                  className={`pointer-events-none absolute left-3 z-20 rounded-full border border-white/20 bg-black/55 px-2.5 py-0.5 text-[10.5px] font-medium tracking-wide text-white/95 backdrop-blur-md transition-[top] duration-200 ${splitBadgeTopClass}`}
                 >
                   Original
                 </div>
                 <div
-                  className="pointer-events-none absolute bottom-2.5 right-2.5 rounded-[3px] border border-[var(--accent)]/40 bg-black/75 px-1.5 py-0.5 font-mono-tabular text-[10px] tracking-wider text-[var(--accent)] uppercase"
+                  className={`pointer-events-none absolute right-3 z-20 rounded-full border border-white/25 bg-black/55 px-2.5 py-0.5 text-[10.5px] font-medium tracking-wide text-white/95 backdrop-blur-md transition-[top] duration-200 ${splitBadgeTopClass}`}
                 >
-                  {harmonize.preset === "off" || (harmonize.strength <= 0.001 && !harmonize.oledBlack)
-                    ? "LUT Off"
-                    : "OKLab LUT"}
+                  {hasVisualGrade ? "Edited" : "Studio"}
                 </div>
+
                 <div
                   role="slider"
                   aria-label="Before and after split position"
@@ -568,129 +888,288 @@ export function LightTableCanvas({
                   tabIndex={0}
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
                     setDraggingSplit(true);
+                    updateSplitFromClientX(e.clientX);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "ArrowLeft") setSplitPos((p) => Math.max(0.04, p - 0.03));
-                    if (e.key === "ArrowRight") setSplitPos((p) => Math.min(0.96, p + 0.03));
+                    if (e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      setSplitPos((p) => Math.max(0.04, p - 0.03));
+                    } else if (e.key === "ArrowRight") {
+                      e.preventDefault();
+                      setSplitPos((p) => Math.min(0.96, p + 0.03));
+                    } else if (e.key === "Home") {
+                      e.preventDefault();
+                      setSplitPos(0.04);
+                    } else if (e.key === "End") {
+                      e.preventDefault();
+                      setSplitPos(0.96);
+                    }
                   }}
-                  className="touch-none absolute inset-y-0 z-10 w-5 -translate-x-1/2 cursor-ew-resize"
+                  className="group touch-none absolute inset-y-0 z-20 w-8 -translate-x-1/2 cursor-ew-resize focus:outline-none"
                   style={{ left: `${splitPos * 100}%` }}
                 >
-                  <div className="mx-auto h-full w-[1.5px] bg-[var(--accent)] shadow-[0_0_8px_rgba(0,0,0,0.9)]" />
-                  <div className="absolute top-1/2 left-1/2 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--accent)] bg-black/90 text-[var(--accent)] shadow-lg">
-                    <Eye className="h-3.5 w-3.5" />
+                  {/* Luminous hairline divider */}
+                  <div className="mx-auto h-full w-[1.5px] bg-white/85 shadow-[0_0_12px_rgba(255,255,255,0.55),0_0_3px_rgba(0,0,0,0.9)]" />
+                  {/* Tactile circular drag handle */}
+                  <div
+                    data-dragging={draggingSplit ? "true" : "false"}
+                    className="wr-studio-split-handle absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-white group-hover:scale-105 group-focus-visible:ring-2 group-focus-visible:ring-[var(--accent-brass)]"
+                  >
+                    <ChevronsLeftRight className="h-4 w-4" strokeWidth={2} />
                   </div>
                 </div>
               </>
             )}
 
-            {/* Analyzing subtle badge */}
-            {activeItem.analyzing && (
-              <div className="pointer-events-none absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/85 px-2 py-1 text-[11px] text-[var(--ink-secondary)]">
-                <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
-                <span>Running perceptual audit…</span>
+            {/* Subtle loading pill when switching remote wallpaper while viewing another */}
+            {loadingRemote && (
+              <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex items-center gap-1.5 rounded-full border border-white/20 bg-black/65 px-3 py-1 text-[11px] font-medium text-white/95 backdrop-blur-md">
+                <Loader2 className="h-3 w-3 animate-spin text-[var(--accent-brass)]" />
+                <span>Loading wallpaper…</span>
               </div>
             )}
           </div>
-        ) : (
-          <div className="flex max-w-sm flex-col items-center gap-3 rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel)]/85 p-8 text-center">
-            <Upload className="h-7 w-7 text-[var(--accent)]" />
+        ) : activeItem && !activeImage ? (
+          /* Case 2: Wallpaper Selected, Decoding / Error State */
+          <div className="wr-glass-dock wr-gallery-fade-in flex max-w-sm flex-col items-center gap-3 rounded-[22px] px-7 py-8 text-center">
+            {activeItem.error ? (
+              <>
+                <p className="font-display text-base font-medium text-[var(--ink-primary)]">
+                  Unable to decode image
+                </p>
+                <p className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                  {activeItem.error}
+                </p>
+                <button
+                  type="button"
+                  onClick={openFilePicker}
+                  className="wr-cta-shine wr-press mt-1 inline-flex items-center gap-2 rounded-full bg-[var(--cta-bg)] px-4 py-2 text-[12.5px] font-medium text-[var(--cta-ink)]"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Choose another file</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="wr-glass-pill flex h-11 w-11 items-center justify-center rounded-full">
+                  <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-brass)]" />
+                </div>
+                <div className="space-y-1">
+                  <p className="font-display text-base font-medium text-[var(--ink-primary)]">
+                    Preparing studio canvas…
+                  </p>
+                  <p className="text-[12px] text-[var(--ink-secondary)]">
+                    Decoding full-resolution wallpaper locally
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        ) : loadingRemote ? (
+          /* Case 3: Fetching Selected Wallpaper From Discover / Saved */
+          <div className="wr-glass-dock wr-gallery-fade-in flex max-w-sm flex-col items-center gap-3 rounded-[22px] px-7 py-8 text-center">
+            <div className="wr-glass-pill flex h-11 w-11 items-center justify-center rounded-full">
+              <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-brass)]" />
+            </div>
             <div className="space-y-1">
-              <p className="font-display text-sm font-medium text-[var(--ink-primary)]">
-                Drop 1 or 50 wallpapers onto the light table
+              <p className="font-display text-base font-medium text-[var(--ink-primary)]">
+                Opening in Darkroom…
               </p>
-              <p className="text-xs text-[var(--ink-muted)]">
-                Or press <kbd className="rounded border border-[var(--border-strong)] px-1 font-mono-tabular">Ctrl+V</kbd> to paste from clipboard. Everything scores locally in your browser.
+              <p className="text-[12px] text-[var(--ink-secondary)]">
+                Fetching original high-resolution artwork
               </p>
             </div>
           </div>
-        )}
-
-        {/* Drag-over high-contrast optical border */}
-        {dragOver && (
-          <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-[6px] border-2 border-dashed border-[var(--accent)] bg-black/70 backdrop-blur-[2px]">
-            <div className="flex items-center gap-2 rounded-[4px] border border-[var(--accent)]/60 bg-[var(--bg-panel)] px-4 py-2 text-sm font-medium text-[var(--accent)]">
-              <Upload className="h-4 w-4" />
-              <span>Drop wallpapers to audit & rank</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Contact-Sheet Filmstrip (Batch Queue Ranked by Score) */}
-      <div className="flex h-[92px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3 py-2">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files && e.target.files.length > 0) {
-              onUploadFiles(e.target.files);
-              e.target.value = "";
-            }
-          }}
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="flex h-[68px] w-[94px] shrink-0 flex-col items-center justify-center gap-1 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--ink-muted)] transition-colors hover:border-[var(--accent)]/70 hover:text-[var(--accent)]"
-          title="Add one or multiple wallpapers to rank"
-        >
-          <Plus className="h-4 w-4" />
-          <span className="text-[10px] font-medium">Add / Batch</span>
-        </button>
-
-        {sortedItems.map((item) => {
-          const isActive = item.id === activeItem?.id;
-          const score = item.report?.totalScore;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectItem(item.id)}
-              className={`group relative h-[68px] w-[120px] shrink-0 overflow-hidden rounded-[4px] border bg-black text-left transition-all ${
-                isActive
-                  ? "border-[var(--accent)] ring-1 ring-[var(--accent)]/60"
-                  : "border-[var(--border-hairline)] opacity-80 hover:border-[var(--border-strong)] hover:opacity-100"
+        ) : (
+          /* Case 4: Inviting Flagship Studio Empty State (Zero Fake Procedural Placeholders) */
+          <div className="wr-glass-dock wr-gallery-fade-in relative z-10 w-full max-w-[660px] rounded-[24px] p-5 sm:p-8">
+            <div
+              className={`flex flex-col items-center rounded-[18px] border border-dashed px-5 py-7 text-center transition-colors sm:px-8 sm:py-9 ${
+                dragOver
+                  ? "border-[var(--accent-brass)] bg-[var(--accent-brass-dim)]"
+                  : "border-[var(--border-visible)] bg-[var(--bg-recessed)]/55"
               }`}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={item.thumbUrl || item.objectUrl}
-                alt={item.name}
-                className="h-full w-full object-cover"
-              />
-              <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-1.5 pt-3 pb-1">
-                <span className="truncate text-[10px] text-white/90">
-                  {item.name}
-                </span>
-                {item.analyzing ? (
-                  <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-[var(--accent)]" />
-                ) : score !== undefined ? (
-                  <span
-                    className={`font-mono-tabular shrink-0 text-[10px] font-semibold ${scoreColorClass(score)}`}
-                  >
-                    {score.toFixed(0)}
-                  </span>
-                ) : null}
+              <div className="wr-glass-pill mb-4 flex h-12 w-12 items-center justify-center rounded-full text-[var(--ink-primary)]">
+                <Aperture
+                  className="h-5 w-5 text-[var(--accent-brass)]"
+                  strokeWidth={1.6}
+                />
               </div>
-              {item.pinned && (
-                <span className="absolute top-1 left-1 rounded-[2px] bg-black/80 px-1 text-[8px] font-semibold tracking-wider text-[var(--ok)] uppercase">
-                  PIN
-                </span>
-              )}
-              {item.report?.rejected && (
-                <span className="absolute top-1 right-1 rounded-[2px] bg-[var(--danger)]/90 px-1 text-[8px] font-semibold tracking-wider text-white uppercase">
-                  LOW
-                </span>
-              )}
-            </button>
-          );
-        })}
+
+              <h2 className="font-display text-xl font-medium tracking-tight text-[var(--ink-primary)] sm:text-[24px]">
+                Drop a 4K wallpaper here
+              </h2>
+
+              <p className="mt-2 max-w-[420px] text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+                Refine tone, icon dim, lockscreen blur, OLED blacks, and exact
+                device crops locally in your browser — or press{" "}
+                <kbd className="font-mono-tabular rounded-[5px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--ink-primary)]">
+                  Ctrl+V
+                </kbd>{" "}
+                to paste.
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={openFilePicker}
+                  className="wr-cta-shine wr-press inline-flex items-center gap-2 rounded-full bg-[var(--cta-bg)] px-5 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] shadow-sm"
+                >
+                  <Upload className="h-3.5 w-3.5" strokeWidth={1.9} />
+                  <span>Choose from device</span>
+                </button>
+
+                {visibleSavedPins.length === 0 && onBrowseDiscover && (
+                  <button
+                    type="button"
+                    onClick={onBrowseDiscover}
+                    className="wr-glass-pill wr-press inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[13px] font-medium text-[var(--ink-primary)]"
+                  >
+                    <Compass className="h-3.5 w-3.5 opacity-80" strokeWidth={1.75} />
+                    <span>Browse Discover</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Quick-Load Strip From Saved Collection */}
+            {visibleSavedPins.length > 0 && (
+              <div className="mt-6 border-t border-[var(--border-subtle)] pt-5">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium tracking-wide text-[var(--ink-secondary)]">
+                    From your Saved
+                  </span>
+                  {onBrowseDiscover && (
+                    <button
+                      type="button"
+                      onClick={onBrowseDiscover}
+                      className="wr-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    >
+                      <Compass className="h-3 w-3" />
+                      <span>Browse Discover</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {visibleSavedPins.map((pin) => {
+                    const thumbSrc =
+                      normalizeDisplayThumbUrl(pin.thumbUrl || pin.remoteUrl, {
+                        provider: pin.provider,
+                        width: pin.width,
+                        height: pin.height,
+                      }) ||
+                      pin.thumbUrl ||
+                      pin.remoteUrl;
+
+                    return (
+                      <button
+                        key={pin.uid}
+                        type="button"
+                        onClick={() => onSelectSavedPin?.(pin)}
+                        className="group wr-press relative aspect-[16/10] w-full overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--card-bg)] text-left transition-all hover:border-[var(--border-visible)] hover:shadow-md"
+                        title={`Edit ${pin.name} in Darkroom`}
+                      >
+                        {thumbSrc ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={thumbSrc}
+                            alt={pin.name}
+                            loading="lazy"
+                            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.05]"
+                          />
+                        ) : null}
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-2 pt-5 pb-1.5 opacity-90 transition-opacity group-hover:opacity-100">
+                          <span className="block truncate text-[10.5px] font-medium text-white/95">
+                            {pin.name}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Quiet Floating Bottom Filmstrip (Shown Only When Multiple Photos Are Open) */}
+      {items.length > 1 && (
+        <div className="relative z-20 flex w-full shrink-0 justify-center px-3 pt-1 pb-3 sm:px-5 sm:pb-4">
+          <div className="wr-glass-dock flex max-w-full items-center gap-2 overflow-x-auto scrollbar-none rounded-[16px] p-1.5">
+            <button
+              type="button"
+              onClick={openFilePicker}
+              aria-label="Add another wallpaper"
+              title="Add another wallpaper"
+              className="wr-press flex h-12 w-12 shrink-0 items-center justify-center rounded-[10px] border border-dashed border-[var(--border-visible)] bg-[var(--bg-recessed)]/65 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-brass)]/70 hover:text-[var(--ink-primary)]"
+            >
+              <Plus className="h-4 w-4" strokeWidth={1.85} />
+            </button>
+
+            {items.map((item) => {
+              const isActive = item.id === activeItem?.id;
+              return (
+                <div key={item.id} className="group relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onSelectItem(item.id)}
+                    aria-current={isActive ? "true" : undefined}
+                    title={item.name}
+                    className={`wr-press relative block h-12 w-[78px] overflow-hidden rounded-[10px] border bg-[var(--card-bg)] transition-all ${
+                      isActive
+                        ? "border-[var(--ink-primary)] opacity-100 ring-1 ring-[var(--ink-primary)]/45 shadow-md"
+                        : "border-[var(--border-subtle)] opacity-75 hover:border-[var(--border-visible)] hover:opacity-100"
+                    }`}
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={item.thumbUrl || item.objectUrl}
+                      alt={item.name}
+                      className="h-full w-full object-cover"
+                    />
+                    {item.pinned && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1 left-1 h-1.5 w-1.5 rounded-full bg-[var(--ok)] shadow-[0_0_6px_rgba(0,0,0,0.9)]"
+                      />
+                    )}
+                  </button>
+
+                  {onRemoveItem && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveItem(item.id);
+                      }}
+                      aria-label={`Remove ${item.name} from studio`}
+                      title="Remove from studio"
+                      className="wr-press-sm absolute -top-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-white/25 bg-black/80 text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <X className="h-2.5 w-2.5" strokeWidth={2.2} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Drag-Over High-Contrast Studio Drop Overlay */}
+      {dragOver && (
+        <div className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-[20px] border-2 border-dashed border-[var(--accent-brass)] bg-[var(--bg-glass)] backdrop-blur-md">
+          <div className="wr-glass-dock flex items-center gap-2.5 rounded-full px-5 py-2.5 text-[13px] font-medium text-[var(--ink-primary)]">
+            <Upload className="h-4 w-4 text-[var(--accent-brass)]" />
+            <span>Drop wallpaper to open in Darkroom</span>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

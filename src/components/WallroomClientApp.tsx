@@ -37,7 +37,14 @@ import {
 } from "@/lib/discovery/clientCache";
 import { getQuickMoodCollections } from "@/lib/discovery/collections";
 import { fetchImageBlobDirectOrProxy } from "@/lib/directCors";
-import { GRADE_PRESETS, getLayoutById } from "@/lib/layouts";
+import {
+  DEFAULT_STUDIO_ADJUSTMENTS,
+  buildStudioExportFilename,
+  computeStudioExportCropRect,
+  type StudioAdjustments,
+  type StudioCropPresetId,
+} from "@/lib/darkroomStudio";
+import { GRADE_PRESETS } from "@/lib/layouts";
 import { getLearningSummary } from "@/lib/learning/engine";
 import {
   commitWallroomHistory,
@@ -49,8 +56,11 @@ import {
   type WallroomRouteState,
 } from "@/lib/navigationHistory";
 import { buildOklabLut } from "@/lib/oklab";
-import { extractThemeFromScreenshot, getThemeById } from "@/lib/palettes";
-import { SAMPLE_ARTWORKS, renderSampleToBlob } from "@/lib/sampleArtwork";
+import {
+  CURATED_THEMES,
+  extractThemeFromScreenshot,
+  getThemeById,
+} from "@/lib/palettes";
 import {
   blockEntry,
   isEntryBlocked,
@@ -60,24 +70,17 @@ import {
   savePin,
   unblockEntry,
 } from "@/lib/storage";
-import { exportGradedPng8Bit } from "@/lib/webglLut";
-import {
-  analyzeImageInWorker,
-  exportPng16BitInWorker,
-  recomputeLayoutInWorker,
-} from "@/lib/workerClient";
+import { exportStudioImage } from "@/lib/webglLut";
 import type {
   BlocklistState,
   DiscoveryCandidate,
   ExplicitFeedbackReason,
   HarmonizeSettings,
-  HeatmapMode,
-  LayoutPreset,
   MediaProfile,
   PinnedRecord,
+  Polarity,
   StudioItem,
   ThemePaletteSpec,
-  WidgetZone,
 } from "@/lib/types";
 
 interface DecodedCacheEntry {
@@ -100,7 +103,17 @@ interface ToastState {
 }
 
 const LUT_GRID_SIZE = 33;
-const MAX_DECODED_LRU = 3;
+const MAX_DECODED_LRU = 5;
+
+function decodeImageElement(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Failed to decode image"));
+    img.src = url;
+  });
+}
 
 function decodeBlobToImageAndRgba(url: string): Promise<DecodedCacheEntry> {
   return new Promise((resolve, reject) => {
@@ -627,24 +640,24 @@ export function WallroomClientApp() {
     []
   );
 
-  // Optional Darkroom state (moved cleanly to the back)
+  // Flagship Darkroom Studio state (pure untouched original on open)
   const [theme, setTheme] = useState<ThemePaletteSpec>(() =>
-    getThemeById("oled-continuum")
+    getThemeById("catppuccin-mocha")
   );
-  const [layout, setLayout] = useState<LayoutPreset>(() =>
-    getLayoutById("hyprland-top")
-  );
-  const [showOverlay, setShowOverlay] = useState(true);
-  const [heatmapMode, setHeatmapMode] = useState<HeatmapMode>("none");
   const [harmonize, setHarmonize] = useState<HarmonizeSettings>(() => ({
-    preset: "whisper",
-    strength: GRADE_PRESETS.whisper.strength,
-    preserveLuminance: GRADE_PRESETS.whisper.preserveLuminance,
-    protectHighlights: GRADE_PRESETS.whisper.protectHighlights,
-    oledBlack: true,
+    preset: "off",
+    strength: 0,
+    preserveLuminance: GRADE_PRESETS.balanced.preserveLuminance,
+    protectHighlights: GRADE_PRESETS.balanced.protectHighlights,
+    oledBlack: false,
     dither: true,
     chromaScale: 1.0,
   }));
+  const [studioAdjustments, setStudioAdjustments] = useState<StudioAdjustments>(
+    DEFAULT_STUDIO_ADJUSTMENTS
+  );
+  const [cropPreset, setCropPreset] = useState<StudioCropPresetId>("original");
+  const [loadingDarkroomRemote, setLoadingDarkroomRemote] = useState(false);
 
   const [items, setItems] = useState<StudioItem[]>([]);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
@@ -656,25 +669,25 @@ export function WallroomClientApp() {
     dhashes: [],
     entries: [],
   });
-  const [exporting8, setExporting8] = useState(false);
-  const [exporting16, setExporting16] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"png" | "jpeg" | null>(
+    null
+  );
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  const decodedCacheRef = useRef<Map<string, DecodedCacheEntry>>(new Map());
+  const decodedImageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
-  const samplesBootedRef = useRef(false);
 
-  // Strict 3-entry LRU cache for heavy Darkroom decoded RGBA buffers
-  const setDecodedLru = useCallback((id: string, entry: DecodedCacheEntry) => {
-    const map = decodedCacheRef.current;
+  // Bounded LRU cache for decoded Darkroom HTMLImageElements
+  const setDecodedImageLru = useCallback((id: string, img: HTMLImageElement) => {
+    const map = decodedImageCacheRef.current;
     if (map.has(id)) {
       map.delete(id);
     } else if (map.size >= MAX_DECODED_LRU) {
       const oldest = map.keys().next().value;
       if (oldest !== undefined) map.delete(oldest);
     }
-    map.set(id, entry);
+    map.set(id, img);
   }, []);
 
   const showToast = useCallback(
@@ -740,10 +753,7 @@ export function WallroomClientApp() {
 
   const lutData = useMemo(() => {
     if (activeTab !== "darkroom") return null;
-    if (
-      harmonize.preset === "off" ||
-      (harmonize.strength <= 0.001 && !harmonize.oledBlack)
-    ) {
+    if (harmonize.preset === "off" || harmonize.strength <= 0.001) {
       return null;
     }
     return buildOklabLut(theme.palette, {
@@ -751,7 +761,7 @@ export function WallroomClientApp() {
       strength: harmonize.strength,
       preserveLuminance: harmonize.preserveLuminance,
       protectHighlights: harmonize.protectHighlights,
-      oledBlack: harmonize.oledBlack,
+      oledBlack: false,
       chromaScale: harmonize.chromaScale,
       linearBlend: true,
     });
@@ -790,234 +800,88 @@ export function WallroomClientApp() {
       return;
     }
     let cancelled = false;
-    const cached = decodedCacheRef.current.get(activeItem.id);
+    const cached = decodedImageCacheRef.current.get(activeItem.id);
     if (cached) {
-      setActiveImage(cached.img);
+      setActiveImage(cached);
     } else if (activeItem.objectUrl) {
-      void decodeBlobToImageAndRgba(activeItem.objectUrl)
-        .then((decoded) => {
+      void decodeImageElement(activeItem.objectUrl)
+        .then((img) => {
           if (cancelled) return;
-          setDecodedLru(activeItem.id, decoded);
-          setActiveImage(decoded.img);
+          setDecodedImageLru(activeItem.id, img);
+          setActiveImage(img);
         })
         .catch(() => {});
     }
     return () => {
       cancelled = true;
     };
-  }, [activeItem, setDecodedLru]);
-
-  const analyzeItemById = useCallback(
-    async (
-      itemId: string,
-      decoded: DecodedCacheEntry,
-      fileSize: number,
-      mimeType: string,
-      targetTheme: ThemePaletteSpec,
-      targetLayout: LayoutPreset
-    ) => {
-      setItems((prev) =>
-        prev.map((it) => (it.id === itemId ? { ...it, analyzing: true } : it))
-      );
-      try {
-        const report = await analyzeImageInWorker(
-          {
-            rgba: decoded.rgba,
-            width: decoded.width,
-            height: decoded.height,
-            fileSize,
-            mimeType,
-          },
-          targetTheme,
-          targetLayout,
-          { allowSub4k: true, computeGradedProjection: true }
-        );
-        setItems((prev) =>
-          prev.map((it) =>
-            it.id === itemId ? { ...it, report, analyzing: false } : it
-          )
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Audit failed";
-        setItems((prev) =>
-          prev.map((it) =>
-            it.id === itemId ? { ...it, analyzing: false, error: msg } : it
-          )
-        );
-      }
-    },
-    []
-  );
-
-  // Lazy-boot sample artworks ONLY if user opens Darkroom with no items loaded
-  useEffect(() => {
-    if (activeTab !== "darkroom" || samplesBootedRef.current || items.length > 0) {
-      return;
-    }
-    samplesBootedRef.current = true;
-    let cancelled = false;
-    async function bootSamples() {
-      for (let i = 0; i < SAMPLE_ARTWORKS.length; i++) {
-        const meta = SAMPLE_ARTWORKS[i];
-        try {
-          const { blob, name } = await renderSampleToBlob(meta.id);
-          if (cancelled) return;
-          const objectUrl = URL.createObjectURL(blob);
-          objectUrlsRef.current.add(objectUrl);
-          const decoded = await decodeBlobToImageAndRgba(objectUrl);
-          if (cancelled) return;
-
-          const id = `sample-${meta.id}`;
-          setDecodedLru(id, decoded);
-
-          const item: StudioItem = {
-            id,
-            uid: id,
-            name,
-            source: "sample",
-            provider: "sample",
-            objectUrl,
-            thumbUrl: objectUrl,
-            fileSize: blob.size,
-            mimeType: blob.type || "image/png",
-            analyzing: true,
-          };
-
-          setItems((prev) => {
-            if (prev.some((p) => p.id === id)) return prev;
-            return [...prev, item];
-          });
-          if (i === 0) {
-            setActiveItemId((curr) => curr ?? id);
-            setActiveImage((curr) => curr ?? decoded.img);
-          }
-
-          void analyzeItemById(
-            id,
-            decoded,
-            blob.size,
-            blob.type || "image/png",
-            theme,
-            layout
-          );
-        } catch {
-          // ignore
-        }
-      }
-    }
-    void bootSamples();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, analyzeItemById, items.length, layout, setDecodedLru, theme]);
-
-  // Re-audit Darkroom items when theme changes
-  const prevThemeSigRef = useRef<string>("");
-  useEffect(() => {
-    const sig = `${theme.id}:${theme.polarity}:${theme.oledBlack}:${theme.palette.join(",")}`;
-    if (!prevThemeSigRef.current) {
-      prevThemeSigRef.current = sig;
-      return;
-    }
-    if (prevThemeSigRef.current === sig) return;
-    prevThemeSigRef.current = sig;
-
-    for (const item of items) {
-      const decoded = decodedCacheRef.current.get(item.id);
-      if (decoded) {
-        void analyzeItemById(
-          item.id,
-          decoded,
-          item.fileSize,
-          item.mimeType,
-          theme,
-          layout
-        );
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme]);
-
-  const layoutTimerRef = useRef<number | null>(null);
-  const scheduleLayoutRecompute = useCallback(
-    (nextLayout: LayoutPreset) => {
-      if (layoutTimerRef.current !== null) {
-        window.clearTimeout(layoutTimerRef.current);
-      }
-      layoutTimerRef.current = window.setTimeout(() => {
-        if (!activeItem) return;
-        const decoded = decodedCacheRef.current.get(activeItem.id);
-        if (!decoded) return;
-        void recomputeLayoutInWorker(
-          decoded.rgba,
-          decoded.width,
-          decoded.height,
-          nextLayout
-        ).then(({ widgetQuietScore, barLegibility }) => {
-          setItems((prev) =>
-            prev.map((it) => {
-              if (it.id !== activeItem.id || !it.report) return it;
-              const totalScore = Number(
-                Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    0.42 * it.report.qualityScore +
-                      0.44 * it.report.conformityScore +
-                      0.14 * barLegibility
-                  )
-                ).toFixed(1)
-              );
-              return {
-                ...it,
-                report: {
-                  ...it.report,
-                  widgetQuietScore,
-                  barLegibility,
-                  totalScore,
-                },
-              };
-            })
-          );
-        });
-      }, 60);
-    },
-    [activeItem]
-  );
-
-  const handleSelectLayoutPreset = useCallback(
-    (layoutId: string) => {
-      const next = getLayoutById(layoutId);
-      setLayout(next);
-      scheduleLayoutRecompute(next);
-    },
-    [scheduleLayoutRecompute]
-  );
-
-  const handleUpdateWidgets = useCallback(
-    (widgets: WidgetZone[]) => {
-      setLayout((prev) => {
-        const next = { ...prev, widgets };
-        scheduleLayoutRecompute(next);
-        return next;
-      });
-    },
-    [scheduleLayoutRecompute]
-  );
-
-  const handleResetLayout = useCallback(() => {
-    const fresh = getLayoutById(layout.id);
-    setLayout(fresh);
-    scheduleLayoutRecompute(fresh);
-  }, [layout.id, scheduleLayoutRecompute]);
+  }, [activeItem, setDecodedImageLru]);
 
   const handleSelectTheme = useCallback((nextTheme: ThemePaletteSpec) => {
     setTheme(nextTheme);
+    setHarmonize((prev) => {
+      const wasOff = prev.preset === "off" || prev.strength <= 0.001;
+      if (!wasOff) return prev;
+      return {
+        ...prev,
+        preset: "balanced",
+        strength: 0.32,
+        preserveLuminance: nextTheme.preserveLuminance,
+        protectHighlights: nextTheme.protectHighlights,
+        oledBlack: false,
+      };
+    });
+  }, []);
+
+  const handleSetThemePolarity = useCallback((nextPolarity: Polarity) => {
+    setTheme((prev) => {
+      if (prev.polarity === nextPolarity) return prev;
+      if (prev.group !== "custom") {
+        if (prev.id === "catppuccin-mocha" && nextPolarity === "light") {
+          return getThemeById("catppuccin-latte");
+        }
+        if (prev.id === "catppuccin-latte" && nextPolarity === "dark") {
+          return getThemeById("catppuccin-mocha");
+        }
+        const match = CURATED_THEMES.find((t) => t.polarity === nextPolarity);
+        if (match) return match;
+      }
+      return {
+        ...prev,
+        polarity: nextPolarity,
+        lumaRange: nextPolarity === "light" ? [0.54, 0.94] : [0.06, 0.48],
+      };
+    });
+  }, []);
+
+  const handleResetDarkroom = useCallback(() => {
+    setStudioAdjustments(DEFAULT_STUDIO_ADJUSTMENTS);
     setHarmonize((prev) => ({
       ...prev,
-      oledBlack: nextTheme.oledBlack,
+      preset: "off",
+      strength: 0,
+      oledBlack: false,
     }));
+    setCropPreset("original");
   }, []);
+
+  const handleBrowseDiscoverFromDarkroom = useCallback(() => {
+    navigateToAppTab("curate", "push");
+  }, [navigateToAppTab]);
+
+  const handleRemoveDarkroomItem = useCallback(
+    (id: string) => {
+      decodedImageCacheRef.current.delete(id);
+      setItems((prev) => {
+        const remaining = prev.filter((it) => it.id !== id);
+        if (activeItemId === id) {
+          setActiveItemId(remaining[0]?.id ?? null);
+        }
+        return remaining;
+      });
+    },
+    [activeItemId]
+  );
 
   const handleUploadFiles = useCallback(
     async (fileList: FileList | File[], sourceKind: "upload" | "paste" = "upload") => {
@@ -1028,7 +892,7 @@ export function WallroomClientApp() {
 
       navigateToAppTab("darkroom");
       let firstNewId: string | null = null;
-      let firstDecoded: DecodedCacheEntry | null = null;
+      let firstImg: HTMLImageElement | null = null;
       let firstLoadedName = "";
       let loadedCount = 0;
 
@@ -1036,9 +900,9 @@ export function WallroomClientApp() {
         const objectUrl = URL.createObjectURL(file);
         objectUrlsRef.current.add(objectUrl);
         try {
-          const decoded = await decodeBlobToImageAndRgba(objectUrl);
+          const img = await decodeImageElement(objectUrl);
           const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          setDecodedLru(id, decoded);
+          setDecodedImageLru(id, img);
 
           const item: StudioItem = {
             id,
@@ -1050,34 +914,25 @@ export function WallroomClientApp() {
             thumbUrl: objectUrl,
             fileSize: file.size,
             mimeType: file.type || "image/png",
-            analyzing: true,
+            analyzing: false,
           };
 
           setItems((prev) => [item, ...prev]);
           loadedCount++;
           if (!firstNewId) {
             firstNewId = id;
-            firstDecoded = decoded;
+            firstImg = img;
             firstLoadedName = item.name;
           }
-
-          void analyzeItemById(
-            id,
-            decoded,
-            file.size,
-            file.type || "image/png",
-            theme,
-            layout
-          );
         } catch {
           URL.revokeObjectURL(objectUrl);
           objectUrlsRef.current.delete(objectUrl);
         }
       }
 
-      if (firstNewId && firstDecoded) {
+      if (firstNewId && firstImg) {
         setActiveItemId(firstNewId);
-        setActiveImage(firstDecoded.img);
+        setActiveImage(firstImg);
         showToast(
           loadedCount > 1
             ? `Loaded ${loadedCount} wallpapers into Darkroom`
@@ -1085,7 +940,7 @@ export function WallroomClientApp() {
         );
       }
     },
-    [analyzeItemById, layout, navigateToAppTab, setDecodedLru, showToast, theme]
+    [navigateToAppTab, setDecodedImageLru, showToast]
   );
 
   // Scoped Ctrl+V paste listener ONLY when actively in Darkroom (never hijacks Curator!)
@@ -1156,6 +1011,7 @@ export function WallroomClientApp() {
       },
       cachedBlob?: Blob
     ) => {
+      setLoadingDarkroomRemote(true);
       try {
         let blob = cachedBlob;
         if (!blob) {
@@ -1164,10 +1020,10 @@ export function WallroomClientApp() {
 
         const objectUrl = URL.createObjectURL(blob);
         objectUrlsRef.current.add(objectUrl);
-        const decoded = await decodeBlobToImageAndRgba(objectUrl);
+        const img = await decodeImageElement(objectUrl);
 
         const id = `disc-${cand.uid}`;
-        setDecodedLru(id, decoded);
+        setDecodedImageLru(id, img);
 
         const isPinned = pins.some((p) => p.uid === cand.uid);
         const item: StudioItem = {
@@ -1188,23 +1044,14 @@ export function WallroomClientApp() {
           sourceUrl: cand.sourceUrl,
           artistSourceUrl: cand.artistSourceUrl,
           downloadLocation: cand.downloadLocation,
-          analyzing: true,
+          analyzing: false,
           pinned: isPinned,
         };
 
         setItems((prev) => [item, ...prev.filter((p) => p.id !== id)]);
         setActiveItemId(id);
-        setActiveImage(decoded.img);
+        setActiveImage(img);
         navigateToAppTab("darkroom");
-
-        void analyzeItemById(
-          id,
-          decoded,
-          blob.size,
-          blob.type || "image/jpeg",
-          theme,
-          layout
-        );
       } catch (err) {
         const curr = getCurrentHistoryRoute();
         if (curr?.wp) {
@@ -1234,9 +1081,36 @@ export function WallroomClientApp() {
             ? `Failed to open in Darkroom: ${err.message}`
             : "Failed to open in Darkroom"
         );
+      } finally {
+        setLoadingDarkroomRemote(false);
       }
     },
-    [analyzeItemById, layout, navigateToAppTab, pins, setDecodedLru, showToast, theme]
+    [navigateToAppTab, pins, setDecodedImageLru, showToast]
+  );
+
+  const handleSelectSavedPinInDarkroom = useCallback(
+    (pin: PinnedRecord) => {
+      if (!pin.remoteUrl) {
+        showToast("Original remote image unavailable for this saved item");
+        return;
+      }
+      void loadRemoteIntoDarkroom({
+        uid: pin.uid,
+        name: pin.name,
+        url: pin.remoteUrl,
+        thumbUrl: pin.thumbUrl,
+        provider:
+          (pin.provider as DiscoveryCandidate["provider"]) || "wallhaven",
+        license: pin.license,
+        licenseUrl: pin.licenseUrl,
+        attribution: pin.attribution,
+        authorUrl: pin.authorUrl,
+        sourceUrl: pin.sourceUrl,
+        artistSourceUrl: pin.artistSourceUrl,
+        downloadLocation: pin.downloadLocation,
+      });
+    },
+    [loadRemoteIntoDarkroom, showToast]
   );
 
   const handleTogglePinItem = useCallback(
@@ -1266,8 +1140,12 @@ export function WallroomClientApp() {
           license: item.license,
           licenseUrl: item.licenseUrl,
           downloadLocation: item.downloadLocation,
-          width: item.report?.width,
-          height: item.report?.height,
+          width:
+            decodedImageCacheRef.current.get(item.id)?.naturalWidth ??
+            item.report?.width,
+          height:
+            decodedImageCacheRef.current.get(item.id)?.naturalHeight ??
+            item.report?.height,
           totalScore: item.report?.totalScore,
           savedAt: Date.now(),
         };
@@ -1326,40 +1204,6 @@ export function WallroomClientApp() {
       showToast(`Saved ${cand.title}`);
     },
     [pinnedUidSet, showToast]
-  );
-
-  const handleBlockItem = useCallback(
-    async (item: StudioItem) => {
-      const dhash = item.report?.dhash || "";
-      const nextBl = await blockEntry({
-        uid: item.uid,
-        dhash,
-        title: item.name,
-        thumbUrl: item.thumbUrl,
-        reason: "not_my_taste",
-      });
-      setBlocklist(nextBl);
-      decodedCacheRef.current.delete(item.id);
-      const removed = item;
-      setItems((prev) => {
-        const remaining = prev.filter((it) => it.id !== item.id);
-        if (activeItemId === item.id) {
-          setActiveItemId(remaining[0]?.id ?? null);
-        }
-        return remaining;
-      });
-      showToast(`Hidden ${item.name}`, {
-        undoLabel: "Undo",
-        onUndo: () => {
-          void unblockEntry({ uid: removed.uid, dhash }).then((restored) => {
-            setBlocklist(restored);
-            setItems((prev) => [removed, ...prev]);
-            setActiveItemId(removed.id);
-          });
-        },
-      });
-    },
-    [activeItemId, showToast]
   );
 
   // Hide-First, Categorize-Optional Toast (1-click reason upgrades!)
@@ -1655,60 +1499,59 @@ export function WallroomClientApp() {
     [showToast]
   );
 
-  // Darkroom Exports
-  const handleExport8Bit = useCallback(async () => {
-    if (!activeItem) return;
-    const decoded = decodedCacheRef.current.get(activeItem.id);
-    if (!decoded) return;
-    setExporting8(true);
-    try {
-      fireUnsplashDownloadTrack(activeItem.downloadLocation);
-      const blob = await exportGradedPng8Bit(
-        decoded.img,
-        decoded.width,
-        decoded.height,
-        lutData,
-        LUT_GRID_SIZE,
-        { dither: harmonize.dither, oledBlack: harmonize.oledBlack }
-      );
-      const stem = activeItem.name.replace(/\.[^.]+$/, "");
-      const suffix = lutData ? `--${theme.id}` : "";
-      triggerDownload(blob, `${stem}${suffix}.png`);
-      showToast(`Exported 8-bit PNG (${decoded.width}×${decoded.height})`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "8-bit export failed");
-    } finally {
-      setExporting8(false);
-    }
-  }, [activeItem, harmonize.dither, harmonize.oledBlack, lutData, showToast, theme.id]);
-
-  const handleExport16Bit = useCallback(async () => {
-    if (!activeItem) return;
-    const decoded = decodedCacheRef.current.get(activeItem.id);
-    if (!decoded) return;
-    setExporting16(true);
-    try {
-      fireUnsplashDownloadTrack(activeItem.downloadLocation);
-      const effSettings: HarmonizeSettings =
-        harmonize.preset === "off"
-          ? { ...harmonize, strength: 0, oledBlack: false }
-          : harmonize;
-      const blob = await exportPng16BitInWorker(
-        decoded.rgba,
-        decoded.width,
-        decoded.height,
-        theme.palette,
-        effSettings
-      );
-      const stem = activeItem.name.replace(/\.[^.]+$/, "");
-      triggerDownload(blob, `${stem}--${theme.id}-16bit.png`);
-      showToast(`Exported lossless 16-bit RGB PNG (${decoded.width}×${decoded.height})`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "16-bit export failed");
-    } finally {
-      setExporting16(false);
-    }
-  }, [activeItem, harmonize, showToast, theme.id, theme.palette]);
+  // Flagship Darkroom Studio Exports (Cropped + Studio-Graded PNG / JPEG)
+  const handleExportStudio = useCallback(
+    async (format: "png" | "jpeg") => {
+      if (!activeItem || exportingFormat !== null) return;
+      const img =
+        decodedImageCacheRef.current.get(activeItem.id) ?? activeImage;
+      if (!img) return;
+      setExportingFormat(format);
+      try {
+        fireUnsplashDownloadTrack(activeItem.downloadLocation);
+        const blob = await exportStudioImage(img, lutData, LUT_GRID_SIZE, {
+          studio: studioAdjustments,
+          dither: harmonize.dither,
+          oledBlack: studioAdjustments.oledBlack || harmonize.oledBlack,
+          cropPreset,
+          format,
+          quality: format === "jpeg" ? 0.93 : undefined,
+        });
+        const ext = format === "jpeg" ? "jpg" : "png";
+        const filename = buildStudioExportFilename(
+          activeItem.name,
+          cropPreset,
+          ext
+        );
+        const rect = computeStudioExportCropRect(
+          img.naturalWidth,
+          img.naturalHeight,
+          cropPreset
+        );
+        triggerDownload(blob, filename);
+        showToast(
+          `Exported ${format.toUpperCase()} (${rect.cw}×${rect.ch})`
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : `${format.toUpperCase()} export failed`
+        );
+      } finally {
+        setExportingFormat(null);
+      }
+    },
+    [
+      activeImage,
+      activeItem,
+      cropPreset,
+      exportingFormat,
+      harmonize.dither,
+      harmonize.oledBlack,
+      lutData,
+      showToast,
+      studioAdjustments,
+    ]
+  );
 
   return (
     <div className="relative flex h-[100dvh] flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -1838,56 +1681,47 @@ export function WallroomClientApp() {
         />
       )}
 
-      {/* Optional Darkroom / Designer (Moved to the back) */}
+      {/* Flagship Darkroom Studio */}
       {activeTab === "darkroom" && (
-        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row lg:overflow-hidden">
+        <main className="flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row lg:overflow-hidden">
           <LightTableCanvas
             items={visibleItems}
             activeItem={activeItem}
             activeImage={activeImage}
+            savedPins={pins}
+            loadingRemote={loadingDarkroomRemote}
             lutData={lutData}
             lutGridSize={LUT_GRID_SIZE}
             harmonize={harmonize}
-            layout={layout}
-            showOverlay={showOverlay}
-            onToggleOverlay={() => setShowOverlay((v) => !v)}
-            onSelectLayoutPreset={handleSelectLayoutPreset}
-            onUpdateWidgets={handleUpdateWidgets}
-            onResetLayout={handleResetLayout}
-            heatmapMode={heatmapMode}
-            onHeatmapModeChange={setHeatmapMode}
+            studio={studioAdjustments}
+            cropPreset={cropPreset}
+            onCropPresetChange={setCropPreset}
+            onSelectSavedPin={handleSelectSavedPinInDarkroom}
+            onBrowseDiscover={handleBrowseDiscoverFromDarkroom}
+            onResetAll={handleResetDarkroom}
             onSelectItem={setActiveItemId}
             onUploadFiles={(files) => void handleUploadFiles(files, "upload")}
             onTogglePin={(it) => void handleTogglePinItem(it)}
-            onBlockItem={(it) => void handleBlockItem(it)}
+            onRemoveItem={handleRemoveDarkroomItem}
           />
 
           <InspectorRail
             activeItem={activeItem}
-            report={activeItem?.report ?? null}
-            analyzing={Boolean(activeItem?.analyzing)}
+            activeImage={activeImage}
             theme={theme}
-            layout={layout}
             harmonize={harmonize}
-            exporting8={exporting8}
-            exporting16={exporting16}
+            studio={studioAdjustments}
+            cropPreset={cropPreset}
+            exportingFormat={exportingFormat}
+            onStudioChange={setStudioAdjustments}
+            onCropPresetChange={setCropPreset}
+            onResetAll={handleResetDarkroom}
             onSelectTheme={handleSelectTheme}
-            onTogglePolarity={() =>
-              setTheme((prev) => ({
-                ...prev,
-                polarity: prev.polarity === "dark" ? "light" : "dark",
-                lumaRange: prev.polarity === "dark" ? [0.54, 0.94] : [0.06, 0.48],
-              }))
-            }
-            onToggleThemeOled={() => {
-              const nextOled = !theme.oledBlack;
-              setTheme((prev) => ({ ...prev, oledBlack: nextOled }));
-              setHarmonize((h) => ({ ...h, oledBlack: nextOled }));
-            }}
+            onSetPolarity={handleSetThemePolarity}
             onExtractScreenshot={(file) => void handleExtractScreenshot(file)}
             onHarmonizeChange={setHarmonize}
-            onExport8Bit={() => void handleExport8Bit()}
-            onExport16Bit={() => void handleExport16Bit()}
+            onExportPng={() => void handleExportStudio("png")}
+            onExportJpeg={() => void handleExportStudio("jpeg")}
           />
         </main>
       )}

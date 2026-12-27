@@ -1,59 +1,100 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Camera,
   Check,
-  Copy,
+  ChevronDown,
   Download,
   ExternalLink,
   Loader2,
+  Moon,
   Palette,
-  Sliders,
-  Sparkles,
+  RotateCcw,
+  Slash,
+  SlidersHorizontal,
+  Sun,
 } from "lucide-react";
-import { GRADE_PRESETS } from "@/lib/layouts";
 import {
-  CURATED_THEMES,
-  generateOklchTheme,
-  parseHexPaletteInput,
-} from "@/lib/palettes";
+  DEFAULT_STUDIO_ADJUSTMENTS,
+  STUDIO_CROP_PRESETS,
+  STUDIO_LOOKS,
+  clampStudioAdjustments,
+  isNeutralStudioAdjustments,
+  type StudioAdjustments,
+  type StudioCropPresetId,
+  type StudioLookPreset,
+} from "@/lib/darkroomStudio";
+import { CURATED_THEMES, parseHexPaletteInput } from "@/lib/palettes";
 import type {
-  GradePresetId,
   HarmonizeSettings,
-  HarmonyRule,
-  LayoutPreset,
-  QualityReport,
+  Polarity,
   StudioItem,
-  SurfaceArchetype,
   ThemePaletteSpec,
 } from "@/lib/types";
 
-interface InspectorRailProps {
+export interface InspectorRailProps {
   activeItem: StudioItem | null;
-  report: QualityReport | null;
-  analyzing: boolean;
+  activeImage: HTMLImageElement | null;
   theme: ThemePaletteSpec;
-  layout: LayoutPreset;
   harmonize: HarmonizeSettings;
-  exporting8: boolean;
-  exporting16: boolean;
+  studio: StudioAdjustments;
+  cropPreset: StudioCropPresetId;
+  exportingFormat: "png" | "jpeg" | null;
+  onStudioChange: (next: StudioAdjustments) => void;
+  onCropPresetChange: (crop: StudioCropPresetId) => void;
+  onResetAll: () => void;
   onSelectTheme: (theme: ThemePaletteSpec) => void;
-  onTogglePolarity: () => void;
-  onToggleThemeOled: () => void;
+  onSetPolarity: (polarity: Polarity) => void;
   onExtractScreenshot: (file: File) => void;
   onHarmonizeChange: (next: HarmonizeSettings) => void;
-  onExport8Bit: () => void;
-  onExport16Bit: () => void;
+  onExportPng: () => void;
+  onExportJpeg: () => void;
 }
 
-type PaletteSubTab = "presets" | "oklch" | "paste" | "screenshot";
+type StudioRailTab = "adjust" | "theme";
 
 const UNSPLASH_HOME_URL =
   "https://unsplash.com/?utm_source=wallroom&utm_medium=referral";
 const PEXELS_HOME_URL = "https://www.pexels.com";
 const CMA_CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/";
+
+function formatFileSize(bytes?: number): string | null {
+  if (!bytes || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function formatSignedInt(value: number): string {
+  const rounded = Math.round(value * 100);
+  if (rounded === 0) return "0";
+  return rounded > 0 ? `+${rounded}` : `${rounded}`;
+}
+
+function formatBlurPx(value: number): string {
+  if (value <= 0.01) return "0px";
+  return `${Number.isInteger(value) ? value : value.toFixed(1)}px`;
+}
+
+function matchesStudioLook(
+  studio: StudioAdjustments,
+  look: StudioLookPreset
+): boolean {
+  const target = clampStudioAdjustments(look.adjustments);
+  const eps = 0.005;
+  return (
+    Math.abs(studio.exposure - target.exposure) < eps &&
+    Math.abs(studio.contrast - target.contrast) < eps &&
+    Math.abs(studio.saturation - target.saturation) < eps &&
+    Math.abs(studio.dim - target.dim) < eps &&
+    Math.abs(studio.vignette - target.vignette) < eps &&
+    Math.abs(studio.blur - target.blur) < 0.05 &&
+    Math.abs(studio.grain - target.grain) < eps &&
+    studio.oledBlack === target.oledBlack
+  );
+}
 
 function ensureUnsplashUtm(url?: string): string | undefined {
   if (!url) return undefined;
@@ -117,7 +158,11 @@ function hasStudioAttribution(item: StudioItem | null): boolean {
     item.provider === "pexels" ||
     item.provider === "wikimedia" ||
     item.provider === "cleveland" ||
+    item.provider === "esa" ||
     item.provider === "nasa" ||
+    item.provider === "blenderartists" ||
+    item.provider === "pixabay" ||
+    item.provider === "flickr" ||
     item.provider === "konachan" ||
     item.provider === "wallhaven"
   );
@@ -125,7 +170,7 @@ function hasStudioAttribution(item: StudioItem | null): boolean {
 
 function renderStudioAttribution(item: StudioItem): React.ReactNode {
   const linkClass =
-    "text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-[2.5px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-white/50";
+    "text-[var(--ink-secondary)] underline decoration-[var(--border-visible)] underline-offset-[2.5px] transition-colors hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]";
   const authorName = item.attribution?.trim();
 
   switch (item.provider) {
@@ -302,6 +347,33 @@ function renderStudioAttribution(item: StudioItem): React.ReactNode {
       return joinWithMidDot(parts);
     }
 
+    case "esa": {
+      const credit = authorName || "ESA / ESO";
+      return joinWithMidDot([
+        <span key="credit">
+          Credit <span className="text-[var(--ink-secondary)]">{credit}</span>
+        </span>,
+        <a
+          key="ccby"
+          href={item.licenseUrl || "https://creativecommons.org/licenses/by/4.0/"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          CC BY 4.0
+        </a>,
+        <a
+          key="esa-src"
+          href={item.sourceUrl || "https://esawebb.org"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Archive
+        </a>,
+      ]);
+    }
+
     case "nasa": {
       const courtesyLabel = authorName
         ? /\bnasa\b/i.test(authorName)
@@ -310,7 +382,7 @@ function renderStudioAttribution(item: StudioItem): React.ReactNode {
         : "NASA";
       return joinWithMidDot([
         <span key="courtesy">
-          Image courtesy of{" "}
+          Courtesy of{" "}
           <span className="text-[var(--ink-secondary)]">{courtesyLabel}</span>
         </span>,
         <a
@@ -323,6 +395,125 @@ function renderStudioAttribution(item: StudioItem): React.ReactNode {
           NASA Library
         </a>,
       ]);
+    }
+
+    case "blenderartists": {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          <span key="artist">
+            3D render by{" "}
+            {item.authorUrl ? (
+              <a
+                href={item.authorUrl}
+                target="_blank"
+                rel="noopener"
+                className={linkClass}
+              >
+                {authorName}
+              </a>
+            ) : (
+              <span className="text-[var(--ink-secondary)]">{authorName}</span>
+            )}
+          </span>
+        );
+      }
+      parts.push(
+        <a
+          key="ba-src"
+          href={item.sourceUrl || "https://blenderartists.org"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Blender Artists
+        </a>
+      );
+      return joinWithMidDot(parts);
+    }
+
+    case "pixabay": {
+      return joinWithMidDot([
+        <span key="pxb-author">
+          {authorName ? (
+            <>
+              By <span className="text-[var(--ink-secondary)]">{authorName}</span>{" "}
+              on{" "}
+            </>
+          ) : (
+            "Image on "
+          )}
+          <a
+            href={item.sourceUrl || "https://pixabay.com"}
+            target="_blank"
+            rel="noopener"
+            className={linkClass}
+          >
+            Pixabay
+          </a>
+        </span>,
+        <a
+          key="pxb-lic"
+          href={item.licenseUrl || "https://pixabay.com/service/license-summary/"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Pixabay License
+        </a>,
+      ]);
+    }
+
+    case "flickr": {
+      const parts: React.ReactNode[] = [];
+      if (authorName) {
+        parts.push(
+          <span key="flk-author">
+            Photo by{" "}
+            {item.authorUrl ? (
+              <a
+                href={item.authorUrl}
+                target="_blank"
+                rel="noopener"
+                className={linkClass}
+              >
+                {authorName}
+              </a>
+            ) : (
+              <span className="text-[var(--ink-secondary)]">{authorName}</span>
+            )}
+          </span>
+        );
+      }
+      if (item.license || item.licenseUrl) {
+        parts.push(
+          item.licenseUrl ? (
+            <a
+              key="flk-lic"
+              href={item.licenseUrl}
+              target="_blank"
+              rel="noopener"
+              className={linkClass}
+            >
+              {item.license || "License"}
+            </a>
+          ) : (
+            <span key="flk-lic">{item.license}</span>
+          )
+        );
+      }
+      parts.push(
+        <a
+          key="flk-src"
+          href={item.sourceUrl || "https://www.flickr.com"}
+          target="_blank"
+          rel="noopener"
+          className={linkClass}
+        >
+          Flickr
+        </a>
+      );
+      return joinWithMidDot(parts);
     }
 
     case "konachan":
@@ -345,8 +536,7 @@ function renderStudioAttribution(item: StudioItem): React.ReactNode {
       if (authorName) {
         parts.push(
           <span key="uploader">
-            Uploaded by{" "}
-            <span className="text-[var(--ink-secondary)]">{authorName}</span>
+            By <span className="text-[var(--ink-secondary)]">{authorName}</span>
           </span>
         );
       }
@@ -411,119 +601,223 @@ function renderStudioAttribution(item: StudioItem): React.ReactNode {
   }
 }
 
-function meterTone(score: number): string {
-  if (score >= 80) return "bg-[var(--ok)]";
-  if (score >= 65) return "bg-[var(--warn)]";
-  return "bg-[var(--danger)]";
-}
-
-function scoreTextTone(score: number): string {
-  if (score >= 80) return "text-[var(--ok)]";
-  if (score >= 65) return "text-[var(--warn)]";
-  return "text-[var(--danger)]";
-}
-
-function MetricBar({
-  label,
-  value,
-  detail,
-}: {
+interface StudioSliderProps {
+  id: string;
   label: string;
   value: number;
-  detail?: string;
-}) {
-  const clamped = Math.max(0, Math.min(100, value));
+  min: number;
+  max: number;
+  step: number;
+  defaultValue?: number;
+  displayValue: string;
+  hint?: string;
+  onChange: (next: number) => void;
+}
+
+function StudioSlider({
+  id,
+  label,
+  value,
+  min,
+  max,
+  step,
+  defaultValue = 0,
+  displayValue,
+  hint,
+  onChange,
+}: StudioSliderProps) {
+  const isModified = Math.abs(value - defaultValue) > 0.001;
+  const reset = () => onChange(defaultValue);
+
+  const span = max - min || 1;
+  const pct = Math.max(0, Math.min(100, ((value - min) / span) * 100));
+  const zeroPct = Math.max(0, Math.min(100, ((defaultValue - min) / span) * 100));
+  const fillLo = Math.min(zeroPct, pct);
+  const fillHi = Math.max(zeroPct, pct);
+  const sliderBg =
+    fillHi - fillLo > 0.2
+      ? `linear-gradient(to right, var(--studio-slider-track) 0%, var(--studio-slider-track) ${fillLo.toFixed(1)}%, var(--accent-brass) ${fillLo.toFixed(1)}%, var(--accent-brass) ${fillHi.toFixed(1)}%, var(--studio-slider-track) ${fillHi.toFixed(1)}%, var(--studio-slider-track) 100%)`
+      : "var(--studio-slider-track)";
+
   return (
-    <div className="space-y-1">
-      <div className="flex items-baseline justify-between gap-2 text-[11px]">
-        <span className="text-[var(--ink-secondary)]">{label}</span>
-        <div className="flex items-baseline gap-1.5">
-          {detail && (
-            <span className="font-mono-tabular text-[10px] text-[var(--ink-muted)]">
-              {detail}
-            </span>
-          )}
-          <span className={`font-mono-tabular font-semibold ${scoreTextTone(clamped)}`}>
-            {clamped.toFixed(1)}
-          </span>
-        </div>
+    <div className="space-y-1.5" title={hint}>
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor={id}
+          onDoubleClick={reset}
+          className="cursor-pointer select-none text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+          title="Double-click to reset"
+        >
+          {label}
+        </label>
+        <button
+          type="button"
+          onDoubleClick={reset}
+          onClick={() => {
+            if (isModified) reset();
+          }}
+          className={`font-mono-tabular rounded px-1 py-0.5 text-[11px] transition-colors ${
+            isModified
+              ? "bg-[var(--accent-brass-dim)] font-semibold text-[var(--accent-brass)]"
+              : "text-[var(--ink-muted)]"
+          }`}
+          title={isModified ? "Click or double-click to reset" : "Double-click slider to reset"}
+        >
+          {displayValue}
+        </button>
       </div>
-      <div className="h-1 w-full overflow-hidden rounded-[2px] bg-[var(--bg-recessed)]">
-        <div
-          className={`h-full transition-all duration-200 ${meterTone(clamped)}`}
-          style={{ width: `${clamped}%` }}
-        />
-      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        onDoubleClick={reset}
+        className="wr-studio-slider w-full"
+        style={{ "--slider-bg": sliderBg } as React.CSSProperties}
+        aria-label={label}
+      />
     </div>
   );
 }
 
-const HARMONY_OPTIONS: Array<{ id: HarmonyRule; label: string }> = [
-  { id: "warm-cool", label: "Warm–Cool" },
-  { id: "split-complementary", label: "Split Comp." },
-  { id: "complementary", label: "Complementary" },
-  { id: "analogous", label: "Analogous" },
-  { id: "monochrome-dot", label: "Mono + Dot" },
-];
+interface ToggleSwitchProps {
+  checked: boolean;
+  onToggle: () => void;
+  label: string;
+  ariaLabel?: string;
+}
 
-const SURFACE_OPTIONS: Array<{ id: SurfaceArchetype; label: string }> = [
-  { id: "oled-void", label: "OLED Void" },
-  { id: "matte-dark", label: "Matte Dark" },
-  { id: "warm-espresso", label: "Warm Espresso" },
-  { id: "cool-slate", label: "Cool Slate" },
-  { id: "warm-paper", label: "Warm Paper" },
-  { id: "gallery-white", label: "Gallery White" },
-];
+function ToggleSwitch({
+  checked,
+  onToggle,
+  label,
+  ariaLabel,
+}: ToggleSwitchProps) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel || label}
+      onClick={onToggle}
+      className={`relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+        checked
+          ? "border-[var(--ok)]/60 bg-[var(--ok)]"
+          : "border-[var(--border-visible)] bg-[var(--bg-surface-hover)]"
+      }`}
+    >
+      <span
+        className={`pointer-events-none block h-[16px] w-[16px] rounded-full shadow-sm transition-transform duration-200 ${
+          checked
+            ? "translate-x-[18px] bg-white"
+            : "translate-x-[2px] bg-[var(--ink-secondary)]"
+        }`}
+      />
+    </button>
+  );
+}
 
 export function InspectorRail({
   activeItem,
-  report,
-  analyzing,
+  activeImage,
   theme,
-  layout,
   harmonize,
-  exporting8,
-  exporting16,
+  studio,
+  cropPreset,
+  exportingFormat,
+  onStudioChange,
+  onCropPresetChange,
+  onResetAll,
   onSelectTheme,
-  onTogglePolarity,
-  onToggleThemeOled,
+  onSetPolarity,
   onExtractScreenshot,
   onHarmonizeChange,
-  onExport8Bit,
-  onExport16Bit,
+  onExportPng,
+  onExportJpeg,
 }: InspectorRailProps) {
-  const [paletteTab, setPaletteTab] = useState<PaletteSubTab>("presets");
-  const [seedHex, setSeedHex] = useState("#6775e4");
-  const [harmony, setHarmony] = useState<HarmonyRule>("warm-cool");
-  const [surface, setSurface] = useState<SurfaceArchetype>("matte-dark");
+  const [activeTab, setActiveTab] = useState<StudioRailTab>("adjust");
+  const [hexOpen, setHexOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  const [copiedHex, setCopiedHex] = useState<string | null>(null);
+  const [screenshotDragOver, setScreenshotDragOver] = useState(false);
   const screenshotInputRef = useRef<HTMLInputElement>(null);
 
-  const applyGradePreset = (presetId: Exclude<GradePresetId, "custom">) => {
-    const p = GRADE_PRESETS[presetId];
+  const isThemeMatchActive =
+    harmonize.preset !== "off" && harmonize.strength > 0.001;
+  const hasStudioEdits = !isNeutralStudioAdjustments(studio);
+  const hasActiveChanges =
+    hasStudioEdits || isThemeMatchActive || cropPreset !== "original";
+
+  const activeLookId = useMemo(
+    () => STUDIO_LOOKS.find((look) => matchesStudioLook(studio, look))?.id ?? null,
+    [studio]
+  );
+
+  const imgWidth = activeImage?.naturalWidth || activeItem?.report?.width || 0;
+  const imgHeight = activeImage?.naturalHeight || activeItem?.report?.height || 0;
+  const formattedSize = formatFileSize(activeItem?.fileSize);
+
+  const specsLabel = useMemo(() => {
+    if (!activeItem) return "Drop a wallpaper or pick from Saved";
+    const parts: string[] = [];
+    if (imgWidth > 0 && imgHeight > 0) {
+      parts.push(`${imgWidth} × ${imgHeight}`);
+    }
+    if (formattedSize) {
+      parts.push(formattedSize);
+    }
+    return parts.join(" · ") || "Ready to export";
+  }, [activeItem, formattedSize, imgHeight, imgWidth]);
+
+  const parsedPastePreview = useMemo(
+    () => (pasteText.trim() ? parseHexPaletteInput(pasteText) : []),
+    [pasteText]
+  );
+
+  const protectHighlightsOn = harmonize.protectHighlights >= 0.5;
+  const isExporting = exportingFormat !== null;
+
+  const updateStudio = (patch: Partial<StudioAdjustments>) => {
+    onStudioChange(clampStudioAdjustments({ ...studio, ...patch }));
+  };
+
+  const handleApplyLook = (look: StudioLookPreset) => {
+    if (look.id === "original") {
+      onStudioChange(DEFAULT_STUDIO_ADJUSTMENTS);
+      return;
+    }
+    onStudioChange(clampStudioAdjustments(look.adjustments));
+  };
+
+  const handleDisableThemeMatch = () => {
     onHarmonizeChange({
       ...harmonize,
-      preset: presetId,
-      strength: p.strength,
-      preserveLuminance: p.preserveLuminance,
-      protectHighlights: p.protectHighlights,
-      ...(presetId === "off" ? { oledBlack: false } : {}),
+      preset: "off",
+      strength: 0,
+      oledBlack: false,
     });
   };
 
-  const applyOklchSeed = (
-    nextSeed = seedHex,
-    nextHarmony = harmony,
-    nextSurface = surface
-  ) => {
-    const generated = generateOklchTheme({
-      seedHex: nextSeed,
-      harmony: nextHarmony,
-      surface: nextSurface,
-      name: `OKLCH ${nextSeed.toUpperCase()}`,
+  const handleStrengthChange = (nextStrength: number) => {
+    const clamped = Math.max(0, Math.min(0.75, nextStrength));
+    if (clamped <= 0.001) {
+      handleDisableThemeMatch();
+      return;
+    }
+    onHarmonizeChange({
+      ...harmonize,
+      preset: "custom",
+      strength: clamped,
     });
-    onSelectTheme(generated);
+  };
+
+  const handleToggleProtectHighlights = () => {
+    onHarmonizeChange({
+      ...harmonize,
+      protectHighlights: protectHighlightsOn ? 0.15 : 0.78,
+    });
   };
 
   const handleApplyPastedHex = () => {
@@ -531,695 +825,631 @@ export function InspectorRail({
     if (colors.length < 2) return;
     onSelectTheme({
       ...theme,
-      id: `custom-paste-${Date.now()}`,
+      id: `custom-hex-${Date.now()}`,
       name: `Custom (${colors.length} colors)`,
       group: "custom",
-      tagline: "Imported from custom hex / config snippet",
+      tagline: "Custom hex palette",
       palette: colors.slice(0, 9),
     });
   };
 
-  const handleCopyHex = (hex: string) => {
-    navigator.clipboard?.writeText(hex).catch(() => {});
-    setCopiedHex(hex);
-    setTimeout(() => setCopiedHex(null), 1200);
+  const handleScreenshotDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setScreenshotDragOver(false);
+    const file = Array.from(e.dataTransfer.files).find((f) =>
+      f.type.startsWith("image/")
+    );
+    if (file) {
+      onExtractScreenshot(file);
+    }
   };
 
-  const parsedPastePreview = pasteText.trim()
-    ? parseHexPaletteInput(pasteText)
-    : [];
-
   return (
-    <aside className="flex w-full shrink-0 flex-col divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] bg-[var(--bg-panel)] lg:h-full lg:w-[356px] lg:overflow-y-auto lg:border-t-0 lg:border-l">
-      {/* 1. PERCEPTUAL REPORT CARD */}
-      <div className="space-y-3 p-3.5">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="font-mono-tabular text-[10px] tracking-wider text-[var(--ink-muted)] uppercase">
-              Perceptual Audit
-            </div>
-            <div className="mt-0.5 flex items-baseline gap-2">
-              {analyzing && !report ? (
-                <span className="flex items-center gap-1.5 text-sm text-[var(--ink-secondary)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                  Scoring…
-                </span>
-              ) : report ? (
-                <>
-                  <span
-                    className={`font-display text-3xl leading-none font-semibold tracking-tight ${scoreTextTone(
-                      report.totalScore
-                    )}`}
-                  >
-                    {report.totalScore.toFixed(1)}
-                  </span>
-                  <span className="font-mono-tabular text-xs text-[var(--ink-muted)]">
-                    / 100
-                  </span>
-                </>
-              ) : (
-                <span className="font-display text-2xl text-[var(--ink-muted)]">—</span>
-              )}
-            </div>
+    <aside
+      aria-label="Wallpaper Studio Controls"
+      className="wr-lightbox-rail flex w-full shrink-0 flex-col border-t border-[var(--border-subtle)] text-[var(--ink-primary)] lg:h-full lg:w-[360px] lg:overflow-hidden lg:border-t-0 lg:border-l"
+    >
+      {/* 1. COMPACT STUDIO HEADER + 2-TAB SEGMENTED SWITCHER */}
+      <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 pt-3.5 pb-3">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+              {activeItem ? activeItem.name : "Studio"}
+            </h2>
+            <p className="font-mono-tabular mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+              {specsLabel}
+            </p>
           </div>
 
-          {report && (
-            <div className="flex flex-wrap justify-end gap-1">
-              {report.badges.map((badge) => (
-                <span
-                  key={badge}
-                  className={`font-mono-tabular rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
-                    badge === "Exact Match" || badge === "OLED Black" || badge === "5K+" || badge === "4K"
-                      ? "border-[var(--ok)]/40 bg-[var(--ok-dim)] text-[var(--ok)]"
-                      : badge === "Gradeable"
-                        ? "border-[var(--accent)]/40 bg-[var(--accent-dim)] text-[var(--accent)]"
-                        : "border-[var(--border-strong)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)]"
-                  }`}
-                >
-                  {badge}
-                </span>
-              ))}
-            </div>
+          {hasActiveChanges && (
+            <button
+              type="button"
+              onClick={onResetAll}
+              className="wr-press wr-glass-pill inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              title="Reset all studio adjustments, theme match, and crop"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Reset</span>
+            </button>
           )}
         </div>
 
-        {report?.rejected && report.rejectReason && (
-          <div className="flex items-start gap-2 rounded-[4px] border border-[var(--danger)]/40 bg-[var(--danger-dim)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{report.rejectReason}</span>
-          </div>
-        )}
+        {/* Clean 2-Tab Segmented Switcher */}
+        <div
+          role="tablist"
+          aria-label="Studio editing mode"
+          className="mt-3 grid grid-cols-2 gap-1 rounded-full border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "adjust"}
+            onClick={() => setActiveTab("adjust")}
+            className={`wr-press flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[12px] font-medium transition-all ${
+              activeTab === "adjust"
+                ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>Adjust</span>
+            {hasStudioEdits && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
+              />
+            )}
+          </button>
 
-        {report && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "theme"}
+            onClick={() => setActiveTab("theme")}
+            className={`wr-press flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[12px] font-medium transition-all ${
+              activeTab === "theme"
+                ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span>Theme Match</span>
+            {isThemeMatchActive && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)]"
+              />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* 2. SCROLLABLE CONTROLS BODY */}
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+        {activeTab === "adjust" ? (
           <>
-            <div className="space-y-2">
-              <MetricBar
-                label="Technical & Sharpness"
-                value={report.qualityScore}
-                detail={`${report.sharpness.toFixed(2)}× · ${Math.round(report.activeTileRatio * 100)}% tiles`}
-              />
-              <MetricBar
-                label="OKLab Palette Fit"
-                value={report.conformityScore}
-                detail={
-                  report.gradedConformity > report.conformityScore + 3
-                    ? `→ ${report.gradedConformity.toFixed(0)} graded`
-                    : `L ${report.meanLuma.toFixed(2)}`
-                }
-              />
-              <MetricBar
-                label={layout.bar ? `${layout.bar.label} Legibility` : "Edge Legibility"}
-                value={report.barLegibility}
-              />
-              <MetricBar
-                label="Widget Safe-Zone Quietness"
-                value={report.widgetQuietScore}
-                detail={
-                  layout.widgets.length > 0
-                    ? `${layout.widgets.length} zone${layout.widgets.length > 1 ? "s" : ""}`
-                    : "no widgets"
-                }
-              />
-            </div>
+            {/* One-Click Visual Looks */}
+            <section aria-label="Visual Looks" className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+                  Looks
+                </span>
+                <span className="text-[10.5px] text-[var(--ink-muted)]">
+                  {activeLookId
+                    ? STUDIO_LOOKS.find((l) => l.id === activeLookId)?.label
+                    : "Custom"}
+                </span>
+              </div>
 
-            {/* QD-OLED & Glare Telemetry Row */}
-            <div className="grid grid-cols-3 gap-1.5 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-2">
-              <div>
-                <div className="text-[9px] tracking-wider text-[var(--ink-muted)] uppercase">
-                  Pure #000
-                </div>
-                <div className="font-mono-tabular text-xs font-medium text-[var(--ink-primary)]">
-                  {report.pureBlackPct.toFixed(1)}%
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] tracking-wider text-[var(--ink-muted)] uppercase">
-                  Band 1–10
-                </div>
-                <div
-                  className={`font-mono-tabular text-xs font-medium ${
-                    report.oledBandingPct >= 8
-                      ? "text-[var(--danger)]"
-                      : report.oledBandingPct >= 3
-                        ? "text-[var(--warn)]"
-                        : "text-[var(--ok)]"
-                  }`}
-                >
-                  {report.oledBandingPct.toFixed(1)}%
-                </div>
-              </div>
-              <div>
-                <div className="text-[9px] tracking-wider text-[var(--ink-muted)] uppercase">
-                  Glare ≥246
-                </div>
-                <div
-                  className={`font-mono-tabular text-xs font-medium ${
-                    report.lightGlarePct >= 15
-                      ? "text-[var(--warn)]"
-                      : "text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {report.lightGlarePct.toFixed(1)}%
-                </div>
-              </div>
-            </div>
-
-            {/* Hygiene notes + Dominant image swatches */}
-            {(report.hygieneNotes.length > 0 || report.dominantHex.length > 0) && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap gap-1">
-                  {report.hygieneNotes.map((note) => {
-                    const isWarn =
-                      note.includes("risk") ||
-                      note.includes("Busy") ||
-                      note.includes("glare");
-                    return (
-                      <span
-                        key={note}
-                        className={`rounded-[3px] px-1.5 py-0.5 text-[10px] ${
-                          isWarn
-                            ? "bg-[var(--danger-dim)] text-[var(--danger)]"
-                            : "bg-[var(--bg-raised)] text-[var(--ink-secondary)]"
-                        }`}
-                      >
-                        {note}
+              <div className="grid grid-cols-2 gap-2">
+                {STUDIO_LOOKS.map((look) => {
+                  const isActive = activeLookId === look.id;
+                  return (
+                    <button
+                      key={look.id}
+                      type="button"
+                      onClick={() => handleApplyLook(look)}
+                      title={look.description}
+                      className={`wr-press group flex flex-col rounded-[12px] border px-3 py-2.5 text-left transition-all ${
+                        isActive
+                          ? "border-[var(--accent-brass)]/75 bg-[var(--accent-brass-dim)] shadow-[0_0_0_1px_var(--accent-brass-dim)]"
+                          : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)]"
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <div className="flex items-center -space-x-1">
+                          {look.swatches.map((hex, idx) => (
+                            <span
+                              key={`${look.id}-sw-${idx}`}
+                              className="h-3.5 w-3.5 rounded-full border border-[var(--border-visible)] shadow-xs"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </div>
+                        {isActive && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brass)]" />
+                        )}
+                      </div>
+                      <span className="mt-2 truncate text-[12px] font-medium text-[var(--ink-primary)]">
+                        {look.label}
                       </span>
-                    );
-                  })}
-                </div>
+                      <span className="mt-0.5 truncate text-[10px] text-[var(--ink-muted)]">
+                        {look.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
-                {report.dominantHex.length > 0 && (
-                  <div className="flex items-center gap-1" title="Extracted dominant OKLab clusters (click to copy)">
-                    {report.dominantHex.map((hx, idx) => (
-                      <button
-                        key={`${hx}-${idx}`}
-                        type="button"
-                        onClick={() => handleCopyHex(hx)}
-                        className="h-3.5 w-3.5 rounded-[2px] border border-white/20 transition-transform hover:scale-110"
-                        style={{ backgroundColor: hx }}
-                        title={`Copy ${hx}`}
-                      />
-                    ))}
+            {/* OLED Pure Black Switch */}
+            <div
+              className={`flex items-center justify-between gap-3 rounded-[12px] border px-3 py-2.5 transition-colors ${
+                studio.oledBlack
+                  ? "border-[var(--ok)]/45 bg-[var(--ok-dim)]"
+                  : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)]"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                  aria-hidden="true"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--border-visible)] bg-black shadow-inner"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-white/80" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    OLED Pure Black
                   </div>
-                )}
+                  <div className="truncate text-[10.5px] text-[var(--ink-muted)]">
+                    True #000000 shadows for OLED panels
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={studio.oledBlack}
+                onToggle={() => updateStudio({ oledBlack: !studio.oledBlack })}
+                label="OLED Pure Black"
+              />
+            </div>
+
+            {/* Everyday Tactile Sliders */}
+            <section aria-label="Adjustments" className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+                  Adjustments
+                </span>
+                <span className="text-[10.5px] text-[var(--ink-muted)]">
+                  Double-click to reset
+                </span>
+              </div>
+
+              <div className="space-y-3.5 rounded-[14px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-3.5 py-3.5">
+                <StudioSlider
+                  id="studio-dim"
+                  label="Icon Dim"
+                  value={studio.dim}
+                  min={0}
+                  max={0.65}
+                  step={0.01}
+                  displayValue={`${Math.round(studio.dim * 100)}%`}
+                  hint="Darkens bright areas so desktop icons stay crisp"
+                  onChange={(dim) => updateStudio({ dim })}
+                />
+
+                <StudioSlider
+                  id="studio-exposure"
+                  label="Exposure"
+                  value={studio.exposure}
+                  min={-1}
+                  max={1}
+                  step={0.01}
+                  displayValue={formatSignedInt(studio.exposure)}
+                  hint="Overall brightness and light balance"
+                  onChange={(exposure) => updateStudio({ exposure })}
+                />
+
+                <StudioSlider
+                  id="studio-contrast"
+                  label="Contrast"
+                  value={studio.contrast}
+                  min={-0.5}
+                  max={0.5}
+                  step={0.01}
+                  displayValue={formatSignedInt(studio.contrast)}
+                  hint="Midtone punch and shadow depth"
+                  onChange={(contrast) => updateStudio({ contrast })}
+                />
+
+                <StudioSlider
+                  id="studio-saturation"
+                  label="Saturation"
+                  value={studio.saturation}
+                  min={-1}
+                  max={1}
+                  step={0.01}
+                  displayValue={formatSignedInt(studio.saturation)}
+                  hint="Color vibrancy (-100 for monochrome)"
+                  onChange={(saturation) => updateStudio({ saturation })}
+                />
+
+                <StudioSlider
+                  id="studio-blur"
+                  label="Lockscreen Blur"
+                  value={studio.blur}
+                  min={0}
+                  max={24}
+                  step={0.5}
+                  displayValue={formatBlurPx(studio.blur)}
+                  hint="Soft atmospheric blur for clean lockscreens and widgets"
+                  onChange={(blur) => updateStudio({ blur })}
+                />
+
+                <StudioSlider
+                  id="studio-vignette"
+                  label="Vignette"
+                  value={studio.vignette}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  displayValue={`${Math.round(studio.vignette * 100)}%`}
+                  hint="Gentle dark framing around screen edges"
+                  onChange={(vignette) => updateStudio({ vignette })}
+                />
+
+                <StudioSlider
+                  id="studio-grain"
+                  label="Film Grain"
+                  value={studio.grain}
+                  min={0}
+                  max={0.35}
+                  step={0.01}
+                  displayValue={`${Math.round(studio.grain * 100)}%`}
+                  hint="Subtle analog texture that smooths sky gradients"
+                  onChange={(grain) => updateStudio({ grain })}
+                />
+              </div>
+            </section>
+          </>
+        ) : (
+          <>
+            {/* Custom Active Palette Banner (when extracted from screenshot or pasted hex) */}
+            {theme.group === "custom" && isThemeMatchActive && (
+              <div className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--accent-brass)]/60 bg-[var(--accent-brass-dim)] px-3 py-2">
+                <div className="min-w-0">
+                  <div className="truncate text-[11.5px] font-semibold text-[var(--ink-primary)]">
+                    {theme.name}
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">
+                    Active desktop match
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {theme.palette.slice(0, 5).map((hx, idx) => (
+                    <span
+                      key={`active-custom-${hx}-${idx}`}
+                      className="h-3.5 w-3.5 rounded-full border border-[var(--border-visible)]"
+                      style={{ backgroundColor: hx }}
+                    />
+                  ))}
+                </div>
               </div>
             )}
+
+            {/* Visual Theme Palette Cards */}
+            <section aria-label="Color Themes" className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[var(--ink-muted)] uppercase">
+                  Color Themes
+                </span>
+                <span className="text-[10.5px] text-[var(--ink-muted)]">
+                  {isThemeMatchActive ? theme.name : "Original"}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {/* Off / Original Card */}
+                <button
+                  type="button"
+                  onClick={handleDisableThemeMatch}
+                  className={`wr-press flex flex-col justify-between rounded-[12px] border px-3 py-2.5 text-left transition-all ${
+                    !isThemeMatchActive
+                      ? "border-[var(--accent-brass)]/75 bg-[var(--accent-brass-dim)] shadow-[0_0_0_1px_var(--accent-brass-dim)]"
+                      : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)]"
+                  }`}
+                >
+                  <div className="flex w-full items-center justify-between gap-1.5">
+                    <span className="truncate text-[11.5px] font-medium text-[var(--ink-primary)]">
+                      Off / Original
+                    </span>
+                    {!isThemeMatchActive && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brass)]" />
+                    )}
+                  </div>
+                  <div className="mt-2 flex items-center gap-1.5 text-[10.5px] text-[var(--ink-muted)]">
+                    <Slash className="h-3 w-3 shrink-0" />
+                    <span className="truncate">Natural colors</span>
+                  </div>
+                </button>
+
+                {CURATED_THEMES.map((t) => {
+                  const selected = isThemeMatchActive && theme.id === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onSelectTheme(t)}
+                      className={`wr-press flex flex-col justify-between rounded-[12px] border px-3 py-2.5 text-left transition-all ${
+                        selected
+                          ? "border-[var(--accent-brass)]/75 bg-[var(--accent-brass-dim)] shadow-[0_0_0_1px_var(--accent-brass-dim)]"
+                          : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)]"
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1.5">
+                        <span className="truncate text-[11.5px] font-medium text-[var(--ink-primary)]">
+                          {t.name}
+                        </span>
+                        {selected && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brass)]" />
+                        )}
+                      </div>
+                      <div className="mt-2 flex items-center gap-1">
+                        {t.palette.slice(0, 5).map((hx, idx) => (
+                          <span
+                            key={`${t.id}-${hx}-${idx}`}
+                            className="h-3.5 w-3.5 rounded-full border border-[var(--border-visible)]"
+                            style={{ backgroundColor: hx }}
+                          />
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Blend Strength + Protect Highlights + Dark/Light Polarity */}
+            <section
+              aria-label="Theme Blend Controls"
+              className="space-y-3.5 rounded-[14px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-3.5 py-3.5"
+            >
+              <StudioSlider
+                id="studio-theme-strength"
+                label="Blend Strength"
+                value={isThemeMatchActive ? Math.min(0.75, harmonize.strength) : 0}
+                min={0}
+                max={0.75}
+                step={0.01}
+                displayValue={`${Math.round(
+                  (isThemeMatchActive ? Math.min(0.75, harmonize.strength) : 0) * 100
+                )}%`}
+                hint="How strongly the wallpaper shifts toward the chosen theme"
+                onChange={handleStrengthChange}
+              />
+
+              <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    Protect Highlights
+                  </div>
+                  <div className="truncate text-[10.5px] text-[var(--ink-muted)]">
+                    Keep clouds &amp; crisp whites natural
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={protectHighlightsOn}
+                  onToggle={handleToggleProtectHighlights}
+                  label="Protect Highlights"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--ink-primary)]">
+                    Match Polarity
+                  </div>
+                  <div className="truncate text-[10.5px] text-[var(--ink-muted)]">
+                    Dark or light desktop palette
+                  </div>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Desktop polarity"
+                  className="grid shrink-0 grid-cols-2 gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-0.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSetPolarity("dark")}
+                    className={`wr-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${
+                      theme.polarity === "dark"
+                        ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <Moon className="h-3 w-3" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetPolarity("light")}
+                    className={`wr-press inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${
+                      theme.polarity === "light"
+                        ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <Sun className="h-3 w-3" />
+                    <span>Light</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Match From Desktop Screenshot Card */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setScreenshotDragOver(true);
+              }}
+              onDragLeave={() => setScreenshotDragOver(false)}
+              onDrop={handleScreenshotDrop}
+              className={`rounded-[14px] border border-dashed p-3.5 text-center transition-all ${
+                screenshotDragOver
+                  ? "border-[var(--accent-brass)] bg-[var(--accent-brass-dim)]"
+                  : "border-[var(--lightbox-rail-control-border-hover)] bg-[var(--lightbox-rail-control-bg)] hover:border-[var(--accent-brass)]/60 hover:bg-[var(--lightbox-rail-control-hover)]"
+              }`}
+            >
+              <input
+                ref={screenshotInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    onExtractScreenshot(file);
+                    e.target.value = "";
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => screenshotInputRef.current?.click()}
+                className="flex w-full flex-col items-center gap-1.5 text-center"
+              >
+                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--accent-brass)] shadow-xs">
+                  <Camera className="h-4 w-4" />
+                </span>
+                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                  Match from Desktop Screenshot
+                </span>
+                <span className="text-[10.5px] text-[var(--ink-muted)]">
+                  Drop a screenshot of your desktop to extract its colors
+                </span>
+              </button>
+            </div>
+
+            {/* Optional Compact Collapsible Custom Hex Palette */}
+            <div className="rounded-[12px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)]">
+              <button
+                type="button"
+                aria-expanded={hexOpen}
+                onClick={() => setHexOpen((v) => !v)}
+                className="flex w-full items-center justify-between px-3 py-2.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                <span>Custom Hex Palette</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-200 ${
+                    hexOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {hexOpen && (
+                <div className="space-y-2.5 border-t border-[var(--border-subtle)] px-3 pt-2.5 pb-3">
+                  <textarea
+                    rows={2}
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    placeholder="#1e1e2e, #89b4fa, #cba6f7, #f5c2e7…"
+                    className="font-mono-tabular w-full resize-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent-brass)] focus:outline-none"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {parsedPastePreview.slice(0, 6).map((hx, idx) => (
+                        <span
+                          key={`paste-${hx}-${idx}`}
+                          className="h-3.5 w-3.5 rounded-full border border-[var(--border-visible)]"
+                          style={{ backgroundColor: hx }}
+                        />
+                      ))}
+                      {parsedPastePreview.length === 0 && (
+                        <span className="text-[10.5px] text-[var(--ink-muted)]">
+                          Paste 2+ hex codes
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={parsedPastePreview.length < 2}
+                      onClick={handleApplyPastedHex}
+                      className="wr-press rounded-full border border-[var(--accent-brass)]/50 bg-[var(--accent-brass-dim)] px-3 py-1 text-[11px] font-medium text-[var(--accent-brass)] disabled:opacity-40"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </>
         )}
       </div>
 
-      {/* 2. THEME PALETTE INPUT */}
-      <div className="space-y-3 p-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span className="font-mono-tabular text-[10px] tracking-wider text-[var(--ink-muted)] uppercase">
-              Target Theme Palette
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={onTogglePolarity}
-              className="rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--ink-secondary)] uppercase hover:text-[var(--ink-primary)]"
-              title="Flip Dark / Light polarity target"
-            >
-              {theme.polarity}
-            </button>
-            <button
-              type="button"
-              onClick={onToggleThemeOled}
-              className={`rounded-[3px] border px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase transition-colors ${
-                theme.oledBlack
-                  ? "border-[var(--oled-mint)]/50 bg-[#22f59e]/10 text-[var(--oled-mint)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
-              }`}
-              title="Toggle QD-OLED pure #000000 target"
-            >
-              OLED
-            </button>
-          </div>
-        </div>
-
-        {/* Active Swatch Strip */}
-        <div className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2 py-1.5">
-          <span className="truncate text-xs font-medium text-[var(--ink-primary)]">
-            {theme.name}
-          </span>
-          <div className="flex items-center gap-1">
-            {theme.palette.map((hx, i) => (
-              <button
-                key={`${hx}-${i}`}
-                type="button"
-                onClick={() => handleCopyHex(hx)}
-                className="relative h-4 w-4 rounded-[2px] border border-white/20 transition-transform hover:scale-110"
-                style={{ backgroundColor: hx }}
-                title={`Copy ${hx}`}
-              >
-                {copiedHex === hx && (
-                  <Check className="h-3 w-3 text-white drop-shadow" />
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Palette Input Sub-Tabs */}
-        <div className="grid grid-cols-4 gap-0.5 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-0.5 text-[10px]">
-          {(
-            [
-              { id: "presets", label: "Presets" },
-              { id: "oklch", label: "OKLCH" },
-              { id: "paste", label: "Paste" },
-              { id: "screenshot", label: "Screen" },
-            ] as Array<{ id: PaletteSubTab; label: string }>
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setPaletteTab(t.id)}
-              className={`rounded-[3px] py-1 font-medium transition-colors ${
-                paletteTab === t.id
-                  ? "bg-[var(--bg-raised)] text-[var(--ink-primary)]"
-                  : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {paletteTab === "presets" && (
-          <div className="grid max-h-[168px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
-            {CURATED_THEMES.map((t) => {
-              const selected = t.id === theme.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onSelectTheme(t)}
-                  className={`flex flex-col gap-1.5 rounded-[4px] border p-2 text-left transition-colors ${
-                    selected
-                      ? "border-[var(--accent)]/80 bg-[var(--accent-dim)]"
-                      : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] hover:border-[var(--border-strong)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
-                      {t.name}
-                    </span>
-                    {t.oledBlack && (
-                      <span className="font-mono-tabular text-[8px] text-[var(--oled-mint)]">
-                        #000
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-0.5">
-                    {t.palette.slice(0, 6).map((hx, idx) => (
-                      <span
-                        key={`${hx}-${idx}`}
-                        className="h-2 flex-1 rounded-[1px] border border-white/10"
-                        style={{ backgroundColor: hx }}
-                      />
-                    ))}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {paletteTab === "oklch" && (
-          <div className="space-y-2.5 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-2.5">
-            <div className="flex items-center gap-2">
-              <input
-                type="color"
-                aria-label="OKLCH seed color"
-                value={seedHex}
-                onChange={(e) => {
-                  setSeedHex(e.target.value);
-                  applyOklchSeed(e.target.value, harmony, surface);
-                }}
-                className="h-7 w-9 cursor-pointer rounded-[3px] border border-[var(--border-strong)] bg-transparent"
-              />
-              <input
-                type="text"
-                value={seedHex}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setSeedHex(v);
-                  if (/^#[0-9a-fA-F]{6}$/.test(v)) {
-                    applyOklchSeed(v, harmony, surface);
-                  }
-                }}
-                className="font-mono-tabular flex-1 rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1 text-xs text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => applyOklchSeed()}
-                className="rounded-[3px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2 py-1 text-[11px] font-medium text-[var(--accent)]"
-              >
-                Build
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <select
-                aria-label="Surface archetype"
-                value={surface}
-                onChange={(e) => {
-                  const next = e.target.value as SurfaceArchetype;
-                  setSurface(next);
-                  applyOklchSeed(seedHex, harmony, next);
-                }}
-                className="rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--ink-secondary)]"
-              >
-                {SURFACE_OPTIONS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Color harmony rule"
-                value={harmony}
-                onChange={(e) => {
-                  const next = e.target.value as HarmonyRule;
-                  setHarmony(next);
-                  applyOklchSeed(seedHex, next, surface);
-                }}
-                className="rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--ink-secondary)]"
-              >
-                {HARMONY_OPTIONS.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        )}
-
-        {paletteTab === "paste" && (
-          <div className="space-y-2 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-2.5">
-            <textarea
-              rows={3}
-              value={pasteText}
-              onChange={(e) => setPasteText(e.target.value)}
-              placeholder="Paste hex codes, CSS vars, Base16 YAML, Kitty or Alacritty theme…"
-              className="font-mono-tabular w-full resize-none rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-2 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                {parsedPastePreview.slice(0, 7).map((hx, i) => (
-                  <span
-                    key={`${hx}-${i}`}
-                    className="h-3.5 w-3.5 rounded-[2px] border border-white/15"
-                    style={{ backgroundColor: hx }}
-                  />
-                ))}
-                {parsedPastePreview.length === 0 && (
-                  <span className="text-[10px] text-[var(--ink-muted)]">
-                    Need ≥ 2 hex colors
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                disabled={parsedPastePreview.length < 2}
-                onClick={handleApplyPastedHex}
-                className="flex items-center gap-1 rounded-[3px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] disabled:opacity-40"
-              >
-                <Copy className="h-3 w-3" />
-                Apply
-              </button>
-            </div>
-          </div>
-        )}
-
-        {paletteTab === "screenshot" && (
-          <div className="space-y-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-recessed)] p-3 text-center">
-            <input
-              ref={screenshotInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onExtractScreenshot(file);
-                  e.target.value = "";
-                }
-              }}
-            />
-            <Camera className="mx-auto h-5 w-5 text-[var(--accent)]" />
-            <p className="text-[11px] text-[var(--ink-secondary)]">
-              Upload a screenshot of your desktop or terminal—OKLab k-means extracts your UI palette & dark/light polarity locally.
-            </p>
-            <button
-              type="button"
-              onClick={() => screenshotInputRef.current?.click()}
-              className="rounded-[4px] border border-[var(--accent)]/60 bg-[var(--accent-dim)] px-3 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/20"
-            >
-              Choose Screenshot…
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* 3. OKLAB 3D-LUT HARMONIZER */}
-      <div className="space-y-3 p-3.5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Sliders className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span className="font-mono-tabular text-[10px] tracking-wider text-[var(--ink-muted)] uppercase">
-              OKLab 33³ 3D-LUT Harmonizer
-            </span>
-          </div>
-          <span className="font-mono-tabular text-[10px] text-[var(--ink-muted)]">
-            RBF · Fixed-Point
-          </span>
-        </div>
-
-        {/* Preset Pills */}
-        <div className="grid grid-cols-4 gap-1">
-          {(["off", "whisper", "balanced", "full"] as const).map((pid) => {
-            const active = harmonize.preset === pid;
+      {/* 3. ALWAYS-PINNED BOTTOM EXPORT DOCK */}
+      <div className="sticky bottom-0 z-20 shrink-0 space-y-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] px-4 pt-3 pb-3.5 backdrop-blur-xl lg:static">
+        {/* Output Crop Pills (synced live with canvas stage) */}
+        <div
+          role="group"
+          aria-label="Output crop aspect ratio"
+          className="grid grid-cols-5 gap-1 rounded-[10px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] p-1"
+        >
+          {STUDIO_CROP_PRESETS.map((preset) => {
+            const active = cropPreset === preset.id;
             return (
               <button
-                key={pid}
+                key={preset.id}
                 type="button"
-                onClick={() => applyGradePreset(pid)}
-                className={`rounded-[4px] border py-1 text-[11px] font-medium transition-colors ${
+                aria-pressed={active}
+                onClick={() => onCropPresetChange(preset.id)}
+                className={`wr-press rounded-[7px] py-1.5 text-center text-[11px] font-medium transition-all ${
                   active
-                    ? "border-[var(--accent)]/80 bg-[var(--accent-dim)] text-[var(--accent)]"
-                    : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 }`}
+                title={preset.label}
               >
-                {GRADE_PRESETS[pid].label}
+                {preset.shortLabel}
               </button>
             );
           })}
         </div>
 
-        {/* Sliders */}
-        <div className="space-y-2">
-          <div>
-            <div className="flex justify-between text-[11px]">
-              <span className="text-[var(--ink-secondary)]">Strength</span>
-              <span className="font-mono-tabular text-[var(--ink-primary)]">
-                {Math.round(harmonize.strength * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={harmonize.strength}
-              onChange={(e) =>
-                onHarmonizeChange({
-                  ...harmonize,
-                  preset: "custom",
-                  strength: parseFloat(e.target.value),
-                })
-              }
-              className="wr-slider"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[11px]">
-              <span className="text-[var(--ink-secondary)]">Preserve Luminance</span>
-              <span className="font-mono-tabular text-[var(--ink-primary)]">
-                {Math.round(harmonize.preserveLuminance * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.4}
-              max={1}
-              step={0.01}
-              value={harmonize.preserveLuminance}
-              onChange={(e) =>
-                onHarmonizeChange({
-                  ...harmonize,
-                  preset: "custom",
-                  preserveLuminance: parseFloat(e.target.value),
-                })
-              }
-              className="wr-slider"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[11px]">
-              <span className="text-[var(--ink-secondary)]">Protect Highlights</span>
-              <span className="font-mono-tabular text-[var(--ink-primary)]">
-                {Math.round(harmonize.protectHighlights * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={harmonize.protectHighlights}
-              onChange={(e) =>
-                onHarmonizeChange({
-                  ...harmonize,
-                  preset: "custom",
-                  protectHighlights: parseFloat(e.target.value),
-                })
-              }
-              className="wr-slider"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between text-[11px]">
-              <span className="text-[var(--ink-secondary)]">Chroma Scale</span>
-              <span className="font-mono-tabular text-[var(--ink-primary)]">
-                {harmonize.chromaScale.toFixed(2)}×
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.7}
-              max={1.3}
-              step={0.02}
-              value={harmonize.chromaScale}
-              onChange={(e) =>
-                onHarmonizeChange({
-                  ...harmonize,
-                  preset: "custom",
-                  chromaScale: parseFloat(e.target.value),
-                })
-              }
-              className="wr-slider"
-            />
-          </div>
-        </div>
-
-        {/* Hardware / Optical Toggles */}
-        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+        {/* Split Export CTA */}
+        <div className="flex items-stretch gap-2">
           <button
             type="button"
-            onClick={() =>
-              onHarmonizeChange({
-                ...harmonize,
-                preset: "custom",
-                oledBlack: !harmonize.oledBlack,
-              })
-            }
-            className={`flex items-center justify-between rounded-[4px] border px-2 py-1.5 text-[11px] font-medium transition-colors ${
-              harmonize.oledBlack
-                ? "border-[var(--oled-mint)]/60 bg-[#22f59e]/10 text-[var(--oled-mint)]"
-                : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)]"
-            }`}
+            disabled={!activeItem || isExporting}
+            onClick={onExportPng}
+            className="wr-cta-shine wr-press flex h-10 flex-1 items-center justify-center gap-2 rounded-[11px] bg-[var(--cta-bg)] px-4 text-[12.5px] font-semibold text-[var(--cta-ink)] shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <span>OLED #000 Floor</span>
-            <span className="font-mono-tabular text-[10px]">
-              {harmonize.oledBlack ? "ON" : "OFF"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onHarmonizeChange({ ...harmonize, dither: !harmonize.dither })
-            }
-            className={`flex items-center justify-between rounded-[4px] border px-2 py-1.5 text-[11px] font-medium transition-colors ${
-              harmonize.dither
-                ? "border-[var(--accent)]/60 bg-[var(--accent-dim)] text-[var(--accent)]"
-                : "border-[var(--border-hairline)] bg-[var(--bg-recessed)] text-[var(--ink-secondary)]"
-            }`}
-          >
-            <span>TPDF Dither</span>
-            <span className="font-mono-tabular text-[10px]">
-              {harmonize.dither ? "ON" : "OFF"}
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* 4. EXPORT & PROVENANCE (Sticky Footer) */}
-      <div className="sticky bottom-0 z-10 mt-auto space-y-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-panel)]/95 p-3.5 backdrop-blur-sm">
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={!activeItem || exporting8}
-            onClick={onExport8Bit}
-            className="flex items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-black transition-opacity hover:opacity-90 disabled:opacity-40"
-          >
-            {exporting8 ? (
+            {exportingFormat === "png" ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Download className="h-3.5 w-3.5" />
             )}
-            <span>8-bit PNG</span>
+            <span>Download PNG</span>
           </button>
 
           <button
             type="button"
-            disabled={!activeItem || exporting16}
-            onClick={onExport16Bit}
-            className="flex items-center justify-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent)]/70 disabled:opacity-40"
-            title="Full float32 striped trilinear LUT -> lossless 16-bit RGB PNG (zero banding)"
+            disabled={!activeItem || isExporting}
+            onClick={onExportJpeg}
+            className="wr-press wr-glass-pill flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[11px] px-3.5 text-[12px] font-medium text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            title="Export compact high-quality JPEG for sharing or mobile"
           >
-            {exporting16 ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+            {exportingFormat === "jpeg" && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             )}
-            <span>16-bit RGB PNG</span>
+            <span>JPEG</span>
           </button>
         </div>
 
-        {isShareAlikeLicense(activeItem) && activeItem && (
-          <p className="text-[10.5px] leading-snug text-[var(--ink-muted)]">
-            ShareAlike license — credit the author and preserve{" "}
-            {activeItem.licenseUrl ? (
-              <a
-                href={activeItem.licenseUrl}
-                target="_blank"
-                rel="noopener"
-                className="text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-2 transition-colors hover:text-[var(--ink-primary)]"
-              >
-                {activeItem.license || "ShareAlike"}
-              </a>
-            ) : (
-              <span className="text-[var(--ink-secondary)]">
-                {activeItem.license || "ShareAlike"}
-              </span>
-            )}{" "}
-            if redistributing edited exports.
-          </p>
-        )}
-
+        {/* Quiet Attribution / License Credit */}
         {activeItem && hasStudioAttribution(activeItem) && (
-          <div className="space-y-1 rounded-[4px] border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-2.5 py-2 text-[10.5px] leading-relaxed text-[var(--ink-muted)]">
-            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-              <div className="min-w-0 flex-1">
+          <div className="space-y-0.5 text-[10.5px] leading-snug text-[var(--ink-muted)]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex-1 truncate">
                 {renderStudioAttribution(activeItem)}
               </div>
               {activeItem.sourceUrl && (
@@ -1231,15 +1461,20 @@ export function InspectorRail({
                   }
                   target="_blank"
                   rel="noopener"
-                  className="flex shrink-0 items-center gap-0.5 text-[var(--ink-secondary)] underline decoration-white/20 underline-offset-2 transition-colors hover:text-[var(--ink-primary)]"
+                  className="inline-flex shrink-0 items-center gap-0.5 text-[var(--ink-secondary)] underline decoration-[var(--border-visible)] underline-offset-2 transition-colors hover:text-[var(--ink-primary)]"
                 >
                   <span>Source</span>
                   <ExternalLink className="h-2.5 w-2.5" />
                 </a>
               )}
             </div>
+            {isShareAlikeLicense(activeItem) && (
+              <p className="truncate text-[10px] text-[var(--ink-muted)]">
+                Preserve {activeItem.license || "ShareAlike"} credit if redistributing edits.
+              </p>
+            )}
             {activeItem.provider === "nasa" && (
-              <p className="text-[10px] text-[var(--ink-muted)]">
+              <p className="truncate text-[10px] text-[var(--ink-muted)]">
                 NASA imagery does not imply endorsement.
               </p>
             )}
