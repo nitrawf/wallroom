@@ -34,6 +34,7 @@ function makeDefaultRouteState(
     color: "",
     wp: null,
     wf: null,
+    board: null,
     similarUid: null,
     depth: 0,
     overlayKind: null,
@@ -226,6 +227,10 @@ describe("navigationHistory: buildWallroomUrl & parseWallroomSearchParams", () =
         appTab: "saved",
         wp: "wm-deadbeef1234",
         wf: "Misty_Fjord_Norway.jpg",
+      }),
+      makeDefaultRouteState({
+        appTab: "saved",
+        board: "eyJuIjoiT0xFRCIsImkiOlsid2gtZDUzeWVtIl19",
       }),
       makeDefaultRouteState({
         tab: "oled",

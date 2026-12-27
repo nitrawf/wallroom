@@ -32,6 +32,8 @@ export interface WallroomRouteState {
   wp: string | null;
   /** Optional Wikimedia Commons filename (`File:...` without prefix) to resolve hash-based `wm-*` deep links */
   wf: string | null;
+  /** Optional stateless shared Saved Board token (`?view=saved&board=<base64url>`) */
+  board?: string | null;
   /** Optional "More Like This" seed UID for back/forward restoration */
   similarUid?: string | null;
   /** Monotonic session stack depth (0 on initial landing entry) */
@@ -120,6 +122,14 @@ export function sanitizeWikimediaFilename(raw?: string | null): string | null {
   return trimmed;
 }
 
+export function sanitizeSharedBoardToken(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
 /**
  * Builds a clean, shareable address-bar URL for any Wallroom route state.
  * Never embeds private user data.
@@ -139,16 +149,19 @@ export function buildWallroomUrl(
     | "color"
     | "wp"
     | "wf"
+    | "board"
   >,
   pathname = "/"
 ): string {
   const sp = new URLSearchParams();
+  const cleanBoard = sanitizeSharedBoardToken(state.board);
+  const effectiveAppTab: AppViewTab = cleanBoard ? "saved" : state.appTab;
 
-  if (state.appTab !== "curate") {
-    sp.set("view", state.appTab);
+  if (effectiveAppTab !== "curate") {
+    sp.set("view", effectiveAppTab);
   }
 
-  if (state.appTab === "curate") {
+  if (effectiveAppTab === "curate") {
     if (state.mode === "search" && state.searchQuery.trim()) {
       sp.set("q", state.searchQuery.trim());
       const cleanProfile = normalizeSearchProfile(state.searchProfile);
@@ -168,6 +181,8 @@ export function buildWallroomUrl(
     if (state.minRes !== "4k") sp.set("res", state.minRes);
     if (state.tone && state.tone !== "any") sp.set("tone", state.tone);
     if (state.color) sp.set("color", state.color.replace(/^#/, "").toLowerCase());
+  } else if (effectiveAppTab === "saved" && cleanBoard) {
+    sp.set("board", cleanBoard);
   }
 
   const cleanWp = sanitizeWallpaperUid(state.wp);
@@ -199,8 +214,13 @@ export function parseWallroomSearchParams(
   const sp = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
 
   const rawView = sp.get("view") as AppViewTab | null;
+  const board = sanitizeSharedBoardToken(sp.get("board"));
   const appTab: AppViewTab =
-    rawView && VALID_APP_TABS.has(rawView) ? rawView : "curate";
+    rawView && VALID_APP_TABS.has(rawView)
+      ? rawView
+      : board
+        ? "saved"
+        : "curate";
 
   const urlQ = (sp.get("q") || "").trim();
   const urlTabRaw = sp.get("tab") as InterestTabId | null;
@@ -288,6 +308,7 @@ export function parseWallroomSearchParams(
     color,
     wp,
     wf,
+    board,
     similarUid: null,
     depth: 0,
     overlayKind: null,
@@ -317,6 +338,7 @@ export function readWallroomHistoryState(rawState: unknown): WallroomRouteState 
     color: typeof s.color === "string" ? s.color : "",
     wp: sanitizeWallpaperUid(s.wp),
     wf: sanitizeWikimediaFilename(s.wf),
+    board: sanitizeSharedBoardToken(s.board),
     similarUid: typeof s.similarUid === "string" ? s.similarUid : null,
     depth: typeof s.depth === "number" && Number.isFinite(s.depth) ? s.depth : 0,
     overlayKind: s.overlayKind ?? null,
@@ -357,6 +379,8 @@ export function areRouteStatesEquivalent(
     a.color === b.color &&
     a.wp === b.wp &&
     a.wf === b.wf &&
+    (sanitizeSharedBoardToken(a.board) ?? null) ===
+      (sanitizeSharedBoardToken(b.board) ?? null) &&
     (a.similarUid ?? null) === (b.similarUid ?? null)
   );
 }
@@ -383,6 +407,7 @@ export function commitWallroomHistory(
   const nextState: WallroomRouteState = {
     ...next,
     searchProfile: normalizeSearchProfile(next.searchProfile),
+    board: sanitizeSharedBoardToken(next.board),
     depth: effectiveAction === "push" ? baseDepth + 1 : baseDepth,
   };
 

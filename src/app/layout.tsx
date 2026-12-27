@@ -25,10 +25,49 @@ const ibmPlexMono = IBM_Plex_Mono({
   display: "swap",
 });
 
+const DEFAULT_TITLE = "Wallroom — Curated 4K Wallpapers";
+const DEFAULT_DESCRIPTION =
+  "A quiet gallery of curated 4K photography, anime, fine art, and minimal wallpapers verified at native resolution.";
+
+function resolveMetadataBase(): URL {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  const vercelProdHost = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  const raw =
+    siteUrl ||
+    (vercelProdHost
+      ? `https://${vercelProdHost.replace(/^https?:\/\//i, "")}`
+      : "https://wallroom.vercel.app");
+  try {
+    return new URL(raw);
+  } catch {
+    return new URL("https://wallroom.vercel.app");
+  }
+}
+
 export const metadata: Metadata = {
-  title: "Wallroom — Curated 4K Wallpapers",
-  description:
-    "A quiet gallery of curated 4K photography, anime, fine art, and minimal wallpapers verified at native resolution.",
+  metadataBase: resolveMetadataBase(),
+  title: DEFAULT_TITLE,
+  description: DEFAULT_DESCRIPTION,
+  openGraph: {
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    siteName: "Wallroom",
+    type: "website",
+    images: [
+      {
+        url: "/api/og",
+        width: 1200,
+        height: 630,
+        alt: "Wallroom — Curated 4K Wallpapers",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESCRIPTION,
+    images: ["/api/og"],
+  },
 };
 
 const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('wallroom:theme_mode_v1');if(t!=='light'&&t!=='dark'){t='dark';}document.documentElement.setAttribute('data-theme',t);document.documentElement.style.colorScheme=t;}catch(e){}})();`;
