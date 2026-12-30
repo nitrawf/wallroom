@@ -2443,7 +2443,11 @@ const WIKIMEDIA_SPACE_CATEGORY_RE = /\b(astronomy|nebula|nebulae|galaxy|galaxies
 const WIKIMEDIA_CURATED_BUSY_TEXTURE_RE =
   /\b(?:geolog[a-z]*|erosion|eroded|pinnacles?|badlands|macro|close-?ups?|textures?|minerals?|fossils?|bark|soil|mud)\b/i;
 const WIKIMEDIA_NON_WALLPAPER_DESC_RE =
-  /(?:\b(?:conference|workshop|seminar|symposium|auditorium|press\s+briefing|edit-a-thon|wikimania|wikiforhumanrights|microscope|microscopic|histology|stained\s+section|cross[- ]section\s+of\s+(?:a\s+)?(?:leaf|stem|root|needle|stomata)|scale\s+model|model\s+of\s+a|on\s+display\s+at|exhibition\s+label|museum\s+plaque|cement\s+mixer|concrete\s+trucks?|construction\s+site|emergency\s+spillway|2nd[- ]floor\s+lobby|street\s+food\s+stall|yatai)\b|二階ロビー)/i;
+  /(?:\b(?:conference|workshop|seminar|symposium|auditorium|press\s+briefing|edit-a-thon|wikimania|wikiforhumanrights|microscope|microscopic|histology|stained\s+section|cross[- ]section\s+of\s+(?:a\s+)?(?:leaf|stem|root|needle|stomata)|scale\s+model|model\s+of\s+a|on\s+display\s+at|exhibition\s+label|museum\s+plaque|cement\s+mixer|concrete\s+trucks?|construction\s+site|emergency\s+spillway|2nd[- ]floor\s+lobby|street\s+food\s+stall|yatai|side[- ]by[- ]side|comparison\s+(?:of|between|image|view)|(?:first|second|third|fourth|fifth|sixth|final|left|right|top|bottom|upper|lower)\s+panel|panel\s+[1-6]|(?:first|second|third)\s+box|pull-?out\s+(?:box|panel|view|inset)|zoomed[- ]in\s+(?:box|panel|view|inset)|annotated|compass\s+arrows?|scale\s+bar|finder\s+chart|infographic|diagram\s+of|space\s+calendar|digital\s+calendar|calendar\s+showcasing)\b|\(\s*(?:webb|hubble|spitzer|wise|chandra|nircam|miri)\b[^)]{0,45}\bcomparison\s*\)|\bat\s+left\b[^.]{0,140}\bat\s+right\b|\bin\s+(?:optical|visible|near-?infrared|mid-?infrared|infrared)\s+light\s*\((?:l|left)\)|二階ロビー)/i;
+const WIKIMEDIA_SPACE_CONTEXT_RE =
+  /\b(?:webb|jwst|hubble|spitzer|stsci|nasa|esa|eso|chandra|nebula|nebulae|galaxy|galaxies|supernova|exoplanet|astrophotography|astronomy)\b/i;
+const WIKIMEDIA_SPACE_NON_WALLPAPER_RE =
+  /(?:^\s*illustration\s+of\b|\(\s*(?:artist'?s?\s+)?(?:illustration|concept|impression|animation)\s*\)|\b(?:none\s+of\s+these\s+illustrations|artist'?s?\s+(?:concept(?:ion)?|impression|illustration))\b|\(\s*hubble\b[^)]{0,40},\s*webb\b[^)]{0,40},\s*and\s+webb\b[^)]{0,40}\bimages?\s*\))/i;
 const WIKIMEDIA_PARENT_FEATURED_CATEGORIES = new Set([
   "Featured_pictures_of_paintings",
   "Featured_pictures_of_artwork",
@@ -2598,13 +2602,22 @@ function parseWikimediaPages(
       continue;
     }
 
+    const isSpaceWikimediaFile =
+      WIKIMEDIA_SPACE_CATEGORY_RE.test(categoriesStr) ||
+      WIKIMEDIA_SPACE_CONTEXT_RE.test(normRawFileTitle) ||
+      WIKIMEDIA_SPACE_CONTEXT_RE.test(categoriesStr);
+
     // Apply NON_WALLPAPER_CATEGORY_PATTERNS strictly to categoriesStr (NOT prose ImageDescription),
     // and apply crisp WIKIMEDIA_NON_WALLPAPER_DESC_RE to ImageDescription + filename/title.
     if (
       NON_WALLPAPER_CATEGORY_PATTERNS.test(categoriesStr) ||
       WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(imageDescStr) ||
       WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(normRawFileTitle) ||
-      WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(normCleanTitle)
+      WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(normCleanTitle) ||
+      (isSpaceWikimediaFile &&
+        (WIKIMEDIA_SPACE_NON_WALLPAPER_RE.test(imageDescStr) ||
+          WIKIMEDIA_SPACE_NON_WALLPAPER_RE.test(normRawFileTitle) ||
+          WIKIMEDIA_SPACE_NON_WALLPAPER_RE.test(normCleanTitle)))
     ) {
       if (stats) stats.nonWallpaper++;
       continue;
@@ -2870,7 +2883,7 @@ export async function collectWikimediaCandidates(
     const exclusions =
       resolvedProfile === "art"
         ? "-map -diagram -chart -logo -flag"
-        : "-map -diagram -chart -scan -logo -flag";
+        : "-map -diagram -chart -scan -logo -flag -comparison";
     const offset = (page - 1) * 20;
 
     const runCirrusPass = async (gsrsearch: string): Promise<DiscoveryCandidate[]> => {
@@ -3093,10 +3106,10 @@ const NASA_PRESS_EVENTS_PEOPLE_RE =
 const NASA_SPACESUIT_RE = /\bspacesuits?\b/i;
 
 const NASA_ARTIST_CONCEPT_OR_DIAGRAM_RE =
-  /(?:\(\s*(?:illustration|animation)\s*\)|^\s*(?:illustration\s+of|this\s+animation\s+shows|this\s+video\s+clip\s+shows)\b|\b(?:artist'?s?\s+(?:concept(?:ion)?|impression|illustration|rendering|rendition|view|depiction|animation)|artist\s+concept|in\s+this\s+illustration|diagram|infographic|finder\s+chart|chart|graph|spectra|spectrum|poster|logo|emblem|patch|movie|time\s+series|figure\s+\d+)\b)/i;
+  /(?:\(\s*(?:illustration|animation)\s*\)|^\s*(?:illustration\s+of|this\s+animation\s+shows|this\s+video\s+clip\s+shows)\b|\b(?:artist'?s?\s+(?:concept(?:ion)?|impression|illustration|rendering|rendition|view|depiction|animation)|artist\s+concept|in\s+this\s+illustration|diagram|infographic|finder\s+chart|chart|graph|spectra|spectrum|poster|calendars?|logo|emblem|patch|movie|time\s+series|figure\s+\d+)\b)/i;
 
 const NASA_MULTIPANEL_OR_OVERLAY_RE =
-  /\b(?:side[- ]by[- ]side\s+(?:comparison|view|views|image|images)|images?\s+side[- ]by[- ]side|set\s+side[- ]by[- ]side|left\s+panel|right\s+panel|remaining\s+three\s+panels?|in\s+the\s+image\s+at\s+left|at\s+left\b[^.]{0,120}\bat\s+right|component\s+images\s+are\s+also\s+available|postage[- ]stamp\s+images?|trio\s+of\s+(?:ghostly\s+)?images|collage\s+of|this\s+collage|four\s+famous\s+nebulae|montage|series\s+of\s+enhanced[- ]color\s+images|white\s+box|pullout|inset\s+(?:image|box|view)|drawing\s+overlaid|overlaid\s+(?:on\s+a\s+map|with\s+a\s+map)|annotated|compass\s+arrows?|scale\s+bar)\b/i;
+  /\b(?:side[- ]by[- ]side\s+(?:comparison|view|views|image|images)|images?\s+side[- ]by[- ]side|set\s+side[- ]by[- ]side|(?:first|second|third|fourth|fifth|sixth|final|left|right)\s+panel|panel\s+[1-6]|(?:first|second|third)\s+box|remaining\s+three\s+panels?|in\s+the\s+image\s+at\s+left|at\s+left\b[^.]{0,120}\bat\s+right|component\s+images\s+are\s+also\s+available|postage[- ]stamp\s+images?|trio\s+of\s+(?:ghostly\s+)?images|collage\s+of|this\s+collage|four\s+famous\s+nebulae|montage|series\s+of\s+enhanced[- ]color\s+images|white\s+box|pull-?out|inset\s+(?:image|box|view)|drawing\s+overlaid|overlaid\s+(?:on\s+a\s+map|with\s+a\s+map)|annotated|compass\s+arrows?|scale\s+bar)\b/i;
 
 const NASA_HUMAN_PORTRAIT_RE =
   /\b(?:(?:crew|astronaut)\s+portrait|official\s+(?:portrait|photo)|portrait\s+of\s+(?:nasa|astronaut|administrator|director|engineer|scientist)\b|portrait\s+of\s+dr\.(?:\s|$)|portrait\s+of\s+dr\b)/i;

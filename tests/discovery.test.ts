@@ -7618,4 +7618,212 @@ describe("Provider curation overhaul: NASA, ESA, Wikimedia, Cleveland, Blender A
     expect(flkItems.map((c) => c.uid)).toEqual(["flk-99002"]);
     expect(flkStats.nonWallpaper).toBe(1);
   });
+
+  it("blocks Wikimedia multi-panel space illustrations, pullout boxes, side-by-side comparisons, and NASA space calendars while preserving clean Webb nebulae", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("commons.wikimedia.org")) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                "1": {
+                  title:
+                    "File:Illustration of Star Interactions in the Southern Ring Nebula (2022-059-01GKHFM5NWB5C6ME3H34XKA563).jpeg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/5/54/Illustration_of_Star_Interactions.jpeg",
+                      thumburl:
+                        "https://upload.wikimedia.org/wikipedia/commons/thumb/5/54/Illustration_of_Star_Interactions.jpeg/960px.jpeg",
+                      width: 3840,
+                      height: 2160,
+                      size: 1_500_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Categories: { value: "NGC 3132|PD NASA|Webb files uploaded by OptimusPrimeBot" },
+                        ImageDescription: {
+                          value:
+                            "None of these illustrations are properly scaled. Star 1 and star 2 are the only stars we see in the sixth and final panel above.",
+                        },
+                      },
+                    },
+                  ],
+                },
+                "2": {
+                  title:
+                    "File:Southern Ring Nebula’s Spokes (NIRCam and MIRI Composite Image) (2022-059-01GJZG8NF8Y7QHT4WJYJSP980W).png",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/e/e8/Southern_Ring_Spokes.png",
+                      thumburl:
+                        "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e8/Southern_Ring_Spokes.png/960px.png",
+                      width: 4990,
+                      height: 3358,
+                      size: 4_500_000,
+                      mime: "image/png",
+                      extmetadata: {
+                        Categories: { value: "James Webb Space Telescope images of nebulae|PD NASA" },
+                        ImageDescription: {
+                          value:
+                            "Some of the star’s ejections followed thin, straight lines (second box) through the gas and dust. Other ejections (first box) look bent.",
+                        },
+                      },
+                    },
+                  ],
+                },
+                "3": {
+                  title: "File:Planetary Nebula NGC 1514 (WISE and Webb Images Side by Side) (2025-118).png",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/c/cc/NGC_1514_Side_by_Side.png",
+                      thumburl:
+                        "https://upload.wikimedia.org/wikipedia/commons/thumb/c/cc/NGC_1514_Side_by_Side.png/960px.png",
+                      width: 4630,
+                      height: 2278,
+                      size: 3_900_000,
+                      mime: "image/png",
+                      extmetadata: {
+                        Categories: { value: "James Webb Space Telescope images of nebulae|PD NASA" },
+                        ImageDescription: {
+                          value:
+                            "Two infrared views of NGC 1514. At left is an observation from WISE. At right is an image from Webb.",
+                        },
+                      },
+                    },
+                  ],
+                },
+                "4": {
+                  title: "File:Crab Nebula (Webb and Hubble Comparison) (2023-137).png",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/1/11/Crab_Comparison.png",
+                      width: 4800,
+                      height: 2400,
+                      size: 3_500_000,
+                      mime: "image/png",
+                      extmetadata: {
+                        Categories: { value: "James Webb Space Telescope images of nebulae" },
+                        ImageDescription: {
+                          value: "A side-by-side comparison of the Crab Nebula in optical light (left) and infrared light (right).",
+                        },
+                      },
+                    },
+                  ],
+                },
+                "5": {
+                  title: "File:NASA’s Webb Reveals Cosmic Cliffs, Glittering Landscape of Star Birth.jpg",
+                  imageinfo: [
+                    {
+                      url: "https://upload.wikimedia.org/wikipedia/commons/a/a1/Cosmic_Cliffs.jpg",
+                      thumburl: "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Cosmic_Cliffs.jpg/960px.jpg",
+                      width: 7200,
+                      height: 4168,
+                      size: 8_200_000,
+                      mime: "image/jpeg",
+                      extmetadata: {
+                        Categories: { value: "Featured pictures of astronomy|James Webb Space Telescope images of nebulae" },
+                        ImageDescription: {
+                          value:
+                            "What looks much like craggy mountains on a moonlit evening is actually the edge of a young star-forming region NGC 3324 in the Carina Nebula.",
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("images-api.nasa.gov/search")) {
+        return new Response(
+          JSON.stringify({
+            collection: {
+              items: [
+                {
+                  href: "https://images-assets.nasa.gov/image/PIA19872/collection.json",
+                  data: [
+                    {
+                      nasa_id: "PIA19872",
+                      title: "NASA Spitzer 12th Anniversary Space Calendar",
+                      description:
+                        "NASA Spitzer Space Telescope celebrated its 12th anniversary with a new digital calendar showcasing popular cosmic eye candy.",
+                      keywords: ["Spitzer Space Telescope", "calendar"],
+                      center: "JPL",
+                      date_created: "2015-08-20T00:00:00Z",
+                    },
+                  ],
+                  links: [
+                    {
+                      rel: "canonical",
+                      href: "https://images-assets.nasa.gov/image/PIA19872/PIA19872~orig.jpg",
+                      width: 3840,
+                      height: 2160,
+                      size: 2_400_000,
+                    },
+                    {
+                      rel: "preview",
+                      href: "https://images-assets.nasa.gov/image/PIA19872/PIA19872~thumb.jpg",
+                    },
+                  ],
+                },
+                {
+                  href: "https://images-assets.nasa.gov/image/PIA13014/collection.json",
+                  data: [
+                    {
+                      nasa_id: "PIA13014",
+                      title: "Soul Nebula",
+                      description:
+                        "This mosaic from NASA WISE Telescope is of the Soul Nebula, an open cluster of stars surrounded by dust and gas in Cassiopeia.",
+                      keywords: ["Wide-field Infrared Survey Explorer WISE"],
+                      center: "JPL",
+                      date_created: "2010-05-24T00:00:00Z",
+                    },
+                  ],
+                  links: [
+                    {
+                      rel: "canonical",
+                      href: "https://images-assets.nasa.gov/image/PIA13014/PIA13014~orig.jpg",
+                      width: 4800,
+                      height: 2700,
+                      size: 3_600_000,
+                    },
+                    {
+                      rel: "preview",
+                      href: "https://images-assets.nasa.gov/image/PIA13014/PIA13014~thumb.jpg",
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const wmStats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const wmItems = await collectWikimediaCandidates(
+      { query: "webb nebula", aspectRatio: "16:9", minResolution: "4k", mediaProfile: "photo" },
+      12,
+      undefined,
+      wmStats,
+    );
+    expect(wmItems.map((c) => c.title)).toEqual([
+      "NASA’s Webb Reveals Cosmic Cliffs, Glittering Landscape of Star Birth",
+    ]);
+    expect(wmStats.nonWallpaper).toBe(4);
+
+    const nasaStats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const nasaItems = await collectNasaCandidates(
+      { query: "spitzer nebula", aspectRatio: "16:9", minResolution: "4k", mediaProfile: "photo" },
+      12,
+      undefined,
+      nasaStats,
+    );
+    expect(nasaItems.map((c) => c.uid)).toEqual(["nasa-PIA13014"]);
+    expect(nasaStats.nonWallpaper).toBe(1);
+  });
 });
