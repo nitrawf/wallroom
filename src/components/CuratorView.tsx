@@ -162,6 +162,7 @@ interface CuratorViewProps {
   onDiscoveryRouteChange?: (route: CuratorDiscoveryRouteSnapshot) => void;
   onActiveSearchChange?: (query: string) => void;
   onRecentSearchesChange?: (searches: string[]) => void;
+  onQuickPicksChange?: (candidates: DiscoveryCandidate[]) => void;
   onTogglePin: (
     candidate: DiscoveryCandidate,
     score?: number,
@@ -264,15 +265,6 @@ const PROVIDER_LABELS: Record<ProviderId, string> = {
   blenderartists: "Blender Artists",
   pixabay: "Pixabay",
   flickr: "Flickr",
-};
-
-const CATEGORY_AURORA_PALETTES: Record<InterestTabId, [string, string, string]> = {
-  "for-you": ["#4E8BFF", "#9368FF", "#DF7BC7"],
-  photo: ["#2B9EB3", "#4F7CAC", "#D4A373"],
-  anime: ["#6366F1", "#C084FC", "#F472B6"],
-  art: ["#C89B5E", "#B56B53", "#7C6A96"],
-  digital: ["#3B82F6", "#06B6D4", "#A855F7"],
-  oled: ["#1E293B", "#312E81", "#0F172A"],
 };
 
 const MAX_BLOB_LRU = 5;
@@ -657,6 +649,7 @@ export function CuratorView({
   onDiscoveryRouteChange,
   onActiveSearchChange,
   onRecentSearchesChange,
+  onQuickPicksChange,
   onTogglePin,
   onBlock,
   onOpenInDarkroom,
@@ -758,6 +751,9 @@ export function CuratorView({
   onDiscoveryRouteChangeRef.current = onDiscoveryRouteChange;
   const onActiveSearchChangeRef = useRef(onActiveSearchChange);
   onActiveSearchChangeRef.current = onActiveSearchChange;
+  const onQuickPicksChangeRef = useRef(onQuickPicksChange);
+  onQuickPicksChangeRef.current = onQuickPicksChange;
+  const lastQuickPicksKeyRef = useRef<string>("");
   const pageRef = useRef<number>(page);
   pageRef.current = page;
   const hasMoreRef = useRef<boolean>(hasMore);
@@ -4840,6 +4836,17 @@ export function CuratorView({
 
   visibleCardsRef.current = visibleCards;
 
+  // Expose top 6 live Discover wallpapers to Darkroom empty state (deduplicated by UID key)
+  useEffect(() => {
+    const cb = onQuickPicksChangeRef.current;
+    if (!cb) return;
+    const picks = visibleCards.slice(0, 6).map((c) => c.candidate);
+    const key = picks.map((c) => c.uid).join("|");
+    if (key === lastQuickPicksKeyRef.current) return;
+    lastQuickPicksKeyRef.current = key;
+    cb(picks);
+  }, [visibleCards, onQuickPicksChange]);
+
   // Keep auditing seamlessly if wave 1 yielded few survivors while unchecked local candidates remain
   const willAutoContinueWave =
     strictVerify &&
@@ -5826,7 +5833,6 @@ export function CuratorView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleShuffle, isActive, lightboxUid]);
 
-  const auroraPalette = CATEGORY_AURORA_PALETTES[activeTab];
   const isBentoAspect = aspectRatio === "16:9" || aspectRatio === "16:10";
   const showHeroSkeleton = aspectRatio !== "9:19.5" && viewMode === "collection";
 
@@ -5911,41 +5917,114 @@ export function CuratorView({
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
+  const navStatusIndicator = loading ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="wr-glass-pill inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] sm:py-1 sm:text-[11.5px]"
+    >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
+      />
+      <span>Curating…</span>
+    </div>
+  ) : strictVerify && isAuditing ? (
+    <div
+      role="status"
+      aria-live="polite"
+      title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
+      className="wr-glass-pill inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] sm:gap-2 sm:py-1 sm:text-[11.5px]"
+    >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
+      />
+      <span className="shrink-0 font-medium text-[var(--ink-primary)]">
+        1:1 Live
+      </span>
+      <span aria-hidden="true" className="text-[var(--ink-faint)]">
+        ·
+      </span>
+      <span className="font-mono-tabular shrink-0 text-[var(--ink-primary)]">
+        {visibleCards.length} ready
+      </span>
+      {waveTarget > 0 && (
+        <>
+          <span
+            aria-hidden="true"
+            className="hidden text-[var(--ink-faint)] sm:inline"
+          >
+            ·
+          </span>
+          <span className="font-mono-tabular hidden shrink-0 text-[var(--ink-muted)] sm:inline">
+            {auditedInWave}/{waveTarget}
+          </span>
+        </>
+      )}
+    </div>
+  ) : visibleCards.length > 0 ? (
+    <div className="flex items-center gap-2">
+      {loadingMore && (
+        <div className="wr-glass-pill hidden shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] md:inline-flex">
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
+          />
+          <span>Finding more…</span>
+        </div>
+      )}
+      {rejectedCards.length > 0 && (
+        <button
+          type="button"
+          aria-expanded={showSkippedDrawer}
+          onClick={() => setShowSkippedDrawer((v) => !v)}
+          className="hidden whitespace-nowrap text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)] lg:inline-block"
+        >
+          {showSkippedDrawer
+            ? "Hide skipped"
+            : `Review skipped (${rejectedCards.length})`}
+        </button>
+      )}
+      <div
+        title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
+        className="wr-glass-pill inline-flex cursor-default items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] sm:gap-1.5 sm:py-1 sm:text-[11.5px]"
+      >
+        <span className="font-mono-tabular font-medium text-[var(--ink-primary)]">
+          {visibleCards.length}
+        </span>
+        <span>curated</span>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       ref={scrollContainerRef}
       className="relative flex min-w-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-auto bg-[var(--bg-canvas)]"
     >
-      {/* Gemini-Inspired Living Category-Reactive Aurora Gradient Layer */}
+      {/* Subtle Single Artwork-Reactive Gallery Veil (Anchored Behind Hero Stage) */}
       <div
         aria-hidden="true"
         className="wr-aurora-layer"
         style={
           activeTab === "oled"
-            ? ({ "--aurora-opacity": 0.09 } as React.CSSProperties)
+            ? ({ "--aurora-opacity": 0.04 } as React.CSSProperties)
             : undefined
         }
       >
         <div
-          className="wr-aurora-orb wr-aurora-orb-1"
-          style={{ backgroundColor: auroraPalette[0] }}
-        />
-        <div
-          className="wr-aurora-orb wr-aurora-orb-2"
-          style={{ backgroundColor: auroraPalette[1] }}
-        />
-        <div
-          className="wr-aurora-orb wr-aurora-orb-3"
+          className="wr-aurora-veil"
           style={{
             backgroundColor:
               hoveredAccentHex ??
               (showHeroSpotlight ? heroAccentHex : null) ??
-              auroraPalette[2],
+              (activeTab === "oled" ? "#1a1a1f" : "var(--accent-brass)"),
           }}
         />
       </div>
 
-      {/* Discovery-First Typographic Navigation (Interest Bar + Mood Strip + Conditional Breadcrumb/Chips) */}
+      {/* Discovery-First Typographic Navigation (Interest Bar + Mood Strip w/ Inline Status + Conditional Breadcrumb/Chips) */}
       <div className="relative z-20 w-full shrink-0">
         <DiscoveryNav
           activeTab={activeTab}
@@ -5991,13 +6070,14 @@ export function CuratorView({
           onShuffle={handleShuffle}
           shuffling={shuffling}
           shuffleSignal={shuffleSignal}
+          statusIndicator={navStatusIndicator}
           isCurating={isCurating}
           curatingProgress={curatingProgress}
         />
       </div>
 
-      {/* Main Exhibition Wall (Row 1 starts ~160px from top on desktop, <140px on mobile!) */}
-      <main className="relative z-10 mx-auto w-full min-w-0 max-w-[1600px] flex-1 bg-transparent px-4 pt-2.5 pb-10 sm:px-6 sm:pt-3 lg:px-10">
+      {/* Main Exhibition Wall (Hero Spotlight + Row 1 Preview Immediately Above the Fold) */}
+      <main className="relative z-10 mx-auto w-full min-w-0 max-w-[1600px] flex-1 bg-transparent px-4 pt-3 pb-10 sm:px-6 sm:pt-3.5 lg:px-10">
         {/* Quiet Skipped Review Drawer (hidden unless opened from Filters or Footer) */}
         {showSkippedDrawer && rejectedCards.length > 0 && (
           <section
@@ -6067,94 +6147,7 @@ export function CuratorView({
           </div>
         )}
 
-        {/* Ultra-Clean Minimal Glass Status Pill Above Gallery */}
-        {loading ? (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mb-3 flex min-h-7 items-center justify-between gap-3"
-          >
-            <div className="wr-glass-pill inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]">
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
-              />
-              <span>Curating…</span>
-            </div>
-          </div>
-        ) : strictVerify && isAuditing ? (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mb-3 flex min-h-7 items-center justify-between gap-3"
-          >
-            <div
-              title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
-              className="wr-glass-pill inline-flex max-w-full items-center gap-2 rounded-full px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]"
-            >
-              <span
-                aria-hidden="true"
-                className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
-              />
-              <span className="shrink-0 font-medium text-[var(--ink-primary)]">
-                1:1 Live
-              </span>
-              <span aria-hidden="true" className="text-[var(--ink-faint)]">
-                ·
-              </span>
-              <span className="font-mono-tabular shrink-0 text-[var(--ink-primary)]">
-                {visibleCards.length} ready
-              </span>
-              {waveTarget > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-[var(--ink-faint)]">
-                    ·
-                  </span>
-                  <span className="font-mono-tabular shrink-0 text-[var(--ink-muted)]">
-                    {auditedInWave}/{waveTarget}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        ) : visibleCards.length > 0 ? (
-          <div className="mb-3 flex min-h-7 items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div
-                title="Each wallpaper is inspected at full 1:1 resolution to catch blurry upscales, banding, and AI metadata before appearing."
-                className="wr-glass-pill inline-flex cursor-default items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]"
-              >
-                <span className="font-mono-tabular font-medium text-[var(--ink-primary)]">
-                  {visibleCards.length}
-                </span>
-                <span>curated</span>
-              </div>
-              {rejectedCards.length > 0 && (
-                <button
-                  type="button"
-                  aria-expanded={showSkippedDrawer}
-                  onClick={() => setShowSkippedDrawer((v) => !v)}
-                  className="text-[11.5px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  {showSkippedDrawer
-                    ? "Hide skipped"
-                    : `Review skipped (${rejectedCards.length})`}
-                </button>
-              )}
-            </div>
-            {loadingMore && (
-              <div className="wr-glass-pill inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]">
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent-brass)] motion-reduce:animate-none"
-                />
-                <span>Finding more…</span>
-              </div>
-            )}
-          </div>
-        ) : null}
-
-        {/* Initial Prismatic Liquid-Glass Shimmer Skeletons (Hero + Grid) */}
+        {/* Initial Archival Liquid-Glass Shimmer Skeletons (Hero + Grid) */}
         {loading || (strictVerify && isAuditing && visibleCards.length === 0) ? (
           <div aria-label="Preparing verified wallpapers" className="w-full min-w-0">
             {showHeroSkeleton && (

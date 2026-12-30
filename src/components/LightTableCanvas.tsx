@@ -31,9 +31,11 @@ import {
   type StudioAdjustments,
   type StudioCropPresetId,
 } from "@/lib/darkroomStudio";
+import { SAMPLE_ARTWORKS } from "@/lib/sampleArtwork";
 import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import { WebGLLutRenderer, isWebGL2Supported } from "@/lib/webglLut";
 import type {
+  DiscoveryCandidate,
   HarmonizeSettings,
   PinnedRecord,
   StudioItem,
@@ -44,6 +46,7 @@ export interface LightTableCanvasProps {
   activeItem: StudioItem | null;
   activeImage: HTMLImageElement | null;
   savedPins?: PinnedRecord[];
+  discoverQuickPicks?: DiscoveryCandidate[];
   loadingRemote?: boolean;
   lutData: Float32Array | null;
   lutGridSize: number;
@@ -52,6 +55,8 @@ export interface LightTableCanvasProps {
   cropPreset: StudioCropPresetId;
   onCropPresetChange: (crop: StudioCropPresetId) => void;
   onSelectSavedPin?: (pin: PinnedRecord) => void;
+  onPickDiscoverCandidate?: (cand: DiscoveryCandidate) => void;
+  onLoadSample?: (sampleId: string) => void;
   onBrowseDiscover?: () => void;
   onResetAll?: () => void;
   onSelectItem: (id: string) => void;
@@ -59,6 +64,12 @@ export interface LightTableCanvasProps {
   onTogglePin: (item: StudioItem) => void;
   onRemoveItem?: (id: string) => void;
 }
+
+const STUDIO_SAMPLE_SHORT_LABELS: Record<string, { label: string; dot: string }> = {
+  "oled-prism": { label: "OLED Prism", dot: "#00d4ff" },
+  "alpine-dusk": { label: "Alpine Ridge", dot: "#7598ad" },
+  "washi-pines": { label: "Washi Pines", dot: "#c84634" },
+};
 
 const STUDIO_OS_LABELS: Record<MockupOsId, string> = {
   macos: "macOS",
@@ -74,6 +85,7 @@ export function LightTableCanvas({
   activeItem,
   activeImage,
   savedPins,
+  discoverQuickPicks,
   loadingRemote = false,
   lutData,
   lutGridSize,
@@ -82,6 +94,8 @@ export function LightTableCanvas({
   cropPreset,
   onCropPresetChange,
   onSelectSavedPin,
+  onPickDiscoverCandidate,
+  onLoadSample,
   onBrowseDiscover,
   onResetAll,
   onSelectItem,
@@ -520,6 +534,21 @@ export function LightTableCanvas({
   const visibleSavedPins = useMemo(
     () => (savedPins ? savedPins.slice(0, 8) : []),
     [savedPins]
+  );
+
+  const visibleDiscoverPicks = useMemo(() => {
+    if (!discoverQuickPicks || discoverQuickPicks.length === 0) return [];
+    const savedUidSet = new Set(visibleSavedPins.map((p) => p.uid));
+    const fresh = discoverQuickPicks.filter((c) => !savedUidSet.has(c.uid));
+    return (fresh.length > 0 ? fresh : discoverQuickPicks).slice(0, 4);
+  }, [discoverQuickPicks, visibleSavedPins]);
+
+  const displaySavedPins = useMemo(
+    () =>
+      visibleDiscoverPicks.length > 0
+        ? visibleSavedPins.slice(0, 4)
+        : visibleSavedPins,
+    [visibleDiscoverPicks.length, visibleSavedPins]
   );
 
   const openFilePicker = useCallback(() => {
@@ -1022,27 +1051,29 @@ export function LightTableCanvas({
                   <span>Choose from device</span>
                 </button>
 
-                {visibleSavedPins.length === 0 && onBrowseDiscover && (
-                  <button
-                    type="button"
-                    onClick={onBrowseDiscover}
-                    className="wr-glass-pill wr-press inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[13px] font-medium text-[var(--ink-primary)]"
-                  >
-                    <Compass className="h-3.5 w-3.5 opacity-80" strokeWidth={1.75} />
-                    <span>Browse Discover</span>
-                  </button>
-                )}
+                {displaySavedPins.length === 0 &&
+                  visibleDiscoverPicks.length === 0 &&
+                  onBrowseDiscover && (
+                    <button
+                      type="button"
+                      onClick={onBrowseDiscover}
+                      className="wr-glass-pill wr-press inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[13px] font-medium text-[var(--ink-primary)]"
+                    >
+                      <Compass className="h-3.5 w-3.5 opacity-80" strokeWidth={1.75} />
+                      <span>Browse Discover</span>
+                    </button>
+                  )}
               </div>
             </div>
 
-            {/* Quick-Load Strip From Saved Collection */}
-            {visibleSavedPins.length > 0 && (
-              <div className="mt-6 border-t border-[var(--border-subtle)] pt-5">
-                <div className="mb-3 flex items-center justify-between gap-2">
+            {/* Quick-Load Strip 1: From Your Saved Collection */}
+            {displaySavedPins.length > 0 && (
+              <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="text-[12px] font-medium tracking-wide text-[var(--ink-secondary)]">
                     From your Saved
                   </span>
-                  {onBrowseDiscover && (
+                  {visibleDiscoverPicks.length === 0 && onBrowseDiscover && (
                     <button
                       type="button"
                       onClick={onBrowseDiscover}
@@ -1055,7 +1086,7 @@ export function LightTableCanvas({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                  {visibleSavedPins.map((pin) => {
+                  {displaySavedPins.map((pin) => {
                     const thumbSrc =
                       normalizeDisplayThumbUrl(pin.thumbUrl || pin.remoteUrl, {
                         provider: pin.provider,
@@ -1087,6 +1118,95 @@ export function LightTableCanvas({
                             {pin.name}
                           </span>
                         </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Quick-Load Strip 2: From Your Discover Feed */}
+            {visibleDiscoverPicks.length > 0 && onPickDiscoverCandidate && (
+              <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium tracking-wide text-[var(--ink-secondary)]">
+                    From your Discover feed
+                  </span>
+                  {onBrowseDiscover && (
+                    <button
+                      type="button"
+                      onClick={onBrowseDiscover}
+                      className="wr-press inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    >
+                      <Compass className="h-3 w-3" />
+                      <span>Browse Discover</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {visibleDiscoverPicks.map((cand) => {
+                    const thumbSrc =
+                      normalizeDisplayThumbUrl(cand.thumbUrl || cand.url, {
+                        provider: cand.provider,
+                        width: cand.width,
+                        height: cand.height,
+                      }) ||
+                      cand.thumbUrl ||
+                      cand.url;
+
+                    return (
+                      <button
+                        key={cand.uid}
+                        type="button"
+                        onClick={() => onPickDiscoverCandidate(cand)}
+                        className="group wr-press relative aspect-[16/10] w-full overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--card-bg)] text-left transition-all hover:border-[var(--border-visible)] hover:shadow-md"
+                        title={`Edit "${cand.title}" in Darkroom`}
+                      >
+                        {thumbSrc ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={thumbSrc}
+                            alt={cand.title}
+                            loading="lazy"
+                            className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.05]"
+                          />
+                        ) : null}
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-2 pt-5 pb-1.5 opacity-90 transition-opacity group-hover:opacity-100">
+                          <span className="block truncate text-[10.5px] font-medium text-white/95">
+                            {cand.title}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Instant Offline Studio Samples Footer */}
+            {onLoadSample && (
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-x-2 gap-y-2 border-t border-[var(--border-subtle)] pt-4 text-[11.5px] text-[var(--ink-muted)]">
+                <span>Or test with a studio sample:</span>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  {SAMPLE_ARTWORKS.map((sample) => {
+                    const meta = STUDIO_SAMPLE_SHORT_LABELS[sample.id];
+                    return (
+                      <button
+                        key={sample.id}
+                        type="button"
+                        onClick={() => onLoadSample(sample.id)}
+                        title={sample.subtitle}
+                        className="wr-glass-pill wr-press inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      >
+                        {meta?.dot && (
+                          <span
+                            aria-hidden="true"
+                            className="h-2 w-2 rounded-full ring-1 ring-white/20"
+                            style={{ backgroundColor: meta.dot }}
+                          />
+                        )}
+                        <span>{meta?.label ?? sample.name}</span>
                       </button>
                     );
                   })}

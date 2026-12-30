@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bookmark,
   Check,
+  Compass,
   Download,
   ExternalLink,
   FolderPlus,
@@ -64,6 +66,7 @@ export interface SavedViewProps {
     sharedPins: PinnedRecord[]
   ) => Promise<void> | void;
   onDismissSharedBoard: () => void;
+  onBrowseDiscover?: () => void;
   onNotify: (message: string) => void;
 }
 
@@ -724,6 +727,7 @@ export function SavedView({
   onImportLibrary,
   onImportSharedBoard,
   onDismissSharedBoard,
+  onBrowseDiscover,
   onNotify,
 }: SavedViewProps) {
   const [downloadingUid, setDownloadingUid] = useState<string | null>(null);
@@ -1762,14 +1766,27 @@ export function SavedView({
 
               {/* Saved Grid or Contextual Empty State */}
               {pins.length === 0 ? (
-                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-14 text-center">
-                  <p className="font-serif text-[19px] font-normal text-[var(--ink-primary)]">
-                    No saved wallpapers yet.
+                <div className="flex flex-col items-center rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-16 text-center">
+                  <div className="wr-glass-pill mb-4 flex h-12 w-12 items-center justify-center rounded-full text-[var(--accent-brass)]">
+                    <Bookmark className="h-5 w-5" strokeWidth={1.65} />
+                  </div>
+                  <p className="font-serif text-[22px] font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
+                    Your gallery is empty
                   </p>
-                  <p className="mt-1.5 text-[13px] text-[var(--ink-muted)]">
-                    Bookmark any piece while browsing to keep it here across
-                    sessions.
+                  <p className="mt-2 max-w-[420px] text-[13px] leading-relaxed text-[var(--ink-muted)]">
+                    Bookmark wallpapers while exploring to collect favorites,
+                    organize named boards, or share a board link.
                   </p>
+                  {onBrowseDiscover && (
+                    <button
+                      type="button"
+                      onClick={onBrowseDiscover}
+                      className="wr-cta-shine wr-press mt-6 inline-flex items-center gap-2 rounded-full bg-[var(--cta-bg)] px-5 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] shadow-sm"
+                    >
+                      <Compass className="h-3.5 w-3.5" strokeWidth={1.85} />
+                      <span>Explore Wallpapers</span>
+                    </button>
+                  )}
                 </div>
               ) : activeBoard && activeBoardPins.length === 0 ? (
                 <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-12 text-center">
@@ -1793,31 +1810,24 @@ export function SavedView({
               )}
             </section>
 
-            {/* Hidden Wallpapers */}
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
-                <div className="flex items-baseline gap-2.5">
-                  <h2 className="font-serif text-[20px] font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
-                    Hidden
-                  </h2>
-                  <span className="font-mono-tabular text-xs text-[var(--ink-muted)]">
-                    {hiddenCount}
-                  </span>
+            {/* Hidden Wallpapers (only shown when at least one item is hidden) */}
+            {hiddenCount > 0 && (
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="font-serif text-[20px] font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
+                      Hidden
+                    </h2>
+                    <span className="font-mono-tabular text-xs text-[var(--ink-muted)]">
+                      {hiddenCount}
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-[var(--ink-muted)]">
+                    Restoring brings back both the image and its duplicate
+                    fingerprint
+                  </p>
                 </div>
-                <p className="text-[12px] text-[var(--ink-muted)]">
-                  Restoring brings back both the image and its duplicate
-                  fingerprint
-                </p>
-              </div>
 
-              {entries.length === 0 &&
-              legacyUids.length === 0 &&
-              orphanDhashes.length === 0 ? (
-                <div className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-8 text-center text-[13px] text-[var(--ink-muted)]">
-                  Nothing hidden yet. Pieces you hide stay out of your feed
-                  automatically.
-                </div>
-              ) : (
                 <div className="space-y-4">
                   {entries.length > 0 && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -1923,8 +1933,8 @@ export function SavedView({
                     </div>
                   )}
                 </div>
-              )}
-            </section>
+              </section>
+            )}
           </>
         )}
       </div>

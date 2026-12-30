@@ -44,7 +44,7 @@ import {
   type StudioAdjustments,
   type StudioCropPresetId,
 } from "@/lib/darkroomStudio";
-import { GRADE_PRESETS } from "@/lib/layouts";
+import { GRADE_PRESETS, LAYOUT_PRESETS } from "@/lib/layouts";
 import { getLearningSummary } from "@/lib/learning/engine";
 import {
   commitWallroomHistory,
@@ -61,6 +61,7 @@ import {
   extractThemeFromScreenshot,
   getThemeById,
 } from "@/lib/palettes";
+import { renderSampleToBlob } from "@/lib/sampleArtwork";
 import {
   blockEntry,
   isEntryBlocked,
@@ -71,6 +72,7 @@ import {
   unblockEntry,
 } from "@/lib/storage";
 import { exportStudioImage } from "@/lib/webglLut";
+import { analyzeImageInWorker } from "@/lib/workerClient";
 import type {
   BlocklistState,
   DiscoveryCandidate,
@@ -186,6 +188,9 @@ export function WallroomClientApp() {
   const [learningRevision, setLearningRevision] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [discoverQuickPicks, setDiscoverQuickPicks] = useState<
+    DiscoveryCandidate[]
+  >([]);
   const [discoveryCommand, setDiscoveryCommand] =
     useState<DiscoveryExternalCommand | null>(null);
   const [historyRouteEvent, setHistoryRouteEvent] =
@@ -865,6 +870,21 @@ export function WallroomClientApp() {
     setCropPreset("original");
   }, []);
 
+  const handleQuickPicksChange = useCallback(
+    (candidates: DiscoveryCandidate[]) => {
+      setDiscoverQuickPicks(candidates.slice(0, 6));
+    },
+    []
+  );
+
+  const visibleDiscoverQuickPicks = useMemo(
+    () =>
+      discoverQuickPicks.filter(
+        (c) => !isEntryBlocked(blocklist, { uid: c.uid, dhash: c.thumbDhash })
+      ),
+    [blocklist, discoverQuickPicks]
+  );
+
   const handleBrowseDiscoverFromDarkroom = useCallback(() => {
     navigateToAppTab("curate", "push");
   }, [navigateToAppTab]);
@@ -1111,6 +1131,104 @@ export function WallroomClientApp() {
       });
     },
     [loadRemoteIntoDarkroom, showToast]
+  );
+
+  const handlePickDiscoverCandidateInDarkroom = useCallback(
+    (cand: DiscoveryCandidate) => {
+      void loadRemoteIntoDarkroom({
+        uid: cand.uid,
+        name: cand.title,
+        url: cand.url,
+        thumbUrl: cand.thumbUrl,
+        provider: cand.provider,
+        license: cand.license,
+        licenseUrl: cand.licenseUrl,
+        attribution:
+          cand.attribution ||
+          (cand.provider === "konachan" || cand.provider === "wallhaven"
+            ? cand.provenance?.uploader
+            : undefined),
+        authorUrl: cand.authorUrl,
+        sourceUrl: cand.sourceUrl,
+        artistSourceUrl: cand.artistSourceUrl,
+        downloadLocation: cand.downloadLocation,
+      });
+    },
+    [loadRemoteIntoDarkroom]
+  );
+
+  const handleLoadSampleIntoDarkroom = useCallback(
+    async (sampleId: string) => {
+      setLoadingDarkroomRemote(true);
+      try {
+        const { blob, width, height, name } =
+          await renderSampleToBlob(sampleId);
+        const objectUrl = URL.createObjectURL(blob);
+        objectUrlsRef.current.add(objectUrl);
+
+        const decoded = await decodeBlobToImageAndRgba(objectUrl);
+        const id = `sample-${sampleId}`;
+        const uid = `sample-${sampleId}`;
+        setDecodedImageLru(id, decoded.img);
+
+        const isPinned = pins.some((p) => p.uid === uid);
+        const item: StudioItem = {
+          id,
+          uid,
+          name,
+          source: "sample",
+          provider: "sample",
+          objectUrl,
+          thumbUrl: objectUrl,
+          fileSize: blob.size,
+          mimeType: "image/png",
+          analyzing: true,
+          pinned: isPinned,
+        };
+
+        setItems((prev) => [item, ...prev.filter((p) => p.id !== id)]);
+        setActiveItemId(id);
+        setActiveImage(decoded.img);
+        navigateToAppTab("darkroom");
+        showToast(`Loaded studio sample "${name}"`);
+
+        void analyzeImageInWorker(
+          {
+            rgba: decoded.rgba,
+            width: decoded.width || width,
+            height: decoded.height || height,
+            fileSize: blob.size,
+            mimeType: "image/png",
+          },
+          theme,
+          LAYOUT_PRESETS[0],
+          { allowSub4k: true, computeGradedProjection: false }
+        )
+          .then((report) => {
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === id ? { ...it, report, analyzing: false } : it
+              )
+            );
+          })
+          .catch(() => {
+            setItems((prev) =>
+              prev.map((it) =>
+                it.id === id ? { ...it, analyzing: false } : it
+              )
+            );
+          });
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? `Failed to load sample: ${err.message}`
+            : "Failed to load studio sample"
+        );
+      } finally {
+        setLoadingDarkroomRemote(false);
+      }
+    },
+    [navigateToAppTab, pins, setDecodedImageLru, showToast, theme]
   );
 
   const handleTogglePinItem = useCallback(
@@ -1599,6 +1717,7 @@ export function WallroomClientApp() {
           onDiscoveryRouteChange={handleDiscoveryRouteChange}
           onActiveSearchChange={setSearchQuery}
           onRecentSearchesChange={setRecentSearches}
+          onQuickPicksChange={handleQuickPicksChange}
           onTogglePin={(cand, score, dhash, profile) =>
             void handleTogglePinCandidate(cand, score, dhash, profile)
           }
@@ -1677,6 +1796,7 @@ export function WallroomClientApp() {
           onImportLibrary={handleImportLibrary}
           onImportSharedBoard={handleImportSharedBoard}
           onDismissSharedBoard={handleDismissSharedBoard}
+          onBrowseDiscover={handleBrowseDiscoverFromDarkroom}
           onNotify={(msg) => showToast(msg)}
         />
       )}
@@ -1689,6 +1809,7 @@ export function WallroomClientApp() {
             activeItem={activeItem}
             activeImage={activeImage}
             savedPins={pins}
+            discoverQuickPicks={visibleDiscoverQuickPicks}
             loadingRemote={loadingDarkroomRemote}
             lutData={lutData}
             lutGridSize={LUT_GRID_SIZE}
@@ -1697,6 +1818,10 @@ export function WallroomClientApp() {
             cropPreset={cropPreset}
             onCropPresetChange={setCropPreset}
             onSelectSavedPin={handleSelectSavedPinInDarkroom}
+            onPickDiscoverCandidate={handlePickDiscoverCandidateInDarkroom}
+            onLoadSample={(sampleId) =>
+              void handleLoadSampleIntoDarkroom(sampleId)
+            }
             onBrowseDiscover={handleBrowseDiscoverFromDarkroom}
             onResetAll={handleResetDarkroom}
             onSelectItem={setActiveItemId}

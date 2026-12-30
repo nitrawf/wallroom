@@ -31,7 +31,6 @@ import {
   type MockupOsId,
 } from "@/components/DesktopMockupOverlay";
 import { isDirectCorsUrl } from "@/lib/directCors";
-import { formatNativeVerifiedLabel } from "@/lib/resolution";
 import { normalizeDisplayThumbUrl } from "@/lib/smartCrop";
 import type {
   AspectRatioId,
@@ -1168,7 +1167,13 @@ export function WallpaperLightbox({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
         return;
       }
       if (e.key === "Escape") {
@@ -1178,6 +1183,8 @@ export function WallpaperLightbox({
         else if (flagMenuOpen) setFlagMenuOpen(false);
         else if (zoom100) setZoom100(false);
         else onClose();
+      } else if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
       } else if ((e.key === "ArrowLeft" || e.key === "k" || e.key === "K") && hasPrev) {
         e.preventDefault();
         onPrev();
@@ -1198,6 +1205,9 @@ export function WallpaperLightbox({
       } else if (e.key === "s" || e.key === "S") {
         e.preventDefault();
         onTogglePin(item, getZoomDwellMs());
+      } else if (e.key === "e" || e.key === "E") {
+        e.preventDefault();
+        onOpenInDarkroom(item);
       } else if (e.key === "d" || e.key === "D") {
         e.preventDefault();
         onDownload(item, getZoomDwellMs());
@@ -1232,6 +1242,7 @@ export function WallpaperLightbox({
     onGreatWallpaper,
     onMoreLikeThis,
     onNext,
+    onOpenInDarkroom,
     onPrev,
     onTogglePin,
     showHotkeys,
@@ -1255,7 +1266,10 @@ export function WallpaperLightbox({
   const profile = report?.mediaProfile ?? candidate.provenance?.detectedProfile;
   const providerLabel = PROVIDER_LABELS[candidate.provider] ?? candidate.provider;
 
-  const nativeVerifiedLabel = formatNativeVerifiedLabel(width, height);
+  const is4kOrHigher = Boolean(
+    (width && height && Math.max(width, height) >= 3200) ||
+      /4k|5k|6k|8k|uhd/i.test(candidate.resolutionHint || "")
+  );
 
   const archivalShortMeta =
     camera ||
@@ -1701,6 +1715,9 @@ export function WallpaperLightbox({
                 <kbd className="font-mono-tabular text-[var(--accent-brass)]">S</kbd> Save
               </span>
               <span>
+                <kbd className="font-mono-tabular text-[var(--accent-brass)]">E</kbd> Darkroom
+              </span>
+              <span>
                 <kbd className="font-mono-tabular text-[var(--accent-brass)]">G</kbd> Love this
               </span>
               <span>
@@ -1801,12 +1818,12 @@ export function WallpaperLightbox({
               )}
             </div>
 
-            {/* Quiet Hairline 3-Button Row: Save, Similar, Hide */}
-            <div ref={hideMenuWrapRef} className="relative grid grid-cols-3 gap-1.5">
+            {/* Balanced 2x2 Hairline Action Grid: Save, Darkroom, Similar, Hide */}
+            <div ref={hideMenuWrapRef} className="relative grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => onTogglePin(item, getZoomDwellMs())}
-                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium ${
+                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-2 text-[12px] font-medium ${
                   isPinned
                     ? "border-[var(--accent-brass)]/45 bg-[var(--accent-brass-dim)] text-[var(--accent-brass)]"
                     : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
@@ -1828,9 +1845,21 @@ export function WallpaperLightbox({
               <button
                 type="button"
                 onClick={() => {
+                  onOpenInDarkroom(item);
+                }}
+                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
+                title="Edit in Darkroom (E)"
+              >
+                <Sliders className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Darkroom</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   onMoreLikeThis(item);
                 }}
-                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
+                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
                 title="Find visually similar wallpapers (F)"
               >
                 <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
@@ -1844,7 +1873,7 @@ export function WallpaperLightbox({
                   setCropMenuOpen(false);
                   setNotForMeOpen((v) => !v);
                 }}
-                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2 py-2 text-[12px] font-medium ${
+                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-2 text-[12px] font-medium ${
                   notForMeOpen
                     ? "border-[var(--lightbox-rail-control-border-hover)] bg-[var(--lightbox-rail-control-hover)] text-[var(--ink-primary)]"
                     : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
@@ -1896,8 +1925,8 @@ export function WallpaperLightbox({
                         onClick={() => {
                           onClickColor(hex);
                         }}
-                        aria-label={`Browse wallpapers matching ${hex}`}
-                        title={`Browse ${hex}`}
+                        aria-label={`Find wallpapers in ${hex}`}
+                        title={`Find wallpapers in ${hex}`}
                         className="wr-press-sm group flex h-7 w-7 items-center justify-center rounded-full focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
                       >
                         <span
@@ -1932,7 +1961,7 @@ export function WallpaperLightbox({
                 }
                 if (cleanTags.length === 0) return null;
                 return (
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {cleanTags.map((tag, idx) => (
                       <button
                         key={`${tag}-${idx}`}
@@ -1940,8 +1969,8 @@ export function WallpaperLightbox({
                         onClick={() => {
                           onClickTag(tag);
                         }}
-                        className="wr-press-sm text-[12px] text-[var(--ink-secondary)] underline-offset-4 transition-colors hover:text-[var(--ink-primary)] hover:underline"
-                        title={`Browse "${tag}"`}
+                        className="wr-press-sm rounded-full border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
+                        title={`Search wallpapers tagged "${tag}"`}
                       >
                         {tag}
                       </button>
@@ -2031,14 +2060,16 @@ export function WallpaperLightbox({
                       : status === "caution"
                         ? `Review details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
                         : status === "verified" || (Boolean(report) && !report?.rejected)
-                          ? `${nativeVerifiedLabel}${
-                              archivalShortMeta ? ` · ${archivalShortMeta}` : ""
-                            }`
+                          ? camera
+                            ? `Verified sharp · ${camera}`
+                            : "Verified sharp · Details"
                           : item.curatedByMetadata
                             ? candidate.provider === "cleveland"
-                              ? `Museum archive${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
-                              : `Server-curated${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`
-                            : `Archival details${archivalShortMeta ? ` · ${archivalShortMeta}` : ""}`}
+                              ? "Museum archive · Quality details"
+                              : is4kOrHigher
+                                ? "Curated 4K · Quality details"
+                                : "Quality & details"
+                            : "Quality & details"}
                 </span>
               </span>
 
@@ -2205,7 +2236,7 @@ export function WallpaperLightbox({
                   </p>
                 )}
 
-                {/* Love this + Flag Issue + Open in Darkroom */}
+                {/* Love this + Flag Issue */}
                 <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                   <div className="flex items-center gap-1.5">
                     <button
@@ -2260,17 +2291,6 @@ export function WallpaperLightbox({
                       ))}
                     </div>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenInDarkroom(item);
-                    }}
-                    className="wr-press flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <Sliders className="h-3 w-3" strokeWidth={1.7} />
-                    <span>Open in Darkroom</span>
-                  </button>
                 </div>
               </div>
             )}

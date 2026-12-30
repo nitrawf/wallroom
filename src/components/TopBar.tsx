@@ -9,11 +9,11 @@ import React, {
 } from "react";
 import {
   Clock,
+  Fingerprint,
   Moon,
   MoreHorizontal,
   Search,
   Sliders,
-  Sparkles,
   Sun,
   Upload,
   X,
@@ -143,16 +143,15 @@ function WallroomApertureEmblem() {
     >
       <defs>
         <linearGradient
-          id="wr-brand-prism"
+          id="wr-brand-brass"
           x1="4"
           y1="3"
           x2="20"
           y2="21"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="var(--gemini-a)" />
-          <stop offset="52%" stopColor="var(--gemini-b)" />
-          <stop offset="100%" stopColor="var(--accent-brass)" />
+          <stop offset="0%" stopColor="var(--accent-brass)" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.88" />
         </linearGradient>
       </defs>
 
@@ -183,10 +182,10 @@ function WallroomApertureEmblem() {
       {/* Geometric optical shutter facets */}
       <path
         d="M12 6.2L17.8 12L12 17.8L6.2 12L12 6.2Z"
-        stroke="url(#wr-brand-prism)"
+        stroke="url(#wr-brand-brass)"
         strokeWidth="1.2"
         strokeLinejoin="round"
-        className="opacity-75 transition-opacity duration-300 group-hover:opacity-100"
+        className="opacity-80 transition-opacity duration-300 group-hover:opacity-100"
       />
 
       {/* Central precision optical lens point */}
@@ -198,10 +197,10 @@ function WallroomApertureEmblem() {
         className="opacity-90 transition-transform duration-300 origin-center group-hover:scale-110"
       />
 
-      {/* Subtle prismatic corner glint (intensifies on hover) */}
+      {/* Subtle brushed-brass corner glint (intensifies on hover) */}
       <path
         d="M18.3 3.7L18.85 5.15L20.3 5.7L18.85 6.25L18.3 7.7L17.75 6.25L16.3 5.7L17.75 5.15L18.3 3.7Z"
-        fill="url(#wr-brand-prism)"
+        fill="url(#wr-brand-brass)"
         className="origin-[18.3px_5.7px] scale-90 opacity-65 transition-all duration-300 ease-out group-hover:scale-110 group-hover:opacity-100"
       />
     </svg>
@@ -616,7 +615,7 @@ export function TopBar({
               onClick={() => handleSelectColor(swatch.hex)}
               aria-label={`Browse ${swatch.label} wallpapers`}
               title={swatch.label}
-              className="group relative flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              className="group relative flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80"
             >
               <span
                 className="h-5 w-5 rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.22)] ring-1 ring-inset ring-[var(--border-visible)] transition-shadow group-hover:ring-[var(--ink-primary)]/50"
@@ -696,7 +695,7 @@ export function TopBar({
             <button
               type="button"
               onClick={handleWordmarkClick}
-              className="wr-press group inline-flex shrink-0 items-center gap-2 rounded-full py-1 pr-1.5 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)]"
+              className="wr-press group inline-flex shrink-0 items-center gap-2 rounded-full py-1 pr-1.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80"
             >
               <WallroomApertureEmblem />
               <span className="font-serif text-[19px] leading-none font-normal tracking-[-0.024em] text-[var(--ink-primary)] transition-opacity duration-200 group-hover:opacity-85">
@@ -920,11 +919,11 @@ export function TopBar({
                 <button
                   type="button"
                   onClick={onOpenLearningInspector}
-                  aria-label="Your Taste"
-                  title="Your Taste"
-                  className="wr-press wr-press-sm wr-glass-pill relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] sm:h-[34px] sm:w-[34px]"
+                  aria-label="Your Taste & Curation"
+                  title="Your Taste — locally learned preferences"
+                  className="wr-press wr-press-sm wr-glass-pill relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:h-[34px] sm:w-[34px]"
                 >
-                  <Sparkles className="h-[15px] w-[15px]" strokeWidth={1.65} />
+                  <Fingerprint className="h-[15px] w-[15px]" strokeWidth={1.65} />
                   {feedbackCount > 0 && (
                     <span
                       aria-hidden="true"
@@ -938,7 +937,7 @@ export function TopBar({
                   onClick={handleToggleTheme}
                   aria-label={themeToggleLabel}
                   title={themeToggleLabel}
-                  className="wr-press wr-press-sm wr-glass-pill relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] sm:h-[34px] sm:w-[34px]"
+                  className="wr-press wr-press-sm wr-glass-pill relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:h-[34px] sm:w-[34px]"
                 >
                   <span className="relative flex h-4 w-4 items-center justify-center">
                     <Sun

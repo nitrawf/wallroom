@@ -13,13 +13,13 @@ import {
   Box,
   Check,
   ChevronDown,
+  Compass,
   Contrast,
   Monitor,
   MoonStar,
   Palette,
   Shuffle,
   SlidersHorizontal,
-  Sparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -68,7 +68,7 @@ interface TabChromaticStyle {
 
 const TAB_CHROMATIC_META: Record<InterestTabId, TabChromaticStyle> = {
   "for-you": {
-    icon: Sparkles,
+    icon: Compass,
     iconColorVar: "var(--tab-for-you-icon)",
     lineVar: "var(--tab-for-you-line)",
     haloVar: "var(--tab-for-you-halo)",
@@ -277,6 +277,9 @@ export interface DiscoveryNavProps {
   shuffling?: boolean;
   shuffleSignal?: number;
 
+  // Inline status indicator rendered cleanly on the right end of Row 2 (Mood Strip)
+  statusIndicator?: React.ReactNode;
+
   // Quiet bottom hairline curation progress
   isCurating?: boolean;
   curatingProgress?: number;
@@ -347,6 +350,7 @@ export function DiscoveryNav({
   onShuffle,
   shuffling = false,
   shuffleSignal = 0,
+  statusIndicator,
   isCurating = false,
   curatingProgress,
 }: DiscoveryNavProps) {
@@ -807,7 +811,7 @@ export function DiscoveryNav({
                   aria-pressed={active}
                   title={swatch.label}
                   onClick={() => onChangeColor(active ? "" : swatch.hex)}
-                  className={`wr-press flex items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] ${
+                  className={`wr-press flex items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 ${
                     isMobile ? "h-10 w-10" : "h-7 w-7"
                   }`}
                 >
@@ -835,56 +839,63 @@ export function DiscoveryNav({
           >
             Source
           </label>
-          <select
-            id={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
-            value={sourceFilter}
-            onChange={(e) => onChangeSource(e.target.value as ProviderId | "all")}
-            className={`w-full rounded-[9px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-3 text-[12.5px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent-brass)] focus:outline-none ${
-              isMobile ? "h-[44px]" : "h-9"
-            }`}
-          >
-            {SOURCE_OPTIONS.map((opt) => (
-              <option
-                key={opt.id}
-                value={opt.id}
-                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-              >
-                {opt.label}
-              </option>
-            ))}
-            {keyedAvailable.pexels && (
-              <option
-                value="pexels"
-                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-              >
-                Pexels
-              </option>
-            )}
-            {keyedAvailable.unsplash && (
-              <option
-                value="unsplash"
-                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-              >
-                Unsplash
-              </option>
-            )}
-            {keyedAvailable.pixabay && (
-              <option
-                value="pixabay"
-                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-              >
-                Pixabay
-              </option>
-            )}
-            {keyedAvailable.flickr && (
-              <option
-                value="flickr"
-                className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
-              >
-                Flickr
-              </option>
-            )}
-          </select>
+          <div className="relative">
+            <select
+              id={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
+              value={sourceFilter}
+              onChange={(e) => onChangeSource(e.target.value as ProviderId | "all")}
+              className={`wr-glass-pill w-full cursor-pointer appearance-none rounded-[10px] pl-3 pr-9 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-visible)] focus:border-[var(--accent-brass)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/75 ${
+                isMobile ? "h-[44px]" : "h-9"
+              }`}
+            >
+              {SOURCE_OPTIONS.map((opt) => (
+                <option
+                  key={opt.id}
+                  value={opt.id}
+                  className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                >
+                  {opt.label}
+                </option>
+              ))}
+              {keyedAvailable.pexels && (
+                <option
+                  value="pexels"
+                  className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                >
+                  Pexels
+                </option>
+              )}
+              {keyedAvailable.unsplash && (
+                <option
+                  value="unsplash"
+                  className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                >
+                  Unsplash
+                </option>
+              )}
+              {keyedAvailable.pixabay && (
+                <option
+                  value="pixabay"
+                  className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                >
+                  Pixabay
+                </option>
+              )}
+              {keyedAvailable.flickr && (
+                <option
+                  value="flickr"
+                  className="bg-[var(--bg-surface)] text-[var(--ink-primary)]"
+                >
+                  Flickr
+                </option>
+              )}
+            </select>
+            <ChevronDown
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 right-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+              strokeWidth={1.75}
+            />
+          </div>
         </div>
 
         {/* Purity */}
@@ -920,7 +931,7 @@ export function DiscoveryNav({
           </div>
         </div>
 
-        {/* 1:1 Pixel Verification Toggle */}
+        {/* Strict Pixel Quality Toggle */}
         <div className="border-t border-[var(--border-subtle)] pt-3">
           <button
             type="button"
@@ -933,10 +944,10 @@ export function DiscoveryNav({
           >
             <div>
               <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
-                1:1 pixel verification
+                Strict pixel quality
               </div>
               <div className="text-[11px] text-[var(--ink-muted)]">
-                Auto-audit open sources; verify others on demand
+                Inspect native pixels in preview &amp; hide borderline matches
               </div>
             </div>
             <span
@@ -1188,7 +1199,7 @@ export function DiscoveryNav({
                 aria-label="Shuffle fresh wallpapers"
                 aria-busy={shuffling || undefined}
                 title="Shuffle fresh wallpapers (R)"
-                className="wr-press wr-press-sm wr-glass-active-pill group inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-brass)]/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-brass)] disabled:cursor-wait disabled:opacity-60 sm:h-[33px] sm:w-auto sm:px-3.5"
+                className="wr-press wr-press-sm wr-glass-active-pill group inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-brass)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 disabled:cursor-wait disabled:opacity-60 sm:h-[33px] sm:w-auto sm:px-3.5"
               >
                 <span
                   className={`inline-flex shrink-0 ${
@@ -1208,86 +1219,94 @@ export function DiscoveryNav({
             </div>
           </div>
 
-          {/* Row 2 (38px mobile / 40px desktop): Subcategory & Mood Pills with 6px Atmospheric Color-Mood Dots */}
-          <div
-            className="relative flex h-[38px] items-center sm:h-[40px]"
-            style={moodMaskStyle}
-          >
+          {/* Row 2 (38px mobile / 40px desktop): Subcategory & Mood Pills + Inline Live Curation Status */}
+          <div className="flex h-[38px] items-center justify-between gap-2 sm:h-[40px] sm:gap-3">
             <div
-              ref={moodStripRef}
-              role="tablist"
-              aria-label="Moods & subcategories"
-              className="scrollbar-none relative flex h-full w-full snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-8 sm:gap-1.5"
+              className="relative flex h-full min-w-0 flex-1 items-center"
+              style={moodMaskStyle}
             >
-              {/* Spring-gliding frosted liquid-glass subcategory capsule */}
-              <span
-                aria-hidden="true"
-                className="wr-glass-active-pill pointer-events-none absolute left-0 z-0 rounded-full"
-                style={{
-                  top: moodIndicator.top,
-                  height: moodIndicator.height,
-                  width: moodIndicator.width,
-                  transform: `translate3d(${moodIndicator.left}px, 0, 0)`,
-                  opacity: moodIndicator.visible ? 1 : 0,
-                  transition: moodIndicator.animate
-                    ? "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), width 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
-                    : "opacity 200ms ease",
-                }}
-              />
+              <div
+                ref={moodStripRef}
+                role="tablist"
+                aria-label="Moods & subcategories"
+                className="scrollbar-none relative flex h-full w-full snap-x snap-mandatory items-center gap-1 overflow-x-auto pr-6 sm:gap-1.5"
+              >
+                {/* Spring-gliding frosted liquid-glass subcategory capsule */}
+                <span
+                  aria-hidden="true"
+                  className="wr-glass-active-pill pointer-events-none absolute left-0 z-0 rounded-full"
+                  style={{
+                    top: moodIndicator.top,
+                    height: moodIndicator.height,
+                    width: moodIndicator.width,
+                    transform: `translate3d(${moodIndicator.left}px, 0, 0)`,
+                    opacity: moodIndicator.visible ? 1 : 0,
+                    transition: moodIndicator.animate
+                      ? "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), width 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease"
+                      : "opacity 200ms ease",
+                  }}
+                />
 
-              {collections.map((col) => {
-                const isSelected =
-                  viewMode === "collection" && activeCollectionId === col.id;
-                const isDefaultPill = Boolean(col.isCategoryAll || col.isYourMix);
-                const dot = isDefaultPill ? null : getMoodDotSpec(col);
-                const pillTitle =
-                  isSelected && !isDefaultPill
-                    ? `${col.subtitle} (click again for ${defaultPillLabel})`
-                    : col.subtitle;
-                return (
-                  <button
-                    key={col.id}
-                    ref={(el) => {
-                      if (el) moodBtnRefs.current.set(col.id, el);
-                      else moodBtnRefs.current.delete(col.id);
-                    }}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    title={pillTitle}
-                    onClick={() => onSelectCollection(col)}
-                    className={`wr-press relative z-10 inline-flex shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12.5px] sm:px-3 sm:text-[12.5px] ${
-                      isSelected
-                        ? "font-medium text-[var(--ink-primary)]"
-                        : "font-normal text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    {dot && (
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full transition-transform duration-200"
-                        style={
-                          dot.isOled
-                            ? {
-                                backgroundColor: "#060609",
-                                boxShadow: isSelected
-                                  ? `0 0 0 1.35px ${dot.color}, 0 0 8px ${dot.color}88`
-                                  : `0 0 0 1.25px ${dot.color}`,
-                              }
-                            : {
-                                backgroundColor: dot.color,
-                                boxShadow: isSelected
-                                  ? `0 0 8px ${dot.color}99, inset 0 0 0 0.5px rgba(255,255,255,0.28)`
-                                  : "inset 0 0 0 0.5px rgba(255,255,255,0.2)",
-                              }
-                        }
-                      />
-                    )}
-                    <span>{col.label}</span>
-                  </button>
-                );
-              })}
+                {collections.map((col) => {
+                  const isSelected =
+                    viewMode === "collection" && activeCollectionId === col.id;
+                  const isDefaultPill = Boolean(col.isCategoryAll || col.isYourMix);
+                  const dot = isDefaultPill ? null : getMoodDotSpec(col);
+                  const pillTitle =
+                    isSelected && !isDefaultPill
+                      ? `${col.subtitle} (click again for ${defaultPillLabel})`
+                      : col.subtitle;
+                  return (
+                    <button
+                      key={col.id}
+                      ref={(el) => {
+                        if (el) moodBtnRefs.current.set(col.id, el);
+                        else moodBtnRefs.current.delete(col.id);
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      title={pillTitle}
+                      onClick={() => onSelectCollection(col)}
+                      className={`wr-press relative z-10 inline-flex shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[12.5px] sm:px-3 sm:text-[12.5px] ${
+                        isSelected
+                          ? "font-medium text-[var(--ink-primary)]"
+                          : "font-normal text-[var(--ink-muted)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {dot && (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full transition-transform duration-200"
+                          style={
+                            dot.isOled
+                              ? {
+                                  backgroundColor: "#060609",
+                                  boxShadow: isSelected
+                                    ? `0 0 0 1.35px ${dot.color}, 0 0 8px ${dot.color}88`
+                                    : `0 0 0 1.25px ${dot.color}`,
+                                }
+                              : {
+                                  backgroundColor: dot.color,
+                                  boxShadow: isSelected
+                                    ? `0 0 8px ${dot.color}99, inset 0 0 0 0.5px rgba(255,255,255,0.28)`
+                                    : "inset 0 0 0 0.5px rgba(255,255,255,0.2)",
+                                }
+                          }
+                        />
+                      )}
+                      <span>{col.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+
+            {statusIndicator && (
+              <div className="flex shrink-0 items-center gap-2 pl-0.5">
+                {statusIndicator}
+              </div>
+            )}
           </div>
 
           {/* Conditional Row 3 (0px when inactive): Are.na Back-Breadcrumb + Baymard Removable Filter Chips */}
@@ -1371,7 +1390,7 @@ export function DiscoveryNav({
           )}
         </div>
 
-        {/* 1.5px Gemini-Gradient Curation Verification Progress Hairline flush along bottom */}
+        {/* 1.5px Warm-Brass Curation Verification Progress Hairline flush along bottom */}
         <div
           aria-hidden={!isCurating}
           role={isCurating ? "progressbar" : undefined}
@@ -1386,10 +1405,10 @@ export function DiscoveryNav({
           }`}
         >
           {isCurating && !isDeterminateProgress ? (
-            <div className="wr-brass-indeterminate h-full bg-gradient-to-r from-[var(--gemini-a)] via-[var(--gemini-b)] to-[var(--accent-brass)]" />
+            <div className="wr-brass-indeterminate h-full bg-gradient-to-r from-transparent via-[var(--accent-brass)] to-transparent" />
           ) : (
             <div
-              className="h-full bg-gradient-to-r from-[var(--gemini-a)] via-[var(--gemini-b)] to-[var(--accent-brass)] transition-[width] duration-500 ease-out"
+              className="h-full bg-gradient-to-r from-[var(--accent-brass)]/75 via-[var(--accent-brass)] to-[var(--ink-primary)]/80 transition-[width] duration-500 ease-out"
               style={{ width: isCurating ? `${progressPct}%` : "100%" }}
             />
           )}

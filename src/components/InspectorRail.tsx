@@ -760,7 +760,7 @@ export function InspectorRail({
   const formattedSize = formatFileSize(activeItem?.fileSize);
 
   const specsLabel = useMemo(() => {
-    if (!activeItem) return "Drop a wallpaper or pick from Saved";
+    if (!activeItem) return "Load a wallpaper to unlock live GPU grading";
     const parts: string[] = [];
     if (imgWidth > 0 && imgHeight > 0) {
       parts.push(`${imgWidth} × ${imgHeight}`);
@@ -856,12 +856,16 @@ export function InspectorRail({
             <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
               {activeItem ? activeItem.name : "Studio"}
             </h2>
-            <p className="font-mono-tabular mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+            <p
+              className={`mt-0.5 truncate text-[11px] text-[var(--ink-muted)] ${
+                activeItem ? "font-mono-tabular" : ""
+              }`}
+            >
               {specsLabel}
             </p>
           </div>
 
-          {hasActiveChanges && (
+          {activeItem && hasActiveChanges && (
             <button
               type="button"
               onClick={onResetAll}
@@ -878,7 +882,10 @@ export function InspectorRail({
         <div
           role="tablist"
           aria-label="Studio editing mode"
-          className="mt-3 grid grid-cols-2 gap-1 rounded-full border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] p-1"
+          aria-disabled={!activeItem || undefined}
+          className={`mt-3 grid grid-cols-2 gap-1 rounded-full border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] p-1 transition-opacity ${
+            !activeItem ? "pointer-events-none select-none opacity-45" : ""
+          }`}
         >
           <button
             type="button"
@@ -925,7 +932,12 @@ export function InspectorRail({
       </div>
 
       {/* 2. SCROLLABLE CONTROLS BODY */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
+      <div
+        aria-disabled={!activeItem || undefined}
+        className={`min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5 transition-opacity ${
+          !activeItem ? "pointer-events-none select-none opacity-45" : ""
+        }`}
+      >
         {activeTab === "adjust" ? (
           <>
             {/* One-Click Visual Looks */}
@@ -1388,61 +1400,72 @@ export function InspectorRail({
 
       {/* 3. ALWAYS-PINNED BOTTOM EXPORT DOCK */}
       <div className="sticky bottom-0 z-20 shrink-0 space-y-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] px-4 pt-3 pb-3.5 backdrop-blur-xl lg:static">
-        {/* Output Crop Pills (synced live with canvas stage) */}
         <div
-          role="group"
-          aria-label="Output crop aspect ratio"
-          className="grid grid-cols-5 gap-1 rounded-[10px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] p-1"
+          aria-disabled={!activeItem || undefined}
+          className={`space-y-2.5 transition-opacity ${
+            !activeItem ? "pointer-events-none select-none opacity-45" : ""
+          }`}
         >
-          {STUDIO_CROP_PRESETS.map((preset) => {
-            const active = cropPreset === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onCropPresetChange(preset.id)}
-                className={`wr-press rounded-[7px] py-1.5 text-center text-[11px] font-medium transition-all ${
-                  active
-                    ? "wr-glass-active-pill text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                }`}
-                title={preset.label}
-              >
-                {preset.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Split Export CTA */}
-        <div className="flex items-stretch gap-2">
-          <button
-            type="button"
-            disabled={!activeItem || isExporting}
-            onClick={onExportPng}
-            className="wr-cta-shine wr-press flex h-10 flex-1 items-center justify-center gap-2 rounded-[11px] bg-[var(--cta-bg)] px-4 text-[12.5px] font-semibold text-[var(--cta-ink)] shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-40"
+          {/* Output Crop Pills (synced live with canvas stage) */}
+          <div
+            role="group"
+            aria-label="Output crop aspect ratio"
+            className="grid grid-cols-5 gap-1 rounded-[10px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] p-1"
           >
-            {exportingFormat === "png" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            <span>Download PNG</span>
-          </button>
+            {STUDIO_CROP_PRESETS.map((preset) => {
+              const active = cropPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onCropPresetChange(preset.id)}
+                  className={`wr-press rounded-[7px] py-1.5 text-center text-[11px] font-medium transition-all ${
+                    active
+                      ? "wr-glass-active-pill text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                  title={preset.label}
+                >
+                  {preset.shortLabel}
+                </button>
+              );
+            })}
+          </div>
 
-          <button
-            type="button"
-            disabled={!activeItem || isExporting}
-            onClick={onExportJpeg}
-            className="wr-press wr-glass-pill flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[11px] px-3.5 text-[12px] font-medium text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-            title="Export compact high-quality JPEG for sharing or mobile"
-          >
-            {exportingFormat === "jpeg" && (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            )}
-            <span>JPEG</span>
-          </button>
+          {/* Split Export CTA */}
+          <div className="flex items-stretch gap-2">
+            <button
+              type="button"
+              disabled={!activeItem || isExporting}
+              onClick={onExportPng}
+              className={`wr-cta-shine wr-press flex h-10 flex-1 items-center justify-center gap-2 rounded-[11px] bg-[var(--cta-bg)] px-4 text-[12.5px] font-semibold text-[var(--cta-ink)] shadow-sm transition-opacity hover:opacity-95 disabled:cursor-not-allowed ${
+                isExporting ? "disabled:opacity-40" : ""
+              }`}
+            >
+              {exportingFormat === "png" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>Download PNG</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!activeItem || isExporting}
+              onClick={onExportJpeg}
+              className={`wr-press wr-glass-pill flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-[11px] px-3.5 text-[12px] font-medium text-[var(--ink-primary)] disabled:cursor-not-allowed ${
+                isExporting ? "disabled:opacity-40" : ""
+              }`}
+              title="Export compact high-quality JPEG for sharing or mobile"
+            >
+              {exportingFormat === "jpeg" && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              )}
+              <span>JPEG</span>
+            </button>
+          </div>
         </div>
 
         {/* Quiet Attribution / License Credit */}

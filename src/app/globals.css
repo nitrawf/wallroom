@@ -4,14 +4,14 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Atmospheric Obsidian Gallery Neutrals */
-  --bg-canvas: #0D0D10;
+  /* Atmospheric Obsidian Gallery Neutrals (Pure Uncorrupted Exhibition Wall) */
+  --bg-canvas: #0B0B0E;
   --bg-stage: #070709;
-  --bg-surface: #16161B;
-  --bg-surface-hover: #212129;
-  --bg-recessed: #121216;
-  --bg-glass: rgba(13, 13, 16, 0.70);
-  --bg-glass-strong: rgba(22, 22, 27, 0.86);
+  --bg-surface: #151519;
+  --bg-surface-hover: #202027;
+  --bg-recessed: #111115;
+  --bg-glass: rgba(11, 11, 14, 0.74);
+  --bg-glass-strong: rgba(21, 21, 25, 0.88);
   --bg-chip: rgba(255, 255, 255, 0.05);
 
   /* Specular Glass Hairlines */
@@ -26,14 +26,14 @@
 
   /* Monochrome Primary Action */
   --cta-bg: #F4F1EC;
-  --cta-ink: #0D0D10;
+  --cta-ink: #0B0B0E;
 
-  /* Signature Micro-Accent & Gemini Prismatic Accent */
+  /* Signature Warm Brushed Brass Accent (Legacy aliases mapped cleanly to warm brass) */
   --accent-brass: #D4B281;
   --accent-brass-dim: rgba(212, 178, 129, 0.16);
-  --gemini-a: #4E8BFF;
-  --gemini-b: #9368FF;
-  --gemini-c: #DF7BC7;
+  --gemini-a: #C6A474;
+  --gemini-b: #D4B281;
+  --gemini-c: #B89872;
 
   /* Archival Semantics */
   --ok: #7CC294;
@@ -43,7 +43,7 @@
   --danger-dim: rgba(217, 114, 104, 0.14);
 
   /* Card & Sliding Pill Surfaces */
-  --card-bg: #15151B;
+  --card-bg: #141419;
   --card-ring: rgba(255, 255, 255, 0.07);
   --card-hover-ring: rgba(255, 255, 255, 0.24);
   --pill-active-bg: rgba(255, 255, 255, 0.11);
@@ -52,24 +52,24 @@
   --popover-shadow: 0 24px 64px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --scrollbar-thumb: #2D2C34;
   --scrollbar-thumb-hover: #42414D;
-  --aurora-opacity: 0.32;
-  --grain-opacity: 0.028;
-  --hero-ambient-opacity: 0.46;
+  --aurora-opacity: 0.12;
+  --grain-opacity: 0.026;
+  --hero-ambient-opacity: 0.38;
 
-  /* Liquid-Glass Studio Dock, Capsule & Prismatic Shimmer Tokens */
-  --dock-bg: rgba(17, 17, 23, 0.72);
-  --dock-bg-scrolled: rgba(13, 13, 18, 0.85);
-  --dock-border: rgba(255, 255, 255, 0.11);
-  --dock-border-scrolled: rgba(255, 255, 255, 0.16);
+  /* Liquid-Glass Studio Dock, Capsule & Archival Shimmer Tokens */
+  --dock-bg: rgba(15, 15, 20, 0.74);
+  --dock-bg-scrolled: rgba(12, 12, 16, 0.86);
+  --dock-border: rgba(255, 255, 255, 0.10);
+  --dock-border-scrolled: rgba(255, 255, 255, 0.15);
   --dock-shadow:
     0 12px 36px -10px rgba(0, 0, 0, 0.56),
     0 2px 10px -2px rgba(0, 0, 0, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
     inset 0 -1px 0 rgba(255, 255, 255, 0.04);
   --dock-shadow-scrolled:
     0 20px 54px -12px rgba(0, 0, 0, 0.76),
     0 6px 18px -4px rgba(0, 0, 0, 0.52),
-    inset 0 1px 0 rgba(255, 255, 255, 0.21),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
     inset 0 -1px 0 rgba(255, 255, 255, 0.06);
   --glass-pill-bg: rgba(255, 255, 255, 0.055);
   --glass-pill-bg-hover: rgba(255, 255, 255, 0.105);
@@ -79,44 +79,61 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.13);
   --glass-active-bg: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.155) 0%,
-    rgba(255, 255, 255, 0.08) 100%
+    rgba(255, 255, 255, 0.145) 0%,
+    rgba(255, 255, 255, 0.075) 100%
   );
-  --glass-active-border: rgba(255, 255, 255, 0.20);
+  --glass-active-border: rgba(255, 255, 255, 0.19);
   --glass-active-shadow:
     0 6px 22px -4px rgba(0, 0, 0, 0.48),
     0 1px 3px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
     inset 0 -1px 0 rgba(0, 0, 0, 0.18);
-  --shimmer-peak-a: rgba(147, 104, 255, 0.09);
-  --shimmer-peak-b: rgba(255, 255, 255, 0.14);
-  --shimmer-peak-c: rgba(78, 139, 255, 0.08);
+  --shimmer-peak-a: rgba(244, 241, 236, 0.045);
+  --shimmer-peak-b: rgba(244, 241, 236, 0.105);
+  --shimmer-peak-c: rgba(212, 178, 129, 0.045);
 
-  /* Category Chromatic Pill Accents (Dark Studio) */
-  --tab-for-you-icon: #8FA8FF;
-  --tab-for-you-line: linear-gradient(90deg, transparent 0%, #4E8BFF 22%, #9B72FF 78%, transparent 100%);
-  --tab-for-you-halo: radial-gradient(85% 115% at 50% 100%, rgba(147, 104, 255, 0.34) 0%, rgba(78, 139, 255, 0.14) 54%, transparent 100%);
-  --tab-for-you-glow: 0 0 12px rgba(130, 114, 255, 0.68);
-  --tab-photo-icon: #4FD8C8;
-  --tab-photo-line: linear-gradient(90deg, transparent 0%, #2DD4BF 24%, #38BDF8 76%, transparent 100%);
-  --tab-photo-halo: radial-gradient(85% 115% at 50% 100%, rgba(45, 212, 191, 0.30) 0%, rgba(56, 189, 248, 0.13) 54%, transparent 100%);
-  --tab-photo-glow: 0 0 12px rgba(45, 212, 191, 0.62);
-  --tab-anime-icon: #F687B3;
-  --tab-anime-line: linear-gradient(90deg, transparent 0%, #F472B6 24%, #E879F9 76%, transparent 100%);
-  --tab-anime-halo: radial-gradient(85% 115% at 50% 100%, rgba(244, 114, 182, 0.32) 0%, rgba(232, 121, 249, 0.13) 54%, transparent 100%);
-  --tab-anime-glow: 0 0 12px rgba(244, 114, 182, 0.64);
-  --tab-art-icon: #E5B66E;
-  --tab-art-line: linear-gradient(90deg, transparent 0%, #E0A95C 22%, #D9845B 78%, transparent 100%);
-  --tab-art-halo: radial-gradient(85% 115% at 50% 100%, rgba(224, 169, 92, 0.30) 0%, rgba(217, 132, 91, 0.13) 54%, transparent 100%);
-  --tab-art-glow: 0 0 12px rgba(224, 169, 92, 0.60);
-  --tab-digital-icon: #38E1F8;
-  --tab-digital-line: linear-gradient(90deg, transparent 0%, #22D3EE 22%, #3B82F6 78%, transparent 100%);
-  --tab-digital-halo: radial-gradient(85% 115% at 50% 100%, rgba(34, 211, 238, 0.32) 0%, rgba(59, 130, 246, 0.14) 54%, transparent 100%);
-  --tab-digital-glow: 0 0 12px rgba(34, 211, 238, 0.66);
+  /* Unified Museum-Grade Warm-Brass Category Craft Language (Crisp Silver Only on OLED Black) */
+  --tab-brass-icon: var(--accent-brass);
+  --tab-brass-line: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(212, 178, 129, 0.88) 22%,
+    rgba(232, 206, 166, 0.96) 50%,
+    rgba(212, 178, 129, 0.88) 78%,
+    transparent 100%
+  );
+  --tab-brass-halo: radial-gradient(
+    85% 115% at 50% 100%,
+    rgba(212, 178, 129, 0.15) 0%,
+    rgba(212, 178, 129, 0.04) 56%,
+    transparent 100%
+  );
+  --tab-brass-glow: 0 0 8px rgba(212, 178, 129, 0.34);
+
+  --tab-for-you-icon: var(--tab-brass-icon);
+  --tab-for-you-line: var(--tab-brass-line);
+  --tab-for-you-halo: var(--tab-brass-halo);
+  --tab-for-you-glow: var(--tab-brass-glow);
+  --tab-photo-icon: var(--tab-brass-icon);
+  --tab-photo-line: var(--tab-brass-line);
+  --tab-photo-halo: var(--tab-brass-halo);
+  --tab-photo-glow: var(--tab-brass-glow);
+  --tab-anime-icon: var(--tab-brass-icon);
+  --tab-anime-line: var(--tab-brass-line);
+  --tab-anime-halo: var(--tab-brass-halo);
+  --tab-anime-glow: var(--tab-brass-glow);
+  --tab-art-icon: var(--tab-brass-icon);
+  --tab-art-line: var(--tab-brass-line);
+  --tab-art-halo: var(--tab-brass-halo);
+  --tab-art-glow: var(--tab-brass-glow);
+  --tab-digital-icon: var(--tab-brass-icon);
+  --tab-digital-line: var(--tab-brass-line);
+  --tab-digital-halo: var(--tab-brass-halo);
+  --tab-digital-glow: var(--tab-brass-glow);
   --tab-oled-icon: #F4F4F5;
-  --tab-oled-line: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.92) 28%, rgba(226, 232, 240, 0.96) 72%, transparent 100%);
-  --tab-oled-halo: radial-gradient(85% 115% at 50% 100%, rgba(255, 255, 255, 0.22) 0%, rgba(226, 232, 240, 0.08) 54%, transparent 100%);
-  --tab-oled-glow: 0 0 11px rgba(255, 255, 255, 0.56);
+  --tab-oled-line: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.88) 26%, rgba(228, 228, 231, 0.96) 74%, transparent 100%);
+  --tab-oled-halo: radial-gradient(85% 115% at 50% 100%, rgba(255, 255, 255, 0.14) 0%, rgba(228, 228, 231, 0.04) 56%, transparent 100%);
+  --tab-oled-glow: 0 0 8px rgba(255, 255, 255, 0.36);
 
   /* Lightbox Spatial Ambient & Frosted Glass Inspector Rail */
   --lightbox-ambient-opacity: 0.78;
@@ -154,36 +171,36 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Luminous Warm Alabaster Gallery Neutrals */
-  --bg-canvas: #F5F4F0;
+  /* Luminous Warm Alabaster Linen Gallery Neutrals (Uncorrupted Museum Paper) */
+  --bg-canvas: #F5F3EE;
   --bg-stage: #0B0B0E; /* Lightbox artwork projection stage stays deep for honest contrast */
   --bg-surface: #FFFFFF;
-  --bg-surface-hover: #EEEDE8;
-  --bg-recessed: #FAF9F6;
-  --bg-glass: rgba(245, 244, 240, 0.74);
-  --bg-glass-strong: rgba(255, 255, 255, 0.88);
-  --bg-chip: rgba(20, 19, 18, 0.05);
+  --bg-surface-hover: #ECE9E1;
+  --bg-recessed: #FAF8F4;
+  --bg-glass: rgba(245, 243, 238, 0.78);
+  --bg-glass-strong: rgba(255, 254, 251, 0.90);
+  --bg-chip: rgba(28, 24, 19, 0.05);
 
   /* Hairlines */
-  --border-subtle: rgba(20, 19, 18, 0.08);
-  --border-visible: rgba(20, 19, 18, 0.17);
+  --border-subtle: rgba(28, 24, 19, 0.085);
+  --border-visible: rgba(28, 24, 19, 0.17);
 
   /* Crisp Espresso Ink Typography (WCAG AA/AAA) */
-  --ink-primary: #141312;
-  --ink-secondary: #4E4B46;
-  --ink-muted: #706C64;
-  --ink-faint: #A39E95;
+  --ink-primary: #171512;
+  --ink-secondary: #4E4943;
+  --ink-muted: #706B62;
+  --ink-faint: #A39D93;
 
   /* Monochrome Primary Action */
-  --cta-bg: #141312;
-  --cta-ink: #F5F4F0;
+  --cta-bg: #171512;
+  --cta-ink: #F5F3EE;
 
-  /* Burnished Bronze & Luminous Gemini Accents */
+  /* Burnished Bronze Accent (Legacy aliases mapped cleanly to burnished bronze) */
   --accent-brass: #9C7338;
   --accent-brass-dim: rgba(156, 115, 56, 0.14);
-  --gemini-a: #3B82F6;
-  --gemini-b: #8B5CF6;
-  --gemini-c: #EC4899;
+  --gemini-a: #9C7338;
+  --gemini-b: #8B6530;
+  --gemini-c: #A67E45;
 
   /* Archival Semantics */
   --ok: #257A4B;
@@ -192,95 +209,112 @@
   --danger: #C24136;
   --danger-dim: rgba(194, 65, 54, 0.11);
 
-  /* Card & Sliding Pill Surfaces */
-  --card-bg: #E8E5DE;
-  --card-ring: rgba(20, 19, 18, 0.08);
-  --card-hover-ring: rgba(20, 19, 18, 0.22);
-  --pill-active-bg: rgba(255, 255, 255, 0.94);
-  --pill-active-border: rgba(20, 19, 18, 0.12);
-  --pill-active-shadow: 0 4px 16px -4px rgba(20, 19, 18, 0.10), inset 0 1px 0 rgba(255, 255, 255, 1);
-  --popover-shadow: 0 22px 60px rgba(20, 19, 18, 0.16), 0 0 0 1px rgba(20, 19, 18, 0.08);
+  /* Card & Sliding Pill Surfaces (Warm-Espresso Shadow Language) */
+  --card-bg: #E7E3DA;
+  --card-ring: rgba(28, 24, 19, 0.08);
+  --card-hover-ring: rgba(28, 24, 19, 0.22);
+  --pill-active-bg: rgba(255, 254, 251, 0.95);
+  --pill-active-border: rgba(28, 24, 19, 0.12);
+  --pill-active-shadow: 0 4px 16px -4px rgba(28, 24, 19, 0.10), inset 0 1px 0 rgba(255, 255, 255, 1);
+  --popover-shadow: 0 22px 60px rgba(28, 24, 19, 0.15), 0 0 0 1px rgba(28, 24, 19, 0.08);
   --scrollbar-thumb: #CFCBC3;
   --scrollbar-thumb-hover: #B5B0A6;
-  --aurora-opacity: 0.36;
-  --grain-opacity: 0.020;
-  --hero-ambient-opacity: 0.34;
+  --aurora-opacity: 0.09;
+  --grain-opacity: 0.018;
+  --hero-ambient-opacity: 0.26;
 
-  /* Liquid-Glass Porcelain Dock, Capsule & Prismatic Shimmer Tokens */
-  --dock-bg: rgba(252, 251, 248, 0.74);
-  --dock-bg-scrolled: rgba(255, 255, 255, 0.87);
-  --dock-border: rgba(20, 19, 18, 0.095);
-  --dock-border-scrolled: rgba(20, 19, 18, 0.145);
+  /* Liquid-Glass Porcelain Dock, Capsule & Archival Shimmer Tokens */
+  --dock-bg: rgba(252, 250, 246, 0.78);
+  --dock-bg-scrolled: rgba(255, 254, 251, 0.90);
+  --dock-border: rgba(28, 24, 19, 0.095);
+  --dock-border-scrolled: rgba(28, 24, 19, 0.145);
   --dock-shadow:
-    0 12px 34px -12px rgba(20, 19, 18, 0.12),
-    0 2px 8px -2px rgba(20, 19, 18, 0.06),
+    0 12px 34px -12px rgba(28, 24, 19, 0.12),
+    0 2px 8px -2px rgba(28, 24, 19, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -1px 0 rgba(20, 19, 18, 0.04);
+    inset 0 -1px 0 rgba(28, 24, 19, 0.04);
   --dock-shadow-scrolled:
-    0 20px 48px -12px rgba(20, 19, 18, 0.18),
-    0 4px 14px -4px rgba(20, 19, 18, 0.09),
+    0 20px 48px -12px rgba(28, 24, 19, 0.17),
+    0 4px 14px -4px rgba(28, 24, 19, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 0 -1px 0 rgba(20, 19, 18, 0.06);
-  --glass-pill-bg: rgba(255, 255, 255, 0.66);
-  --glass-pill-bg-hover: rgba(255, 255, 255, 0.92);
-  --glass-pill-border: rgba(20, 19, 18, 0.095);
+    inset 0 -1px 0 rgba(28, 24, 19, 0.06);
+  --glass-pill-bg: rgba(255, 254, 251, 0.70);
+  --glass-pill-bg-hover: rgba(255, 254, 251, 0.94);
+  --glass-pill-border: rgba(28, 24, 19, 0.095);
   --glass-pill-shadow:
-    0 3px 12px -4px rgba(20, 19, 18, 0.09),
+    0 3px 12px -4px rgba(28, 24, 19, 0.09),
     inset 0 1px 0 rgba(255, 255, 255, 0.94);
   --glass-active-bg: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.99) 0%,
-    rgba(247, 245, 240, 0.92) 100%
+    rgba(247, 244, 238, 0.94) 100%
   );
-  --glass-active-border: rgba(20, 19, 18, 0.12);
+  --glass-active-border: rgba(28, 24, 19, 0.12);
   --glass-active-shadow:
-    0 5px 18px -4px rgba(20, 19, 18, 0.12),
-    0 1px 3px rgba(20, 19, 18, 0.06),
+    0 5px 18px -4px rgba(28, 24, 19, 0.11),
+    0 1px 3px rgba(28, 24, 19, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 0 -1px 0 rgba(20, 19, 18, 0.04);
-  --shimmer-peak-a: rgba(139, 92, 246, 0.075);
-  --shimmer-peak-b: rgba(255, 255, 255, 0.72);
-  --shimmer-peak-c: rgba(59, 130, 246, 0.065);
+    inset 0 -1px 0 rgba(28, 24, 19, 0.04);
+  --shimmer-peak-a: rgba(28, 24, 19, 0.04);
+  --shimmer-peak-b: rgba(255, 253, 249, 0.74);
+  --shimmer-peak-c: rgba(156, 115, 56, 0.045);
 
-  /* Category Chromatic Pill Accents (Warm Porcelain Light) */
-  --tab-for-you-icon: #5B5CE6;
-  --tab-for-you-line: linear-gradient(90deg, transparent 0%, #3B82F6 22%, #7C3AED 78%, transparent 100%);
-  --tab-for-you-halo: radial-gradient(85% 115% at 50% 100%, rgba(124, 58, 237, 0.16) 0%, rgba(59, 130, 246, 0.08) 56%, transparent 100%);
-  --tab-for-you-glow: 0 0 10px rgba(99, 102, 241, 0.34);
-  --tab-photo-icon: #0D8A82;
-  --tab-photo-line: linear-gradient(90deg, transparent 0%, #0D9488 24%, #0284C7 76%, transparent 100%);
-  --tab-photo-halo: radial-gradient(85% 115% at 50% 100%, rgba(13, 148, 136, 0.15) 0%, rgba(2, 132, 199, 0.07) 56%, transparent 100%);
-  --tab-photo-glow: 0 0 10px rgba(13, 148, 136, 0.32);
-  --tab-anime-icon: #D6337C;
-  --tab-anime-line: linear-gradient(90deg, transparent 0%, #EC4899 24%, #C026D3 76%, transparent 100%);
-  --tab-anime-halo: radial-gradient(85% 115% at 50% 100%, rgba(236, 72, 153, 0.16) 0%, rgba(192, 38, 211, 0.07) 56%, transparent 100%);
-  --tab-anime-glow: 0 0 10px rgba(236, 72, 153, 0.32);
-  --tab-art-icon: #A9651E;
-  --tab-art-line: linear-gradient(90deg, transparent 0%, #C47D2B 22%, #B85A34 78%, transparent 100%);
-  --tab-art-halo: radial-gradient(85% 115% at 50% 100%, rgba(196, 125, 43, 0.16) 0%, rgba(184, 90, 52, 0.07) 56%, transparent 100%);
-  --tab-art-glow: 0 0 10px rgba(196, 125, 43, 0.32);
-  --tab-digital-icon: #0284C7;
-  --tab-digital-line: linear-gradient(90deg, transparent 0%, #06B6D4 22%, #2563EB 78%, transparent 100%);
-  --tab-digital-halo: radial-gradient(85% 115% at 50% 100%, rgba(6, 182, 212, 0.16) 0%, rgba(37, 99, 235, 0.08) 56%, transparent 100%);
-  --tab-digital-glow: 0 0 10px rgba(6, 182, 212, 0.34);
-  --tab-oled-icon: #18181B;
-  --tab-oled-line: linear-gradient(90deg, transparent 0%, rgba(24, 24, 27, 0.85) 28%, rgba(82, 82, 91, 0.85) 72%, transparent 100%);
-  --tab-oled-halo: radial-gradient(85% 115% at 50% 100%, rgba(24, 24, 27, 0.10) 0%, rgba(82, 82, 91, 0.04) 56%, transparent 100%);
-  --tab-oled-glow: 0 0 8px rgba(24, 24, 27, 0.24);
+  /* Unified Museum-Grade Warm-Brass Category Craft Language (Charcoal on OLED Black) */
+  --tab-brass-icon: var(--accent-brass);
+  --tab-brass-line: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(156, 115, 56, 0.84) 22%,
+    rgba(132, 95, 42, 0.94) 50%,
+    rgba(156, 115, 56, 0.84) 78%,
+    transparent 100%
+  );
+  --tab-brass-halo: radial-gradient(
+    85% 115% at 50% 100%,
+    rgba(156, 115, 56, 0.11) 0%,
+    rgba(156, 115, 56, 0.03) 56%,
+    transparent 100%
+  );
+  --tab-brass-glow: 0 0 6px rgba(156, 115, 56, 0.22);
+
+  --tab-for-you-icon: var(--tab-brass-icon);
+  --tab-for-you-line: var(--tab-brass-line);
+  --tab-for-you-halo: var(--tab-brass-halo);
+  --tab-for-you-glow: var(--tab-brass-glow);
+  --tab-photo-icon: var(--tab-brass-icon);
+  --tab-photo-line: var(--tab-brass-line);
+  --tab-photo-halo: var(--tab-brass-halo);
+  --tab-photo-glow: var(--tab-brass-glow);
+  --tab-anime-icon: var(--tab-brass-icon);
+  --tab-anime-line: var(--tab-brass-line);
+  --tab-anime-halo: var(--tab-brass-halo);
+  --tab-anime-glow: var(--tab-brass-glow);
+  --tab-art-icon: var(--tab-brass-icon);
+  --tab-art-line: var(--tab-brass-line);
+  --tab-art-halo: var(--tab-brass-halo);
+  --tab-art-glow: var(--tab-brass-glow);
+  --tab-digital-icon: var(--tab-brass-icon);
+  --tab-digital-line: var(--tab-brass-line);
+  --tab-digital-halo: var(--tab-brass-halo);
+  --tab-digital-glow: var(--tab-brass-glow);
+  --tab-oled-icon: #24211E;
+  --tab-oled-line: linear-gradient(90deg, transparent 0%, rgba(28, 24, 19, 0.80) 26%, rgba(84, 78, 70, 0.86) 74%, transparent 100%);
+  --tab-oled-halo: radial-gradient(85% 115% at 50% 100%, rgba(28, 24, 19, 0.08) 0%, rgba(84, 78, 70, 0.03) 56%, transparent 100%);
+  --tab-oled-glow: 0 0 6px rgba(28, 24, 19, 0.16);
 
   /* Lightbox Spatial Ambient & Frosted Glass Inspector Rail */
   --lightbox-ambient-opacity: 0.88;
   --lightbox-ambient-brightness: 1.08;
   --lightbox-ambient-saturation: 1.75;
-  --lightbox-rail-bg: rgba(250, 249, 246, 0.80);
-  --lightbox-rail-bg-neutral: rgba(250, 249, 246, 0.95);
-  --lightbox-rail-border: rgba(0, 0, 0, 0.10);
-  --lightbox-rail-highlight: rgba(255, 255, 255, 0.68);
-  --lightbox-rail-divider: rgba(20, 19, 18, 0.10);
-  --lightbox-rail-control-bg: rgba(20, 19, 18, 0.045);
-  --lightbox-rail-control-hover: rgba(255, 255, 255, 0.72);
-  --lightbox-rail-control-border: rgba(20, 19, 18, 0.12);
-  --lightbox-rail-control-border-hover: rgba(20, 19, 18, 0.24);
+  --lightbox-rail-bg: rgba(250, 248, 244, 0.82);
+  --lightbox-rail-bg-neutral: rgba(250, 248, 244, 0.96);
+  --lightbox-rail-border: rgba(28, 24, 19, 0.10);
+  --lightbox-rail-highlight: rgba(255, 255, 255, 0.70);
+  --lightbox-rail-divider: rgba(28, 24, 19, 0.10);
+  --lightbox-rail-control-bg: rgba(28, 24, 19, 0.045);
+  --lightbox-rail-control-hover: rgba(255, 255, 255, 0.74);
+  --lightbox-rail-control-border: rgba(28, 24, 19, 0.12);
+  --lightbox-rail-control-border-hover: rgba(28, 24, 19, 0.24);
   --lightbox-rail-ink-secondary: #3E3B37;
   --lightbox-rail-ink-muted: #55514B;
   --lightbox-rail-backdrop: blur(40px) saturate(1.90) brightness(1.16);
@@ -312,6 +346,16 @@
   body {
     overflow-x: clip;
   }
+
+  :where(button, a, select, summary, [role="button"], [role="tab"], [role="switch"]):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent-brass) 82%, transparent);
+    outline-offset: 2px;
+  }
+
+  select option {
+    background-color: var(--bg-surface);
+    color: var(--ink-primary);
+  }
 }
 
 .font-serif,
@@ -339,26 +383,8 @@
 }
 
 /* =========================================================================
-   Gemini-Inspired Living Category-Reactive Aurora Gradient Canvas
+   Artwork-Derived Ambient Gallery Veil (Single Subtle Veil Behind Hero Stage)
    ========================================================================= */
-
-@keyframes auroraDriftA {
-  0%, 100% {
-    transform: translate3d(0%, 0%, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(5%, 3%, 0) scale(1.07);
-  }
-}
-
-@keyframes auroraDriftB {
-  0%, 100% {
-    transform: translate3d(0%, 0%, 0) scale(1.03);
-  }
-  50% {
-    transform: translate3d(-4%, 4%, 0) scale(0.96);
-  }
-}
 
 .wr-aurora-layer {
   position: fixed;
@@ -370,49 +396,36 @@
   transition: opacity 600ms ease;
 }
 
-.wr-aurora-orb {
+.wr-aurora-veil {
   position: absolute;
+  top: -110px;
+  left: 50%;
+  width: min(1220px, 94vw);
+  height: 500px;
+  transform: translate3d(-50%, 0, 0);
   border-radius: 9999px;
-  filter: blur(118px) saturate(1.22);
   opacity: var(--aurora-opacity);
-  mix-blend-mode: screen;
-  will-change: transform, background-color, opacity;
+  filter: blur(112px) saturate(1.06);
+  -webkit-mask-image: radial-gradient(
+    ellipse 68% 60% at 50% 38%,
+    rgba(0, 0, 0, 0.96) 0%,
+    rgba(0, 0, 0, 0.48) 44%,
+    transparent 74%
+  );
+  mask-image: radial-gradient(
+    ellipse 68% 60% at 50% 38%,
+    rgba(0, 0, 0, 0.96) 0%,
+    rgba(0, 0, 0, 0.48) 44%,
+    transparent 74%
+  );
+  will-change: background-color, opacity;
   transition:
     background-color 900ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 600ms ease;
 }
 
-[data-theme="light"] .wr-aurora-orb {
-  mix-blend-mode: normal;
-  filter: blur(126px) saturate(1.18) brightness(1.06);
-}
-
-.wr-aurora-orb-1 {
-  top: -175px;
-  left: -8%;
-  width: 60vw;
-  max-width: 820px;
-  height: 450px;
-  animation: auroraDriftA 22s ease-in-out infinite;
-}
-
-.wr-aurora-orb-2 {
-  top: -130px;
-  right: -7%;
-  width: 54vw;
-  max-width: 740px;
-  height: 410px;
-  animation: auroraDriftB 26s ease-in-out infinite;
-}
-
-.wr-aurora-orb-3 {
-  top: 26vh;
-  left: 32%;
-  width: 46vw;
-  max-width: 650px;
-  height: 360px;
-  opacity: calc(var(--aurora-opacity) * 0.58);
-  animation: auroraDriftA 30s ease-in-out infinite reverse;
+[data-theme="light"] .wr-aurora-veil {
+  filter: blur(122px) saturate(0.88);
 }
 
 /* =========================================================================
@@ -619,13 +632,12 @@
   transform: scale(0.92);
 }
 
-/* Gemini-style iridescent focus glow for search input */
+/* Refined warm-brass focus glow for search input */
 .wr-gemini-focus:focus-within {
-  border-color: rgba(147, 104, 255, 0.45);
+  border-color: color-mix(in srgb, var(--accent-brass) 64%, transparent);
   box-shadow:
-    0 0 0 1px rgba(78, 139, 255, 0.25),
-    0 0 24px -4px rgba(147, 104, 255, 0.32),
-    0 0 14px -4px rgba(78, 139, 255, 0.25);
+    0 0 0 1px color-mix(in srgb, var(--accent-brass) 32%, transparent),
+    0 0 20px -6px color-mix(in srgb, var(--accent-brass) 26%, transparent);
 }
 
 /* Pointer-tracking specular glass sheen on wallpaper cards */
@@ -1053,9 +1065,7 @@ input[type="range"].wr-slider::-moz-range-thumb {
     scroll-behavior: auto !important;
   }
 
-  .wr-aurora-orb-1,
-  .wr-aurora-orb-2,
-  .wr-aurora-orb-3,
+  .wr-aurora-veil,
   .wr-gallery-fade-in,
   .wr-card-enter,
   .wr-lightbox-enter,
@@ -1145,12 +1155,11 @@ input[type="range"].wr-slider::-moz-range-thumb {
   pointer-events: none;
   background: radial-gradient(
     ellipse at 50% 50%,
-    rgba(147, 104, 255, 0.20) 0%,
-    rgba(212, 178, 129, 0.14) 38%,
-    rgba(78, 139, 255, 0.08) 64%,
-    transparent 82%
+    rgba(212, 178, 129, 0.14) 0%,
+    rgba(244, 241, 236, 0.055) 44%,
+    transparent 78%
   );
-  filter: blur(72px);
+  filter: blur(76px);
   transform: translate3d(-50%, -50%, 0);
   animation: wrStudioBreath 12s ease-in-out infinite;
   will-change: transform, opacity;
@@ -1159,12 +1168,11 @@ input[type="range"].wr-slider::-moz-range-thumb {
 [data-theme="light"] .wr-studio-empty-glow {
   background: radial-gradient(
     ellipse at 50% 50%,
-    rgba(156, 115, 56, 0.16) 0%,
-    rgba(139, 92, 246, 0.11) 42%,
-    rgba(59, 130, 246, 0.08) 66%,
-    transparent 82%
+    rgba(156, 115, 56, 0.11) 0%,
+    rgba(28, 24, 19, 0.04) 46%,
+    transparent 78%
   );
-  filter: blur(80px);
+  filter: blur(84px);
 }
 
 .wr-studio-ambient {
@@ -1242,9 +1250,9 @@ input[type="range"].wr-slider::-moz-range-thumb {
 
 [data-theme="light"] .wr-studio-frame {
   box-shadow:
-    0 28px 72px -18px rgba(20, 19, 18, 0.28),
-    0 10px 28px -8px rgba(20, 19, 18, 0.16),
-    0 0 0 1px rgba(20, 19, 18, 0.11);
+    0 28px 72px -18px rgba(28, 24, 19, 0.24),
+    0 10px 28px -8px rgba(28, 24, 19, 0.14),
+    0 0 0 1px rgba(28, 24, 19, 0.10);
 }
 
 .wr-studio-split-handle {
@@ -1293,12 +1301,12 @@ input[type="range"].wr-studio-slider {
 }
 
 [data-theme="light"] input[type="range"].wr-studio-slider {
-  --studio-slider-track: rgba(20, 19, 18, 0.14);
+  --studio-slider-track: rgba(28, 24, 19, 0.14);
   --studio-slider-thumb-bg: #FFFFFF;
-  --studio-slider-thumb-border: rgba(20, 19, 18, 0.20);
+  --studio-slider-thumb-border: rgba(28, 24, 19, 0.20);
   --studio-slider-thumb-shadow:
-    0 2px 6px rgba(20, 19, 18, 0.22),
-    0 0 0 1px rgba(20, 19, 18, 0.14),
+    0 2px 6px rgba(28, 24, 19, 0.20),
+    0 0 0 1px rgba(28, 24, 19, 0.13),
     inset 0 1px 0 #FFFFFF;
 }
 

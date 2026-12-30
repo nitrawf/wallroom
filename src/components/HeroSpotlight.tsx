@@ -146,6 +146,8 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
   }, [activeUid, selectedUid]);
 
   const stageRef = React.useRef<HTMLElement | null>(null);
+  const touchStartRef = React.useRef<{ x: number; y: number } | null>(null);
+  const didSwipeRef = React.useRef(false);
   const lastBoundUidRef = React.useRef<string>("");
   const setStageRef = React.useCallback(
     (el: HTMLElement | null) => {
@@ -285,6 +287,31 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
     el.style.setProperty("--ry", "0deg");
   };
 
+  // Horizontal touch swipe on mobile so slides change cleanly without overlaid arrow chrome
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (!canNavigate || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+    didSwipeRef.current = false;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || !canNavigate || e.changedTouches.length === 0) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      didSwipeRef.current = true;
+      if (dx < 0) goNext();
+      else goPrev();
+      window.setTimeout(() => {
+        didSwipeRef.current = false;
+      }, 300);
+    }
+  };
+
   const { candidate, report } = activeItem;
   const imgW = report?.width ?? candidate.width ?? 0;
   const imgH = report?.height ?? candidate.height ?? 0;
@@ -345,12 +372,17 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
           {
             "--rx": "0deg",
             "--ry": "0deg",
-            "--card-glow": glowHex ?? "var(--gemini-b)",
+            "--card-glow": glowHex ?? "var(--accent-brass)",
           } as React.CSSProperties
         }
-        onClick={() => onOpen(activeItem)}
+        onClick={() => {
+          if (didSwipeRef.current) return;
+          onOpen(activeItem);
+        }}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
@@ -457,13 +489,13 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
           className="pointer-events-none absolute inset-0 z-[6] rounded-[18px] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ring-1 ring-inset ring-white/12 sm:rounded-[22px]"
         />
 
-        {/* Whisper-Clean Bottom Legibility Scrim (leaves upper 60% artwork pure) */}
+        {/* Whisper-Clean Bottom Legibility Scrim (leaves upper artwork pure) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-[7] h-[46%] bg-gradient-to-t from-[#08080C]/82 via-[#08080C]/26 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-[7] h-[56%] bg-gradient-to-t from-[#08080C]/85 via-[#08080C]/32 to-transparent sm:h-[46%] sm:from-[#08080C]/82 sm:via-[#08080C]/26"
         />
 
-        {/* Prev / Next Navigation Chevrons */}
+        {/* Prev / Next Navigation Chevrons (Desktop sm+ only; mobile uses touch swipe + dots) */}
         {canNavigate && (
           <>
             <button
@@ -473,9 +505,9 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                 e.stopPropagation();
                 goPrev();
               }}
-              className="wr-press-sm absolute top-1/2 left-2.5 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-[#0B0B10]/52 text-[#F4F1EC] opacity-85 shadow-[0_8px_24px_rgba(0,0,0,0.42)] ring-1 ring-white/18 backdrop-blur-md transition-[opacity,transform,background-color,box-shadow] duration-200 hover:bg-[#0B0B10]/78 hover:ring-white/32 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:left-4 sm:h-10 sm:w-10 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              className="wr-press-sm absolute top-1/2 left-4 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-[#0B0B10]/52 text-[#F4F1EC] opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.42)] ring-1 ring-white/18 backdrop-blur-md transition-[opacity,transform,background-color,box-shadow] duration-200 hover:bg-[#0B0B10]/78 hover:ring-white/32 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:flex sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
             >
-              <ChevronLeft className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
+              <ChevronLeft className="h-[18px] w-[18px]" />
             </button>
 
             <button
@@ -485,17 +517,17 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                 e.stopPropagation();
                 goNext();
               }}
-              className="wr-press-sm absolute top-1/2 right-2.5 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-[#0B0B10]/52 text-[#F4F1EC] opacity-85 shadow-[0_8px_24px_rgba(0,0,0,0.42)] ring-1 ring-white/18 backdrop-blur-md transition-[opacity,transform,background-color,box-shadow] duration-200 hover:bg-[#0B0B10]/78 hover:ring-white/32 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:right-4 sm:h-10 sm:w-10 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              className="wr-press-sm absolute top-1/2 right-4 z-10 hidden h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-[#0B0B10]/52 text-[#F4F1EC] opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.42)] ring-1 ring-white/18 backdrop-blur-md transition-[opacity,transform,background-color,box-shadow] duration-200 hover:bg-[#0B0B10]/78 hover:ring-white/32 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:flex sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
             >
-              <ChevronRight className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
+              <ChevronRight className="h-[18px] w-[18px]" />
             </button>
           </>
         )}
 
-        {/* Minimalist Floating Frosted HUD (zero walls of text) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between gap-2.5 px-3.5 pt-10 pb-3 sm:gap-4 sm:px-6 sm:pb-5">
-          {/* Bottom-Left: Delicate Single-Line Serif Title + Crisp Frosted Metadata Pill */}
-          <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-2">
+        {/* Minimalist Floating Frosted HUD (stacked cleanly on mobile so title never collides with controls) */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col items-start gap-2.5 px-3.5 pt-10 pb-3 sm:flex-row sm:items-end sm:justify-between sm:gap-4 sm:px-6 sm:pb-5">
+          {/* Top/Bottom-Left: Delicate Single-Line Serif Title + Crisp Frosted Metadata Pill */}
+          <div className="w-full min-w-0 space-y-1.5 sm:w-auto sm:flex-1 sm:space-y-2">
             {heroTitle && (
               <h2 className="truncate font-serif text-[17px] leading-tight font-normal tracking-[-0.01em] text-[#F7F4EE] drop-shadow-[0_2px_12px_rgba(0,0,0,0.68)] sm:text-[22px] lg:text-[26px]">
                 {heroTitle}
@@ -559,7 +591,9 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
 
           {/* Bottom-Right: Interactive 4-Thumbnail Glass Filmstrip (sm+) / Dots (<sm) + Save & Download */}
           <div
-            className="pointer-events-auto flex shrink-0 items-center gap-2 sm:gap-2.5"
+            className={`pointer-events-auto flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end sm:gap-2.5 ${
+              canNavigate ? "justify-between" : "justify-end"
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             {canNavigate && (
@@ -568,7 +602,7 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                 <div
                   role="tablist"
                   aria-label="Featured slides"
-                  className="flex items-center gap-1.5 rounded-full bg-[#0B0B10]/52 px-2 py-1.5 ring-1 ring-white/14 backdrop-blur-md sm:hidden"
+                  className="flex items-center gap-1 rounded-full bg-[#0B0B10]/56 px-2.5 py-1 ring-1 ring-white/14 backdrop-blur-md sm:hidden"
                 >
                   {items.map((slideItem, idx) => {
                     const active = idx === activeIdx;
@@ -580,12 +614,16 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                         aria-selected={active}
                         aria-label={`Show featured wallpaper ${idx + 1}`}
                         onClick={() => setSelectedUid(slideItem.candidate.uid)}
-                        className={`h-1.5 rounded-full transition-all duration-300 ${
-                          active
-                            ? "w-4 bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)]"
-                            : "w-1.5 bg-white/40 hover:bg-white/70"
-                        }`}
-                      />
+                        className="flex h-6 items-center justify-center px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]"
+                      >
+                        <span
+                          className={`block h-1.5 rounded-full transition-all duration-300 ${
+                            active
+                              ? "w-4 bg-white shadow-[0_0_8px_rgba(255,255,255,0.65)]"
+                              : "w-1.5 bg-white/40 hover:bg-white/70"
+                          }`}
+                        />
+                      </button>
                     );
                   })}
                 </div>
@@ -628,15 +666,15 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
               </>
             )}
 
-            {/* Sleek Circular Frosted Save & Download Buttons */}
-            <div className="flex items-center gap-1.5">
+            {/* Sleek Circular Frosted Save & Download Buttons (comfortable 36px touch targets on mobile) */}
+            <div className="flex items-center gap-2 sm:gap-1.5">
               <button
                 type="button"
                 aria-label={isPinned ? "Remove from Saved" : "Save wallpaper"}
                 aria-pressed={isPinned}
                 title={isPinned ? "Remove from Saved" : "Save"}
                 onClick={() => onSave(activeItem)}
-                className={`wr-press-sm flex h-8 w-8 items-center justify-center rounded-full shadow-[0_10px_28px_rgba(0,0,0,0.42)] ring-1 backdrop-blur-md transition-[transform,background-color,color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:h-10 sm:w-10 ${
+                className={`wr-press-sm flex h-9 w-9 items-center justify-center rounded-full shadow-[0_10px_28px_rgba(0,0,0,0.42)] ring-1 backdrop-blur-md transition-[transform,background-color,color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:h-10 sm:w-10 ${
                   savePop ? "wr-pop" : ""
                 } ${
                   isPinned
@@ -645,7 +683,7 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                 }`}
               >
                 <Bookmark
-                  className="h-3.5 w-3.5 sm:h-4 sm:w-4"
+                  className="h-4 w-4"
                   fill={isPinned ? "currentColor" : "none"}
                 />
               </button>
@@ -656,12 +694,12 @@ export const HeroSpotlight = React.memo(function HeroSpotlight({
                 aria-label="Download full resolution"
                 title="Download"
                 onClick={() => onDownload(activeItem)}
-                className="wr-press-sm wr-cta-shine flex h-8 w-8 items-center justify-center rounded-full bg-[#F4F1EC]/92 text-[#0D0D10] shadow-[0_10px_28px_rgba(0,0,0,0.42)] ring-1 ring-white/40 backdrop-blur-md transition-[transform,background-color,opacity] duration-150 hover:bg-white disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:h-10 sm:w-10"
+                className="wr-press-sm wr-cta-shine flex h-9 w-9 items-center justify-center rounded-full bg-[#F4F1EC]/92 text-[#0D0D10] shadow-[0_10px_28px_rgba(0,0,0,0.42)] ring-1 ring-white/40 backdrop-blur-md transition-[transform,background-color,opacity] duration-150 hover:bg-white disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)] sm:h-10 sm:w-10"
               >
                 {isDownloading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin sm:h-4 sm:w-4" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  <Download className="h-4 w-4" />
                 )}
               </button>
             </div>

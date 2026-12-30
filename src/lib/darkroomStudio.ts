@@ -87,7 +87,7 @@ export const STUDIO_LOOKS: readonly StudioLookPreset[] = [
   {
     id: "original",
     label: "Original",
-    description: "Untouched native image with zero processing",
+    description: "Untouched native pixels",
     swatches: ["#3a3f4b", "#8a92a3", "#e2e6ee"],
     adjustments: {
       exposure: 0,
@@ -103,7 +103,7 @@ export const STUDIO_LOOKS: readonly StudioLookPreset[] = [
   {
     id: "oled-midnight",
     label: "OLED Midnight",
-    description: "True #000000 shadow crush with deep contrast for OLED panels",
+    description: "True #000 OLED shadows",
     swatches: ["#000000", "#111827", "#38bdf8"],
     adjustments: {
       exposure: -0.18,
@@ -117,7 +117,7 @@ export const STUDIO_LOOKS: readonly StudioLookPreset[] = [
   {
     id: "quiet-icons",
     label: "Quiet Icons",
-    description: "Calm icon-friendly dim and soft edge falloff for clean desktops",
+    description: "Calm icon-friendly dim",
     swatches: ["#1e232c", "#475569", "#94a3b8"],
     adjustments: {
       exposure: -0.08,
@@ -130,7 +130,7 @@ export const STUDIO_LOOKS: readonly StudioLookPreset[] = [
   {
     id: "lockscreen-silk",
     label: "Lockscreen Silk",
-    description: "Atmospheric Gaussian silk that lets lockscreen clocks float cleanly",
+    description: "Soft lockscreen blur",
     swatches: ["#1e1b2e", "#6366f1", "#c4b5fd"],
     adjustments: {
       exposure: -0.06,
@@ -144,7 +144,7 @@ export const STUDIO_LOOKS: readonly StudioLookPreset[] = [
   {
     id: "silver-mono",
     label: "Silver Mono",
-    description: "Editorial monochrome with crisp midtone contrast and subtle grain",
+    description: "High-contrast B&W film",
     swatches: ["#111111", "#6b7280", "#e5e7eb"],
     adjustments: {
       exposure: 0.04,
@@ -157,7 +157,7 @@ export const STUDIO_LOOKS: readonly StudioLookPreset[] = [
   {
     id: "warm-film",
     label: "Warm Film",
-    description: "Soft analog highlight rolloff with tactile 35mm grain and vignette",
+    description: "Analog 35mm warmth",
     swatches: ["#2d1e16", "#b46a3c", "#e7c39c"],
     adjustments: {
       exposure: 0.06,
