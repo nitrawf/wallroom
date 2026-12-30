@@ -25,8 +25,13 @@ import {
   isBannedTitle,
   isSpaceQuery,
   isValidImageMagic,
+  normalizeTypography,
   stripHtml,
 } from "@/lib/discovery/filters";
+import {
+  clearResolvedWallpaperCache,
+  resolveWallpaperByUid,
+} from "@/lib/discovery/resolveWallpaper";
 import {
   WALLHAVEN_COLOR_SWATCHES,
   WALLROOM_USER_AGENT,
@@ -1377,19 +1382,32 @@ describe("multi-profile discovery, color snapping, Konachan, Cleveland Museum, a
       return new Response("Not Found", { status: 404 });
     });
 
-    // Check buildWallhavenQueryString rules directly
-    expect(buildWallhavenQueryString("frieren night", "anime", false)).toBe("frieren night");
+    // Check buildWallhavenQueryString rules directly (profile-aware exclusions)
+    const animeSearch = buildWallhavenQueryString("frieren night", "anime", false);
+    expect(animeSearch).toContain("frieren night");
+    expect(animeSearch).toContain("-photography");
+    expect(animeSearch).toContain("-cosplay");
+    expect(animeSearch).toContain("-meme");
+    expect(animeSearch).not.toContain("-anime");
+    expect(animeSearch).not.toContain("-girl");
     const artSearch = buildWallhavenQueryString("monet painting", "art", false);
     expect(artSearch).toContain("-digital_art");
     expect(artSearch).toContain("-fantasy_art");
     expect(artSearch).toContain("-concept_art");
     expect(artSearch).toContain("-3d");
     expect(artSearch).toContain("-cyberpunk");
+    expect(artSearch).toContain("-art_gallery");
+    expect(artSearch).toContain("-picture_frames");
     expect(artSearch).not.toContain("-anime");
     expect(artSearch).not.toContain("-car");
-    expect(buildWallhavenQueryString("fantasy concept art", "art", false)).toBe("fantasy concept art");
+    const fantasyArtSearch = buildWallhavenQueryString("fantasy concept art", "art", false);
+    expect(fantasyArtSearch).toContain("fantasy concept art");
+    expect(fantasyArtSearch).not.toContain("-digital_art");
+    expect(fantasyArtSearch).not.toContain("-fantasy_art");
+    expect(fantasyArtSearch).toContain("-meme");
     const photoSearch = buildWallhavenQueryString("misty mountains", "photo", false);
     expect(photoSearch).toContain("-anime");
+    expect(photoSearch).toContain("-digital_art");
     expect(photoSearch).not.toContain("-girl");
     expect(photoSearch).not.toContain("-woman");
     expect(photoSearch).not.toContain("-ai");
@@ -1412,7 +1430,9 @@ describe("multi-profile discovery, color snapping, Konachan, Cleveland Museum, a
     const whSearchUrl = requestedUrls.find((u) => u.includes("wallhaven.cc/api/v1/search")) ?? "";
     const whParams = new URL(whSearchUrl).searchParams;
     expect(whParams.get("categories")).toBe("010");
-    expect(whParams.get("q")).toBe("frieren");
+    expect(whParams.get("q")).toContain("frieren");
+    expect(whParams.get("q")).toContain("-photography");
+    expect(whParams.get("q")).toContain("-cosplay");
     expect(whParams.get("q")).not.toContain("-girl");
     expect(whParams.get("q")).not.toContain("-woman");
     expect(whParams.get("q")).not.toContain("-ai");
@@ -1961,16 +1981,16 @@ describe("Critic v1 fixes: fine-art precision, Wallhaven tag profile tagging, an
     // 1. Query-string exclusion checks + safe length cap
     const impQuery = buildWallhavenQueryString("impressionist landscape painting", "art", false);
     expect(impQuery).toBe(
-      "impressionist landscape painting -digital_art -fantasy_art -concept_art -3d -cyberpunk",
+      "impressionist landscape painting -digital_art -fantasy_art -concept_art -3d -cyberpunk -art_gallery -picture_frames -museum -photography -photograph -screenshot -meme -collage -split_screen -calendar",
     );
     expect(buildWallhavenQueryString("digital art fantasy castle", "art", false)).toBe(
-      "digital art fantasy castle",
+      "digital art fantasy castle -meme -collage -split_screen -calendar",
     );
     expect(buildWallhavenQueryString("cyberpunk concept art", "art", false)).toBe(
-      "cyberpunk concept art",
+      "cyberpunk concept art -meme -collage -split_screen -calendar",
     );
-    const longArtQuery = buildWallhavenQueryString("a".repeat(130), "art", false);
-    expect(longArtQuery.length).toBeLessThanOrEqual(160);
+    const longArtQuery = buildWallhavenQueryString("a".repeat(190), "art", false);
+    expect(longArtQuery.length).toBeLessThanOrEqual(220);
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
@@ -4970,6 +4990,7 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
         return new Response(
           JSON.stringify({
             id: 150099,
+            category_id: 18,
             title: "Brutalist Orbital Monolith",
             slug: "brutalist-orbital-monolith",
             like_count: 190,
@@ -5304,6 +5325,7 @@ describe("Providers 9-11: Blender Artists (Zero-Key 3D), Pixabay, Flickr & Digit
         return new Response(
           JSON.stringify({
             id: 160001,
+            category_id: 18,
             title: "Glass Ribbon 3D",
             slug: "glass-ribbon-3d",
             post_stream: {
@@ -5529,7 +5551,7 @@ describe("Multi-provider curated diversity, empty-query optional routing & fair 
               <item>
                 <title>Deep Starfield Nebula ${agency}</title>
                 <link>${linkBase}/${id}/</link>
-                <description>Deep space telescope mosaic view.</description>
+                <description>Deep space telescope mosaic view of glowing interstellar cosmic dust and stars.</description>
                 <pubDate>Mon, 01 Jun 2026 12:00:00 GMT</pubDate>
               </item>
             </channel></rss>`,
@@ -6160,7 +6182,7 @@ describe("Critic v2 regressions: ESA callouts, Wallhaven unverified bypass, wate
           JSON.stringify([
             {
               id: 411941,
-              tags: "frieren commission english_text twitter_username scenic",
+              tags: "frieren commission signed twitter_username scenic",
               created_at: 1700000000,
               author: "banner_uploader",
               source: "https://www.pixiv.net/artworks/411941",
@@ -6538,5 +6560,1062 @@ describe("Critic v2 regressions: ESA callouts, Wallhaven unverified bypass, wate
     });
     const searchedGeo = searched.find((c) => c.title.includes("Erosion Pinnacles"))!;
     expect(searchedGeo.preScore).toBe(95);
+  });
+});
+
+describe("Provider curation overhaul: NASA, ESA, Wikimedia, Cleveland, Blender Artists, Wallhaven, Konachan & Flickr", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearDiscoveryCache();
+    clearWallhavenMetaCache();
+    clearResolvedWallpaperCache();
+    resetProviderGovernors();
+  });
+
+  it("filters: stripHtml decodes entity-encoded tags cleanly and normalizeTypography normalizes curly quotes", () => {
+    expect(
+      stripHtml(
+        "&lt;img src=&quot;https://cdn.esawebb.org/thumb.jpg&quot; /&gt;&lt;p&gt;Webb&rsquo;s view &amp; stars&lt;/p&gt;",
+      ),
+    ).toBe("Webb’s view & stars");
+    expect(stripHtml("<p>1 &lt; 2 and 3 &gt; 2</p>")).toBe("1 < 2 and 3 > 2");
+    expect(normalizeTypography("Artist’s ‘impression’ and “caption”")).toBe(
+      "Artist's 'impression' and \"caption\"",
+    );
+  });
+
+  it("NASA overhaul: rejects HQ/press/multi-panel/event-prefix/oversize/sub-2K leaks while preserving genuine 4K+ deep-space & orbital gems with direct shareable UIDs", async () => {
+    let collectionJsonCalls = 0;
+    const nasaSearchQueries: string[] = [];
+
+    const makeCanonicalLinks = (
+      id: string,
+      w: number,
+      h: number,
+      size = 6_500_000,
+    ) => [
+      {
+        rel: "canonical",
+        href: `https://images-assets.nasa.gov/image/${id}/${id}~orig.jpg`,
+        width: w,
+        height: h,
+        size,
+      },
+      {
+        rel: "alternate",
+        href: `https://images-assets.nasa.gov/image/${id}/${id}~large.jpg`,
+        width: 1920,
+        height: Math.round((1920 * h) / Math.max(1, w)),
+        size: 420_000,
+      },
+      {
+        rel: "preview",
+        href: `https://images-assets.nasa.gov/image/${id}/${id}~thumb.jpg`,
+        width: 640,
+        height: Math.round((640 * h) / Math.max(1, w)),
+        size: 52_000,
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("images-api.nasa.gov/search")) {
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get("q") ?? "";
+        const nasaIdParam = parsed.searchParams.get("nasa_id");
+        if (nasaIdParam === "PIA23646") {
+          return new Response(
+            JSON.stringify({
+              collection: {
+                items: [
+                  {
+                    data: [
+                      {
+                        nasa_id: "PIA23646",
+                        title: "NASA: Spitzer Views the Glowing Nebula",
+                        secondary_creator: "NASA/JPL-Caltech",
+                        center: "JPL",
+                        date_created: "2020-01-30T00:00:00Z",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA23646", 4928, 3280, 8_420_000),
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        nasaSearchQueries.push(q);
+        // Primary "webb nebula" returns ONLY the real leaks + sub-2K/oversize/multi-panel rejects,
+        // forcing NASA query expansion to "spitzer nebula" which returns the 7 real gems!
+        if (q.toLowerCase() === "webb nebula") {
+          return new Response(
+            JSON.stringify({
+              collection: {
+                items: [
+                  // Leak 1: NHQ202207120012 (HQ press event)
+                  {
+                    href: "https://images-assets.nasa.gov/image/NHQ202207120012/collection.json",
+                    data: [
+                      {
+                        nasa_id: "NHQ202207120012",
+                        title: "President Biden Views First Webb Deep Field",
+                        description: "President unveils the first Webb image shown on a screen.",
+                        center: "HQ",
+                        location: "Washington, DC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("NHQ202207120012", 5000, 3333),
+                  },
+                  // Leak 2: NHQ202207120021 (HQ press event)
+                  {
+                    href: "https://images-assets.nasa.gov/image/NHQ202207120021/collection.json",
+                    data: [
+                      {
+                        nasa_id: "NHQ202207120021",
+                        title: "Webb First Images Broadcast",
+                        description: "Guests watch Webb images on a video wall in the auditorium.",
+                        center: "HQ",
+                      },
+                    ],
+                    links: makeCanonicalLinks("NHQ202207120021", 5000, 3333),
+                  },
+                  // Leak 3: PIA25790 (non-HQ tactile / press / visually impaired release)
+                  {
+                    href: "https://images-assets.nasa.gov/image/PIA25790/collection.json",
+                    data: [
+                      {
+                        nasa_id: "PIA25790",
+                        title: "Cosmic Cliffs Tactile Plate",
+                        description:
+                          "A tactile plate allowing visually impaired visitors to explore the Carina Nebula by touch.",
+                        center: "JPL",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA25790", 4000, 2250),
+                  },
+                  // Leak 4: southern_ring_nebula side-by-side comparison
+                  {
+                    href: "https://images-assets.nasa.gov/image/southern_ring_nebula/collection.json",
+                    data: [
+                      {
+                        nasa_id: "southern_ring_nebula",
+                        title: "Southern Ring Nebula NIRCam and MIRI",
+                        description:
+                          "This side-by-side comparison shows the Southern Ring Nebula in near-infrared at left and mid-infrared at right.",
+                        center: "STScI",
+                      },
+                    ],
+                    links: makeCanonicalLinks("southern_ring_nebula", 4500, 2500),
+                  },
+                  // Leak 5: jsc2025e042500 event/facility ID prefix
+                  {
+                    href: "https://images-assets.nasa.gov/image/jsc2025e042500/collection.json",
+                    data: [
+                      {
+                        nasa_id: "jsc2025e042500",
+                        title: "Lunar Hardware Prep",
+                        description: "Routine ground facility preparation.",
+                        center: "JSC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("jsc2025e042500", 4096, 2304),
+                  },
+                  // Leak 6: KSC-* facility/launch complex ID prefix
+                  {
+                    href: "https://images-assets.nasa.gov/image/KSC-20240101-PH-01/collection.json",
+                    data: [
+                      {
+                        nasa_id: "KSC-20240101-PH-01",
+                        title: "Payload Bay Inspection",
+                        description: "Facility view at Kennedy Space Center.",
+                        center: "KSC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("KSC-20240101-PH-01", 4096, 2304),
+                  },
+                  // Leak 7: 51 MiB oversize (> 40 MiB MAX_IMAGE_BYTES)
+                  {
+                    href: "https://images-assets.nasa.gov/image/PIA99999/collection.json",
+                    data: [
+                      {
+                        nasa_id: "PIA99999",
+                        title: "Oversize Deep Field Mosaic",
+                        description: "Ultra deep field nebula mosaic.",
+                        center: "STScI",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA99999", 8000, 4500, 51 * 1024 * 1024),
+                  },
+                  // Leak 8: Sub-2K carina_nebula (1600x900)
+                  {
+                    href: "https://images-assets.nasa.gov/image/carina_nebula/collection.json",
+                    data: [
+                      {
+                        nasa_id: "carina_nebula",
+                        title: "Carina Nebula Preview",
+                        description: "Star-forming cliffs in the Carina Nebula.",
+                        center: "STScI",
+                      },
+                    ],
+                    links: makeCanonicalLinks("carina_nebula", 1600, 900, 800_000),
+                  },
+                  // Leak 9: Curly-apostrophe Artist’s Concept in description
+                  {
+                    href: "https://images-assets.nasa.gov/image/PIA88881/collection.json",
+                    data: [
+                      {
+                        nasa_id: "PIA88881",
+                        title: "Exoplanet Horizon",
+                        description: "This artist’s concept depicts an orbiting gas giant.",
+                        center: "JPL",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA88881", 4096, 2304),
+                  },
+                  // Leak 10: Staff photojournalist non-celestial shot
+                  {
+                    href: "https://images-assets.nasa.gov/image/GSFC_9999/collection.json",
+                    data: [
+                      {
+                        nasa_id: "GSFC_9999",
+                        title: "Goddard Autumn Campus",
+                        description: "Buildings and walkway in Maryland.",
+                        photographer: "Chris Gunn",
+                        center: "GSFC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("GSFC_9999", 4096, 2304),
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        if (q.toLowerCase() === "spitzer nebula") {
+          return new Response(
+            JSON.stringify({
+              collection: {
+                items: [
+                  // Gem 1: PIA23646 (canonical 4928x3280 -> 0 collection.json RTT)
+                  {
+                    href: "https://images-assets.nasa.gov/image/PIA23646/collection.json",
+                    data: [
+                      {
+                        nasa_id: "PIA23646",
+                        title: "NASA: Spitzer Views the Glowing Nebula",
+                        description: "Infrared nebula captured by Spitzer Space Telescope.",
+                        secondary_creator: "NASA/JPL-Caltech",
+                        center: "JPL",
+                        date_created: "2020-01-30T00:00:00Z",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA23646", 4928, 3280, 8_420_000),
+                  },
+                  // Gem 2: PIA23121 ("composed of four images" must NOT false-trigger multi-panel)
+                  {
+                    href: "https://images-assets.nasa.gov/image/PIA23121/collection.json",
+                    data: [
+                      {
+                        nasa_id: "PIA23121",
+                        title: "Tarantula Nebula Mosaic",
+                        description:
+                          "This seamless infrared mosaic is composed of four images stitched across the star-forming region.",
+                        center: "JPL",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA23121", 4400, 2600),
+                  },
+                  // Gem 3: PIA26276 ("eight full Moons lined up side by side" must NOT false-trigger side-by-side)
+                  {
+                    href: "https://images-assets.nasa.gov/image/PIA26276/collection.json",
+                    data: [
+                      {
+                        nasa_id: "PIA26276",
+                        title: "Deep Infrared Galactic Cloud",
+                        description:
+                          "Spanning the width of eight full Moons lined up side by side across the night sky.",
+                        center: "JPL",
+                      },
+                    ],
+                    links: makeCanonicalLinks("PIA26276", 4200, 2400),
+                  },
+                  // Gem 4: GSFC_20171208_Archive_e002076 (Greenbelt, MD + 0x0 canonical + ~large)
+                  {
+                    href: "https://images-assets.nasa.gov/image/GSFC_20171208_Archive_e002076/collection.json",
+                    data: [
+                      {
+                        nasa_id: "GSFC_20171208_Archive_e002076",
+                        title: "Hubble Views Spiral Galaxy NGC 2841",
+                        description: "Deep space spiral galaxy with luminous dust lanes.",
+                        location: "Greenbelt, MD",
+                        center: "GSFC",
+                      },
+                    ],
+                    links: [
+                      {
+                        rel: "canonical",
+                        href: "https://images-assets.nasa.gov/image/GSFC_20171208_Archive_e002076/GSFC_20171208_Archive_e002076~orig.jpg",
+                        width: 0,
+                        height: 0,
+                      },
+                      {
+                        rel: "alternate",
+                        href: "https://images-assets.nasa.gov/image/GSFC_20171208_Archive_e002076/GSFC_20171208_Archive_e002076~large.jpg",
+                        width: 1920,
+                        height: 1080,
+                      },
+                      {
+                        rel: "preview",
+                        href: "https://images-assets.nasa.gov/image/GSFC_20171208_Archive_e002076/GSFC_20171208_Archive_e002076~thumb.jpg",
+                        width: 640,
+                        height: 360,
+                      },
+                    ],
+                  },
+                  // Gem 5: iss071e006791 (JSC astronaut orbital photo)
+                  {
+                    href: "https://images-assets.nasa.gov/image/iss071e006791/collection.json",
+                    data: [
+                      {
+                        nasa_id: "iss071e006791",
+                        title: "Aurora Australis Over Earth Limb",
+                        description: "Green aurora ribbon glowing above the dark orbital horizon.",
+                        photographer: "Matthew Dominick",
+                        center: "JSC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("iss071e006791", 5568, 3712),
+                  },
+                  // Gem 6: art002e009280b (Artemis Earthrise "on the right ... left side")
+                  {
+                    href: "https://images-assets.nasa.gov/image/art002e009280b/collection.json",
+                    data: [
+                      {
+                        nasa_id: "art002e009280b",
+                        title: "Artemis Lunar Earthrise",
+                        description:
+                          "Earth shines on the right above the cratered lunar horizon stretching across the left side.",
+                        center: "JSC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("art002e009280b", 4800, 2700),
+                  },
+                  // Gem 7: GSFC_20171208_Archive_e000333 ("Mars Portrait" must pass human-portrait gate!)
+                  {
+                    href: "https://images-assets.nasa.gov/image/GSFC_20171208_Archive_e000333/collection.json",
+                    data: [
+                      {
+                        nasa_id: "GSFC_20171208_Archive_e000333",
+                        title: "Mars Portrait",
+                        description: "Full-disk Hubble view of Mars showing dust clouds and polar ice.",
+                        location: "Greenbelt, MD",
+                        center: "GSFC",
+                      },
+                    ],
+                    links: makeCanonicalLinks("GSFC_20171208_Archive_e000333", 4096, 2560),
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        return new Response(JSON.stringify({ collection: { items: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url.includes("/asset/PIA23646")) {
+        return new Response(
+          JSON.stringify({
+            collection: {
+              items: [
+                {
+                  href: "https://images-assets.nasa.gov/image/PIA23646/PIA23646~orig.jpg",
+                },
+                {
+                  href: "https://images-assets.nasa.gov/image/PIA23646/PIA23646~thumb.jpg",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("collection.json")) {
+        collectionJsonCalls++;
+        return new Response("[]", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Light tone with empty custom query returns [] immediately
+    expect(
+      await collectNasaCandidates({ query: "", nasaQuery: "nebula", tone: "light" }, 8),
+    ).toEqual([]);
+
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const items = await collectNasaCandidates(
+      { query: "webb nebula", aspectRatio: "16:9", minResolution: "4k" },
+      7,
+      undefined,
+      stats,
+    );
+
+    // Query expanded automatically from webb nebula -> spitzer nebula
+    expect(nasaSearchQueries).toContain("webb nebula");
+    expect(nasaSearchQueries).toContain("spitzer nebula");
+    // 0 collection.json RTT calls because entry.links[] resolved every gem directly!
+    expect(collectionJsonCalls).toBe(0);
+
+    // All 7 genuine gems preserved with direct shareable UIDs, all 10 leaks rejected!
+    expect(items.map((c) => c.uid)).toEqual([
+      "nasa-PIA23646",
+      "nasa-PIA23121",
+      "nasa-PIA26276",
+      "nasa-GSFC_20171208_Archive_e002076",
+      "nasa-iss071e006791",
+      "nasa-art002e009280b",
+      "nasa-GSFC_20171208_Archive_e000333",
+    ]);
+    expect(items[0].width).toBe(4928);
+    expect(items[0].height).toBe(3280);
+    expect(items[0].fileSize).toBe(8_420_000);
+    expect(items[0].resolutionHint).toBe("4928x3280");
+    expect(stats.nonWallpaper).toBe(8);
+    expect(stats.lowResOrDensity).toBe(2);
+
+    // Shareable ?wp=nasa-PIA23646 resolves with dimensions + fileSize from links[]
+    const resolved = await resolveWallpaperByUid("nasa-PIA23646");
+    expect(resolved).not.toBeNull();
+    expect(resolved!.uid).toBe("nasa-PIA23646");
+    expect(resolved!.width).toBe(4928);
+    expect(resolved!.height).toBe(3280);
+    expect(resolved!.fileSize).toBe(8_420_000);
+    expect(resolved!.resolutionHint).toBe("4928x3280");
+  });
+
+  it("ESA overhaul: decodes entity-encoded HTML, inspects full 6000-char [Image description], catches curly apostrophes/wrenches/calendars/crops/short descs, and preserves sci26006a & weic2624a", async () => {
+    const longFiller = "Deep-field infrared telemetry of distant protoplanetary star-forming dust clouds across the Milky Way disk. ".repeat(
+      7,
+    ); // > 700 chars so [Image description: ...] appears AFTER old 600-char truncation!
+
+    const webbXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESA/Webb Images</title>
+  <item>
+    <title>Hebe Deep Field Graphic</title>
+    <link>https://esawebb.org/images/weic2623a/</link>
+    <pubDate>Fri, 20 Mar 2026 14:00:00 +0000</pubDate>
+    <description>&lt;img src=&quot;https://cdn.esawebb.org/thumb.jpg&quot; /&gt;&lt;p&gt;${longFiller}[Image description: Labels read NGC 100 and a dashed circle marks the zoomed-in version.]&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>IRS 3 Field (NIRCam and MIRI image)</title>
+    <link>https://esawebb.org/images/sci26006a/</link>
+    <pubDate>Thu, 19 Mar 2026 14:00:00 +0000</pubDate>
+    <description>&lt;img src=&quot;https://cdn.esawebb.org/sci26006a.jpg&quot; /&gt;&lt;p&gt;Single-frame composite view of the glowing IRS 3 star-forming nebula field observed in infrared light.&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>Sombrero Galaxy Dust Ring</title>
+    <link>https://esawebb.org/images/weic2624a/</link>
+    <pubDate>Wed, 18 Mar 2026 14:00:00 +0000</pubDate>
+    <description>&lt;p&gt;Razor-sharp view of the Sombrero Galaxy dust lane against pitch-black deep space.&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>Sombrero Galaxy Dust Ring (crop)</title>
+    <link>https://esawebb.org/images/weic2624b/</link>
+    <pubDate>Wed, 18 Mar 2026 13:00:00 +0000</pubDate>
+    <description>&lt;p&gt;Cropped detail of the Sombrero Galaxy dust lane against pitch-black deep space.&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>Empty Banner Stub</title>
+    <link>https://esawebb.org/images/sci26005/</link>
+    <pubDate>Tue, 17 Mar 2026 14:00:00 +0000</pubDate>
+    <description>Short stub.</description>
+  </item>
+</channel></rss>`;
+
+    const hubbleXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESA/Hubble Images</title>
+  <item>
+    <title>Binary Star System</title>
+    <link>https://esahubble.org/images/heic2613c/</link>
+    <pubDate>Thu, 19 Mar 2026 10:00:00 +0000</pubDate>
+    <description>&lt;p&gt;This artist&#8217;s impression shows a distant binary star transferring material onto a white dwarf.&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>Sombrero Galaxy Dust Ring</title>
+    <link>https://esahubble.org/images/heic2624a/</link>
+    <pubDate>Wed, 18 Mar 2026 12:00:00 +0000</pubDate>
+    <description>&lt;p&gt;Duplicate syndicated feed title matching the Webb observation of the Sombrero Galaxy.&lt;/p&gt;</description>
+  </item>
+</channel></rss>`;
+
+    const esoXml = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel>
+  <title>ESO Images</title>
+  <item>
+    <title>Maintaining the Mirror Cell</title>
+    <link>https://www.eso.org/public/images/potw2652a/</link>
+    <pubDate>Mon, 16 Mar 2026 10:00:00 +0000</pubDate>
+    <description>Engineers work on a platform lift using a large wrench while wearing red helmets at Paranal.</description>
+  </item>
+  <item>
+    <title>ESO 2026 Wall Calendar</title>
+    <link>https://www.eso.org/public/images/ann2602a/</link>
+    <pubDate>Sun, 15 Mar 2026 10:00:00 +0000</pubDate>
+    <description>Cover page for the official ESO calendar with seasonal astronomy highlights.</description>
+  </item>
+  <item>
+    <title>ELT Dome Under Clear Blue Sky</title>
+    <link>https://www.eso.org/public/images/eso2650a/</link>
+    <pubDate>Sat, 14 Mar 2026 10:00:00 +0000</pubDate>
+    <description>Sunlit telescope dome standing under bright blue sky in daylight at Cerro Armazones.</description>
+  </item>
+</channel></rss>`;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://esawebb.org/images/feed/") {
+        return new Response(webbXml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      if (url === "https://esahubble.org/images/feed/") {
+        return new Response(hubbleXml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      if (url === "https://www.eso.org/public/images/feed/") {
+        return new Response(esoXml, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Light tone with empty custom query returns [] cleanly
+    expect(await collectEsaCandidates({ query: "", tone: "light" }, 12)).toEqual([]);
+
+    // OLED tone: rejects weic2623a (past 600 chars), heic2613c (curly apostrophe), potw2652a (wrench/engineer),
+    // ann2602a (calendar), sci26005 (<40 chars), weic2624b ((crop)), heic2624a (duplicate webb title), eso2650a (ESO daylight dome)
+    const items = await collectEsaCandidates({ query: "", tone: "oled" }, 12);
+    expect(items.map((c) => c.uid)).toEqual(["esa-webb-sci26006a", "esa-webb-weic2624a"]);
+  });
+
+  it("Wikimedia overhaul: rejects conference/microscope/cement-truck/Japanese-lobby descriptions, falls back to deepcategory on dead parent categories, and caps Pass 2 uploader/series floods", async () => {
+    const requestedUrls: string[] = [];
+
+    const makeWmPage = (
+      id: string,
+      fileName: string,
+      artist: string,
+      desc: string,
+      categories = "Tokyo at night",
+    ) => [
+      id,
+      {
+        title: `File:${fileName}`,
+        imageinfo: [
+          {
+            url: `https://upload.wikimedia.org/wikipedia/commons/a/${id}/${fileName}`,
+            width: 4096,
+            height: 2304,
+            size: 3_600_000,
+            mime: "image/jpeg",
+            extmetadata: {
+              Artist: { value: artist },
+              LicenseShortName: { value: "CC BY-SA 4.0" },
+              Categories: { value: categories },
+              ImageDescription: { value: desc },
+            },
+          },
+        ],
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const parsed = new URL(url);
+      const gsr = parsed.searchParams.get("gsrsearch") ?? "";
+      const gcm = parsed.searchParams.get("gcmtitle") ?? "";
+
+      // Dead parent Featured category returns 0 direct files -> triggers deepcategory fallback!
+      if (gcm === "Category:Featured_pictures_of_paintings") {
+        return new Response(JSON.stringify({ query: { pages: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (gsr.includes('deepcategory:"Featured_pictures_of_paintings"')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: Object.fromEntries([
+                makeWmPage(
+                  "91",
+                  "Monet_Sunset_Seine.jpg",
+                  "Claude Monet",
+                  "Oil painting of the Seine at twilight.",
+                  "Featured pictures of paintings by Claude Monet",
+                ),
+              ]),
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      // Pass 1 (Quality_images) returns empty so Pass 2 runs
+      if (gsr.includes("incategory:Quality_images")) {
+        return new Response(JSON.stringify({ query: { pages: {} } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      // Pass 2 returns junk (conference, microscope, cement mixer, Japanese lobby) + uploader flood + series flood
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: Object.fromEntries([
+              makeWmPage("1", "Wikimania_Hall.jpg", "ConfPhotog", "Keynote at Wikimania conference auditorium."),
+              makeWmPage("2", "Pine_Needle_Section.jpg", "BioLab", "Microscopic stained section cross-section of a leaf."),
+              makeWmPage("3", "Cement_mixer_road.jpg", "RoadCam", "Heavy vehicle working near street."),
+              makeWmPage("4", "Station_Interior.jpg", "RailFan", "東京駅の二階ロビーで撮影"),
+              // Same uploader SaatPilot x4 distinct titles -> capped at 2!
+              makeWmPage("10", "Herb_Basil_Leaves.jpg", "SaatPilot", "Fresh green basil foliage."),
+              makeWmPage("11", "Herb_Mint_Foliage.jpg", "SaatPilot", "Fresh green mint foliage."),
+              makeWmPage("12", "Herb_Thyme_Garden.jpg", "SaatPilot", "Fresh green thyme foliage."),
+              makeWmPage("13", "Herb_Sage_Sprout.jpg", "SaatPilot", "Fresh green sage foliage."),
+              // Same series prefix "Views at night..." x4 different uploaders -> capped at 2!
+              makeWmPage("20", "Views_at_night_of_Shinjuku_01.jpg", "WalkerA", "Quiet wet street."),
+              makeWmPage("21", "Views_at_night_of_Shinjuku_02.jpg", "WalkerB", "Quiet wet street."),
+              makeWmPage("22", "Views_at_night_of_Shinjuku_03.jpg", "WalkerC", "Quiet wet street."),
+              makeWmPage("23", "Views_at_night_of_Shinjuku_04.jpg", "WalkerD", "Quiet wet street."),
+            ]),
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    // 1. Dead parent Featured category falls back to deepcategory:"Featured_pictures_of_paintings"
+    const curatedPaintings = await collectWikimediaCandidates({
+      mediaProfile: "art",
+      wikimediaCategories: ["Featured_pictures_of_paintings"],
+    });
+    expect(curatedPaintings).toHaveLength(1);
+    expect(curatedPaintings[0].title).toBe("Monet Sunset Seine");
+    expect(
+      requestedUrls.some((u) => u.includes("deepcategory%3A%22Featured_pictures_of_paintings%22")),
+    ).toBe(true);
+
+    // 2. Pass 2 rejects 4 junk items and caps both SaatPilot (4 -> 2) and "Views at night..." (4 -> 2)
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const searched = await collectWikimediaCandidates(
+      { query: "tokyo night", aspectRatio: "16:9", minResolution: "4k" },
+      20,
+      undefined,
+      stats,
+    );
+    expect(stats.nonWallpaper).toBe(4);
+    expect(searched.filter((c) => c.attribution === "SaatPilot")).toHaveLength(2);
+    expect(searched.filter((c) => c.title.startsWith("Views at night"))).toHaveLength(2);
+    expect(searched).toHaveLength(4);
+  });
+
+  it("Cleveland overhaul: whitelists 2D paintings/prints/drawings, rejects Manuscript/Ceramic/Sculpture/Lacquer/pair-of-screens while keeping 'One of a pair', and sends type=Print on woodblock queries", async () => {
+    const requestedUrls: string[] = [];
+    const makeArt = (id: number, title: string, type: string, technique = "Ink and color on paper") => ({
+      id,
+      title,
+      type,
+      technique,
+      creation_date_earliest: 1830,
+      images: {
+        print: {
+          url: `https://openaccess-cdn.clevelandart.org/${id}/${id}_print.jpg`,
+          width: 3400,
+          height: 2100,
+          filesize: 4_000_000,
+        },
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          data: [
+            makeArt(1, "Great Wave Off Kanagawa", "Print", "Color woodblock print"),
+            makeArt(2, "Dragon and Tiger (One of a pair of six-panel screens)", "Painting", "Ink on gold leaf"),
+            makeArt(3, "Four Seasons: Pair of six-panel screens", "Painting", "Ink on paper"),
+            makeArt(4, "Illuminated Text Page", "Manuscript", "Ink on vellum"),
+            makeArt(5, "Celadon Tea Bowl", "Ceramic", "Glazed stoneware"),
+            makeArt(6, "Bronze Bodhisattva", "Sculpture", "Gilt bronze"),
+            makeArt(7, "Gold Lacquer Box", "Lacquer", "Lacquer on wood"),
+            makeArt(8, "Landscape Study (recto); Calligraphy (verso)", "Drawing", "Ink on paper"),
+            makeArt(9, "Court Miniature", "Painting", "Watercolor in copper alloy frame"),
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const items = await collectClevelandCandidates(
+      { query: "ukiyo-e woodblock", aspectRatio: "16:9", minResolution: "4k" },
+      20,
+      undefined,
+      stats,
+    );
+
+    expect(new URL(requestedUrls[0]).searchParams.get("type")).toBe("Print");
+    expect(items.map((c) => c.uid)).toEqual(["cma-1", "cma-2"]);
+    expect(stats.nonWallpaper).toBe(7);
+  });
+
+  it("Blender Artists overhaul: rejects wireframe/clay/reference breakdowns, picks hero from first 3 non-square images instead of image #5, and requires category_id === 18 on search", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("blenderartists.org/search.json")) {
+        return new Response(
+          JSON.stringify({
+            topics: [
+              { id: 200001, title: "Obsidian Cathedral", slug: "obsidian-cathedral", like_count: 180 },
+              { id: 200002, title: "WIP Node Setup Help", slug: "wip-node-setup", like_count: 50 },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("blenderartists.org/c/artwork/finished-projects/18/l/top.json")) {
+        return new Response(JSON.stringify({ topic_list: { topics: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/t/200001.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 200001,
+            category_id: 18,
+            title: "Obsidian Cathedral",
+            slug: "obsidian-cathedral",
+            image_url:
+              "https://blenderartists.org/uploads/default/optimized/4X/a/b/c/cathedral_hero_2_690x388.jpeg",
+            post_stream: {
+              posts: [
+                {
+                  username: "dark_arch",
+                  created_at: "2026-02-01T00:00:00Z",
+                  cooked: `
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/square_thumb.jpeg"><span class="informations">1080×1080 500 KB</span></a>
+                    <a class="lightbox" title="cathedral_wireframe_pass.jpg" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/wireframe_4k.jpeg"><span class="informations">5120×2880 3.0 MB</span></a>
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/clean_alt.jpeg"><img alt="clay viewport breakdown" src="https://blenderartists.org/uploads/default/optimized/4X/a/b/c/clay.jpeg" /><span class="informations">5120×2880 3.0 MB</span></a>
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/ref_photo_01.jpeg"><span class="informations">6000×3375 4.0 MB</span></a>
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/cathedral_hero.jpeg"><img src="https://blenderartists.org/uploads/default/optimized/4X/a/b/c/cathedral_hero_2_690x388.jpeg" /><span class="informations">3840×2160 2.5 MB</span></a>
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/angle_two.jpeg"><span class="informations">3840×2160 2.1 MB</span></a>
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/angle_three.jpeg"><span class="informations">3840×2160 2.2 MB</span></a>
+                    <a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/a/b/c/huge_late_attachment.jpeg"><span class="informations">7680×4320 6.0 MB</span></a>
+                  `,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/t/200002.json")) {
+        return new Response(
+          JSON.stringify({
+            id: 200002,
+            category_id: 15, // Works in Progress — NOT Finished Projects (18)!
+            title: "WIP Node Setup Help",
+            slug: "wip-node-setup",
+            post_stream: {
+              posts: [
+                {
+                  username: "wip_user",
+                  created_at: "2026-02-01T00:00:00Z",
+                  cooked: `<a class="lightbox" href="https://blenderartists.org/uploads/default/original/4X/w/w/w/final.jpeg"><span class="informations">3840×2160 2.0 MB</span></a>`,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const stats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const items = await collectBlenderArtistsCandidates(
+      { query: "obsidian cathedral", aspectRatio: "16:9", minResolution: "4k" },
+      10,
+      undefined,
+      stats,
+    );
+
+    expect(items).toHaveLength(1);
+    expect(items[0].uid).toBe("ba-200001");
+    // Picks hero render (3840x2160), skipping square thumb, wireframe, clay, ref_photo, and 7680x4320 late image #4!
+    expect(items[0].url).toBe(
+      "https://blenderartists.org/uploads/default/original/4X/a/b/c/cathedral_hero.jpeg",
+    );
+    expect(stats.nonWallpaper).toBe(1);
+  });
+
+  it("Wallhaven, Konachan & Flickr overhaul: DSLR-in-anime fix, profile negative tags, Konachan tag blocks/demotions/variant collapse, and Flickr tag filtering", async () => {
+    // 1. Wallhaven DSLR/cosplay misfiled in Anime category
+    expect(inferWallhavenProfileFromTags(["Nikon D3100", "bokeh", "night"], "anime", "anime")).toBe(
+      "photo",
+    );
+    expect(inferWallhavenProfileFromTags(["cosplay", "Frieren"], "anime", "anime")).toBe("photo");
+    expect(inferWallhavenProfileFromTags(["Frieren", "scenery"], "anime", "anime")).toBe("anime");
+
+    // 2. Profile-aware Wallhaven negative tags
+    const photoQ = buildWallhavenQueryString("misty mountains", "photo", false);
+    for (const neg of [
+      "-digital_art",
+      "-3d",
+      "-render",
+      "-blender",
+      "-cgi",
+      "-artwork",
+      "-illustration",
+      "-vector",
+      "-screenshot",
+      "-meme",
+      "-collage",
+      "-split_screen",
+      "-calendar",
+    ]) {
+      expect(photoQ).toContain(neg);
+    }
+
+    const artQ = buildWallhavenQueryString("monet landscape", "art", false);
+    for (const neg of [
+      "-art_gallery",
+      "-picture_frames",
+      "-museum",
+      "-photography",
+      "-photograph",
+      "-screenshot",
+      "-meme",
+      "-collage",
+      "-split_screen",
+      "-calendar",
+    ]) {
+      expect(artQ).toContain(neg);
+    }
+
+    const animeQ = buildWallhavenQueryString("shinkai sky", "anime", false);
+    for (const neg of [
+      "-photography",
+      "-photograph",
+      "-cosplay",
+      "-screenshot",
+      "-comic",
+      "-4koma",
+      "-meme",
+      "-collage",
+      "-split_screen",
+      "-calendar",
+    ]) {
+      expect(animeQ).toContain(neg);
+    }
+
+    // 3. Konachan: bottomless/calendar/logo/aliasing/sketch rejected, signed (-14) & scan (-8) demoted,
+    // consecutive-ID (|id1 - id2| <= 5) >= 0.85 Jaccard variants collapsed to highest-scored post!
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("konachan.net/post.json")) {
+        const sharedTags =
+          "frieren night_sky clouds moon stars meadow flowers silhouette cloak lantern";
+        return new Response(
+          JSON.stringify([
+            {
+              id: 700001,
+              tags: `${sharedTags} blue_theme`,
+              created_at: 1700000000,
+              author: "u1",
+              source: "https://www.pixiv.net/artworks/700001",
+              score: 40,
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v1/Konachan.com%20-%20700001.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              // Consecutive ID (+2) with 10/11 = 0.909 Jaccard overlap & HIGHER score -> wins collapse!
+              id: 700003,
+              tags: sharedTags,
+              created_at: 1700000000,
+              author: "u1",
+              source: "https://www.pixiv.net/artworks/700003",
+              score: 140,
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v3/Konachan.com%20-%20700003.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700020,
+              tags: "frieren scenic sunset signed",
+              created_at: 1700000000,
+              author: "u2",
+              source: "https://www.pixiv.net/artworks/700020",
+              score: 100,
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v20/Konachan.com%20-%20700020.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700040,
+              tags: "frieren scenic autumn scan",
+              created_at: 1700000000,
+              author: "u3",
+              source: "https://www.pixiv.net/artworks/700040",
+              score: 100,
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v40/Konachan.com%20-%20700040.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700050,
+              tags: "frieren bottomless scenic",
+              created_at: 1700000000,
+              author: "u4",
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v50/Konachan.com%20-%20700050.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700051,
+              tags: "frieren calendar scenic",
+              created_at: 1700000000,
+              author: "u5",
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v51/Konachan.com%20-%20700051.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700052,
+              tags: "frieren logo scenic",
+              created_at: 1700000000,
+              author: "u6",
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v52/Konachan.com%20-%20700052.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700053,
+              tags: "frieren aliasing scenic",
+              created_at: 1700000000,
+              author: "u7",
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v53/Konachan.com%20-%20700053.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+            {
+              id: 700054,
+              tags: "frieren sketch scenic",
+              created_at: 1700000000,
+              author: "u8",
+              file_size: 2_200_000,
+              file_url: "https://konachan.net/image/v54/Konachan.com%20-%20700054.jpg",
+              width: 3840,
+              height: 2160,
+              rating: "s",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("flickr.com/services/rest/")) {
+        return new Response(
+          JSON.stringify({
+            stat: "ok",
+            photos: {
+              photo: [
+                {
+                  id: "99001",
+                  owner: "11@N01",
+                  ownername: "Spammer",
+                  title: "Mountain Dusk",
+                  license: "4",
+                  tags: "mountains watermark shutterstock",
+                  url_o: "https://live.staticflickr.com/65535/99001_o.jpg",
+                  width_o: 3840,
+                  height_o: 2160,
+                },
+                {
+                  id: "99002",
+                  owner: "12@N01",
+                  ownername: "CleanPhotog",
+                  title: "Alpine Horizon",
+                  license: "4",
+                  tags: "alpine mountains mist",
+                  url_o: "https://live.staticflickr.com/65535/99002_o.jpg",
+                  width_o: 3840,
+                  height_o: 2160,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const knStats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const knItems = await collectKonachanCandidates(
+      { query: "frieren", aspectRatio: "16:9", minResolution: "4k", allowSketchy: false },
+      20,
+      undefined,
+      knStats,
+    );
+    expect(knStats.nonWallpaper).toBe(5);
+    // 700001 collapsed into higher-scored consecutive 700003; scan (-8) outranks signed (-14)
+    expect(knItems.map((c) => c.uid)).toEqual(["kn-700003", "kn-700040", "kn-700020"]);
+    expect(knItems[0].preScore - knItems[1].preScore).toBeGreaterThanOrEqual(7);
+    expect(knItems[1].preScore - knItems[2].preScore).toBeGreaterThanOrEqual(4);
+
+    // 4. Flickr rejects banned terms in tagsStr (not only title)
+    const flkStats = { aiBlocked: 0, lowResOrDensity: 0, nonWallpaper: 0, totalScanned: 0 };
+    const flkItems = await collectFlickrCandidates(
+      { query: "alpine mountains", aspectRatio: "16:9", minResolution: "4k" },
+      "test-flickr-key",
+      10,
+      undefined,
+      flkStats,
+    );
+    expect(flkItems.map((c) => c.uid)).toEqual(["flk-99002"]);
+    expect(flkStats.nonWallpaper).toBe(1);
   });
 });

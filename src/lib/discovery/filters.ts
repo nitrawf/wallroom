@@ -16,7 +16,7 @@ export const SKETCHY_BANNED_PATTERNS =
   /(bikini|swimsuit|lingerie|underwear|panties|cleavage|(?<![a-z])boobs?(?![a-z])|(?<![a-z])breasts?(?![a-z])|(?<![a-z])ass(?![a-z])|erotic|ecchi|lewd)/i;
 
 export const NON_WALLPAPER_CATEGORY_PATTERNS =
-  /(AI-generated|Midjourney|Stable\s+Diffusion|Maps\s+of|Diagrams|Charts|Graphs|Screenshots|Book\s+pages|Manuscripts|Documents|Coats\s+of\s+arms|Flags\s+of|Logos|Postage\s+stamps|Coins|Banknotes|Signatures|Medical|Anatomy|Surgery|Nudity|Child\s+Protection|Obscenity|Erotic|Pornography)/i;
+  /(AI-generated|Midjourney|Stable\s+Diffusion|Maps\s+of|Diagrams|Charts|Graphs|Screenshots|Book\s+pages|Manuscripts|Documents|Coats\s+of\s+arms|Flags\s+of|Logos|Postage\s+stamps|Coins|Banknotes|Signatures|Medical|Anatomy|Surgery|Nudity|Child\s+Protection|Obscenity|Erotic|Pornography|\b(?:microscopic|cross[- ]sections?|histology|models?\s+of|cement\s+mixers?|construction\s+sites?|wikiforhumanrights|wikimania|edit-a-thons?|conferences?|press\s+conferences?|workshops?|meetings?|ceremonies|awards?|portraits?\s+of|politicians?|people\s+of|product\s+photography|yatai|street\s+food|restaurants?|plaques?|gravestones?|blueprints?|floor\s+plans?|display\s+cases?)\b)/i;
 
 const SOFT_SPAM_SOURCE =
   "formula|rosberg|hamilton|(?<![a-z])cars?(?![a-z])|porsche|ferrari|lambo|(?<![a-z])bmw(?![a-z])|mercedes|lancia|neko|waifu|miku|hatsune|vocaloid|vtuber|brand-logo|(?<![a-z])logo(?![a-z])|cachy|archlinux|arch_linux|ubuntu|fedora|gentoo|nixos|debian|evangelion|shinji|asuka|goku|dragonball|naruto|luffy|onepiece|genshin|valorant|(?<![a-z])dota(?![a-z])|minecraft|fortnite|pokemon|pikachu|zelda|witcher|spiderman|batman|joker|starwars|(?<![a-z])elden(?![a-z])|berserk|chainsaw|makima|gojo|sukuna|catto|anime|manga|chibi|catgirl|furry|morty|simpson|southpark";
@@ -93,7 +93,10 @@ const WALLHAVEN_DIGITAL_PROFILE_TAG_RE =
   /\b(?:digital[\s_-]+art|digital[\s_-]+painting|vector(?:[\s_-]+art)?|3d(?:[\s_-]+abstract|[\s_-]+render|[\s_-]+art)?|abstract|render(?:ing|s)?|cgi|blender|cinema[\s_-]*4d|octane[\s_-]+render|cyberpunk|synthwave|vaporwave|minimalism|gradient|geometric|illustration|fantasy[\s_-]+art|concept[\s_-]+art|artwork|sci[\s_-]*fi|pixel[\s_-]+art)\b/i;
 
 const WALLHAVEN_PHOTO_PROFILE_TAG_RE =
-  /\b(?:photography|photographs?|dslr|nature[\s_-]+photography|landscape[\s_-]+photography|aerial[\s_-]+photography|street[\s_-]+photography|night[\s_-]+photography|macro[\s_-]+photography|wildlife[\s_-]+photography|long[\s_-]+exposure|film[\s_-]+photography)\b/i;
+  /\b(?:nikon|canon|sony|fujifilm|leica|photography|photographs?|dslr|nature[\s_-]+photography|landscape[\s_-]+photography|aerial[\s_-]+photography|street[\s_-]+photography|night[\s_-]+photography|macro[\s_-]+photography|wildlife[\s_-]+photography|long[\s_-]+exposure|film[\s_-]+photography)\b/i;
+
+const WALLHAVEN_CAMERA_OR_COSPLAY_TAG_RE =
+  /\b(?:nikon|canon|sony|fujifilm|leica|dslr|photography|photographs?|cosplay)\b/i;
 
 /**
  * Deterministic media-profile classifier for Wallhaven candidates using verified API tags
@@ -105,11 +108,17 @@ export function inferWallhavenProfileFromTags(
   fallback: MediaProfile,
 ): MediaProfile {
   const cat = (category ?? "").trim().toLowerCase();
+  const cleanTags = (tags ?? []).map((t) => String(t ?? "").trim()).filter(Boolean);
+
   if (cat === "anime") {
+    // Check real camera / photography / cosplay tags BEFORE trusting Wallhaven's Anime category
+    // so DSLR photos or cosplay misfiled under Anime never pass as illustrated anime.
+    if (cleanTags.some((t) => WALLHAVEN_CAMERA_OR_COSPLAY_TAG_RE.test(t))) {
+      return "photo";
+    }
     return "anime";
   }
 
-  const cleanTags = (tags ?? []).map((t) => String(t ?? "").trim()).filter(Boolean);
   if (cleanTags.length === 0) {
     return fallback;
   }
@@ -508,8 +517,16 @@ function decodeHtmlEntities(input: string): string {
   });
 }
 
+export function normalizeTypography(s: string): string {
+  if (!s) return "";
+  return String(s)
+    .replace(/[\u2018\u2019\u201B\u02BC]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"');
+}
+
 export function stripHtml(raw: string): string {
   if (!raw) return "";
-  const withoutTags = String(raw).replace(/<[^>]+>/g, " ");
-  return decodeHtmlEntities(withoutTags).replace(/\s+/g, " ").trim();
+  const strippedRaw = String(raw).replace(/<[^>]+>/g, " ");
+  const decoded = decodeHtmlEntities(strippedRaw);
+  return decoded.replace(/<\/?[a-zA-Z!?][^>]*>/g, " ").replace(/\s+/g, " ").trim();
 }

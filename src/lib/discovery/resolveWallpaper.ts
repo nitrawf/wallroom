@@ -1072,7 +1072,13 @@ interface NasaSearchResponse {
         center?: string;
         date_created?: string;
       }>;
-      links?: Array<{ rel?: string; href?: string }>;
+      links?: Array<{
+        rel?: string;
+        href?: string;
+        width?: number;
+        height?: number;
+        size?: number;
+      }>;
     }>;
   };
 }
@@ -1166,6 +1172,37 @@ async function resolveNasa(
   const era = parseCreatedEra(meta?.date_created);
   const ext = fileExtFromUrl(imgUrl, ".jpg");
 
+  let width: number | undefined;
+  let height: number | undefined;
+  let fileSize: number | undefined;
+  const imgUrlLower = imgUrl.toLowerCase();
+  const matchedLink =
+    (entry?.links ?? []).find(
+      (lnk) =>
+        lnk.href &&
+        upgradeNasaHttps(String(lnk.href).trim()).toLowerCase() === imgUrlLower,
+    ) ??
+    (isOrig
+      ? (entry?.links ?? []).find(
+          (lnk) => String(lnk.rel ?? "").toLowerCase() === "canonical",
+        )
+      : (entry?.links ?? []).find((lnk) =>
+          /~large\.(?:jpe?g|png)$/i.test(String(lnk.href ?? "")),
+        ));
+
+  if (matchedLink) {
+    const lw = Number(matchedLink.width ?? 0);
+    const lh = Number(matchedLink.height ?? 0);
+    const ls = Number(matchedLink.size ?? 0);
+    if (lw > 0 && lh > 0) {
+      width = lw;
+      height = lh;
+    }
+    if (ls > 0) {
+      fileSize = ls;
+    }
+  }
+
   return {
     uid,
     title,
@@ -1173,7 +1210,11 @@ async function resolveNasa(
     url: imgUrl,
     thumbUrl,
     provider: "nasa",
-    resolutionHint: isOrig ? "4K+ NASA" : "NASA Large",
+    resolutionHint:
+      width && height ? `${width}x${height}` : isOrig ? "4K+ NASA" : "NASA Large",
+    width,
+    height,
+    fileSize,
     preScore: isOrig ? 86 : 80,
     license: "Public Domain (NASA)",
     attribution: credit,
@@ -1181,6 +1222,7 @@ async function resolveNasa(
     provenance: {
       createdYear: era.createdYear,
       isPreAiEra: era.isPreAiEra,
+      fileSizeBytes: fileSize,
       providerCategory: "space",
       detectedProfile: "photo",
     },

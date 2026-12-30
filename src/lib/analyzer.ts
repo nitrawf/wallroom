@@ -1783,83 +1783,643 @@ function computeBandingIndex(zones: SharpnessCropZone[]): number {
 }
 
 // ---------------------------------------------------------------------------
-// 4-Edge Museum Frame / Mat Border Detector (Art Profile)
+// Shared Pure Structural Pixel Detectors (< 1 ms on 160x90 & 480x270)
+// 1. Interior Multi-Panel / Split-Screen Divider Bar
+// 2. All-Profile Pure-White Product Cutout + 2% Art Studio-Backdrop Perimeter
+// 3. Severe Non-OLED Uniform Letterbox / Pillarbox Bars
 // ---------------------------------------------------------------------------
 
-function detectMuseumBorder(rgbaSmall: Uint8ClampedArray, sw: number, sh: number): boolean {
-  if (sw < 32 || sh < 32) return false;
+interface PixelRectStats {
+  meanR: number;
+  meanG: number;
+  meanB: number;
+  meanL: number;
+  lumaStd: number;
+  meanChroma: number;
+  rgbStd: number;
+  nearBlackRatio: number;
+}
 
-  const bandY = Math.max(2, Math.round(sh * 0.04));
-  const bandX = Math.max(2, Math.round(sw * 0.04));
+function computePixelRectStats(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: 3 | 4,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): PixelRectStats {
+  const cx0 = clamp(x0, 0, width);
+  const cy0 = clamp(y0, 0, height);
+  const cx1 = clamp(x1, cx0, width);
+  const cy1 = clamp(y1, cy0, height);
+
+  const inv255 = 1.0 / 255.0;
+  let rSum = 0.0;
+  let gSum = 0.0;
+  let bSum = 0.0;
+  let lSum = 0.0;
+  let lSqSum = 0.0;
+  let cSum = 0.0;
+  let rgbSqSum = 0.0;
+  let nearBlackCount = 0;
+  let cnt = 0;
+
+  for (let y = cy0; y < cy1; y++) {
+    const rowOff = y * width * stride;
+    for (let x = cx0; x < cx1; x++) {
+      const off = rowOff + x * stride;
+      const r = pixels[off] * inv255;
+      const g = pixels[off + 1] * inv255;
+      const b = pixels[off + 2] * inv255;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+
+      rSum += r;
+      gSum += g;
+      bSum += b;
+      lSum += l;
+      lSqSum += l * l;
+      cSum += mx - mn;
+      rgbSqSum += r * r + g * g + b * b;
+      if (l < 0.025) nearBlackCount++;
+      cnt++;
+    }
+  }
+
+  const n = Math.max(1, cnt);
+  const invN = 1.0 / n;
+  const meanR = rSum * invN;
+  const meanG = gSum * invN;
+  const meanB = bSum * invN;
+  const meanL = lSum * invN;
+  const lumaStd = Math.sqrt(Math.max(0.0, lSqSum * invN - meanL * meanL));
+  const meanChroma = cSum * invN;
+  const rgbMean = (meanR + meanG + meanB) / 3.0;
+  const rgbStd = Math.sqrt(Math.max(0.0, rgbSqSum / (3.0 * n) - rgbMean * rgbMean));
+
+  return {
+    meanR,
+    meanG,
+    meanB,
+    meanL,
+    lumaStd,
+    meanChroma,
+    rgbStd,
+    nearBlackRatio: nearBlackCount * invN,
+  };
+}
+
+function computeVerticallyDetrendedLumaStd(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: 3 | 4,
+  x0: number,
+  x1: number,
+  topL: number,
+  botL: number,
+): number {
+  const cx0 = clamp(x0, 0, width);
+  const cx1 = clamp(x1, cx0, width);
+  if (cx1 <= cx0 || height <= 0) return 0.0;
+
+  const inv255 = 1.0 / 255.0;
+  const denomY = Math.max(1, height - 1);
+  let errSum = 0.0;
+  let errSqSum = 0.0;
+  let cnt = 0;
+
+  for (let y = 0; y < height; y++) {
+    const expectedL = topL + ((botL - topL) * y) / denomY;
+    const rowOff = y * width * stride;
+    for (let x = cx0; x < cx1; x++) {
+      const off = rowOff + x * stride;
+      const l =
+        (0.299 * pixels[off] + 0.587 * pixels[off + 1] + 0.114 * pixels[off + 2]) * inv255;
+      const err = l - expectedL;
+      errSum += err;
+      errSqSum += err * err;
+      cnt++;
+    }
+  }
+
+  if (cnt === 0) return 0.0;
+  const meanErr = errSum / cnt;
+  return Math.sqrt(Math.max(0.0, errSqSum / cnt - meanErr * meanErr));
+}
+
+function isWarmPaperHue(r: number, g: number, b: number, meanL: number): boolean {
+  if (meanL < 0.78 || meanL > 0.92) return false;
+  const rb = r - b;
+  const gb = g - b;
+  // Genuine warm cream / washi / parchment paper has clearly warm yellow-cream bias
+  // (r > g > b, r-b >= 0.055, g-b >= 0.025), distinct from neutral/cool studio gray
+  // and distinct from near-neutral gallery off-white mats like RGB(236,232,224).
+  return r > g && g > b && rb >= 0.055 && gb >= 0.025 && r - g <= rb * 0.65;
+}
+
+/**
+ * Interior Multi-Panel / Split-Screen Divider Bar Detector.
+ * Scans interior rows y in [18%, 82%] and columns x in [18%, 82%] for a contiguous
+ * uniform white, pure-black, or border-matching neutral gray stripe spanning >= 90%
+ * of the orthogonal axis, strictly guarded so BOTH adjacent flanking bands must hold
+ * real contrasting visual content (|sideL - barL| > 0.16 && sideStd > 0.055).
+ */
+export function detectInteriorDividerBar(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: 3 | 4 = 4,
+): boolean {
+  if (width < 32 || height < 32 || pixels.length < width * height * stride) {
+    return false;
+  }
+
+  // Reference outer 2% perimeter luma (only valid when at least one opposite edge pair is uniform neutral)
+  const pBandY = Math.max(2, Math.round(height * 0.02));
+  const pBandX = Math.max(2, Math.round(width * 0.02));
+  const pTop = computePixelRectStats(pixels, width, height, stride, 0, 0, width, pBandY);
+  const pBot = computePixelRectStats(pixels, width, height, stride, 0, height - pBandY, width, height);
+  const pLeft = computePixelRectStats(pixels, width, height, stride, 0, 0, pBandX, height);
+  const pRight = computePixelRectStats(pixels, width, height, stride, width - pBandX, 0, width, height);
+
+  let perimLSum = 0.0;
+  let perimLCount = 0;
+  if (
+    pTop.lumaStd < 0.035 &&
+    pTop.meanChroma < 0.06 &&
+    pBot.lumaStd < 0.035 &&
+    pBot.meanChroma < 0.06 &&
+    Math.abs(pTop.meanL - pBot.meanL) < 0.18
+  ) {
+    perimLSum += (pTop.meanL + pBot.meanL) * 0.5;
+    perimLCount++;
+  }
+  if (
+    pLeft.lumaStd < 0.035 &&
+    pLeft.meanChroma < 0.06 &&
+    pRight.lumaStd < 0.035 &&
+    pRight.meanChroma < 0.06 &&
+    Math.abs(pLeft.meanL - pRight.meanL) < 0.12
+  ) {
+    perimLSum += (pLeft.meanL + pRight.meanL) * 0.5;
+    perimLCount++;
+  }
+  const hasNeutralPerimeter = perimLCount > 0;
+  const perimeterL = hasNeutralPerimeter ? perimLSum / perimLCount : -1.0;
+
   const inv255 = 1.0 / 255.0;
 
-  const rectStats = (x0: number, y0: number, x1: number, y1: number) => {
-    let rSum = 0.0;
-    let gSum = 0.0;
-    let bSum = 0.0;
-    let sqSum = 0.0;
-    let cnt = 0;
-    for (let y = y0; y < y1; y++) {
-      const row = y * sw * 4;
-      for (let x = x0; x < x1; x++) {
-        const off = row + x * 4;
-        const r = rgbaSmall[off] * inv255;
-        const g = rgbaSmall[off + 1] * inv255;
-        const b = rgbaSmall[off + 2] * inv255;
-        rSum += r;
-        gSum += g;
-        bSum += b;
-        sqSum += r * r + g * g + b * b;
-        cnt++;
+  const isEligibleBarColor = (meanL: number): boolean =>
+    meanL > 0.88 ||
+    meanL < 0.05 ||
+    (hasNeutralPerimeter && Math.abs(meanL - perimeterL) < 0.06);
+
+  const scanAxis = (isHorizontal: boolean): boolean => {
+    const axisDim = isHorizontal ? height : width;
+    const orthDim = isHorizontal ? width : height;
+    const orthMargin = Math.max(1, Math.round(orthDim * 0.05));
+    const orthStart = orthMargin;
+    const orthEnd = Math.max(orthStart + 1, orthDim - orthMargin);
+    const innerSpan = orthEnd - orthStart;
+    if (innerSpan < 16) return false;
+
+    const minThick = Math.max(2, Math.round(axisDim * 0.006));
+    const maxThick = Math.max(12, Math.round(axisDim * 0.065));
+    const minPos = Math.round(axisDim * 0.18);
+    const maxPos = Math.round(axisDim * 0.82);
+    const gap = Math.max(2, Math.round(axisDim * 0.015));
+    const bandDepth = Math.max(8, Math.round(axisDim * 0.045));
+
+    const lineMeanL = new Float32Array(axisDim);
+    const lineCandidate = new Uint8Array(axisDim);
+
+    for (let pos = 0; pos < axisDim; pos++) {
+      let lSum = 0.0;
+      let lSqSum = 0.0;
+      let cSum = 0.0;
+
+      if (isHorizontal) {
+        const rowOff = pos * width * stride;
+        for (let x = orthStart; x < orthEnd; x++) {
+          const off = rowOff + x * stride;
+          const r = pixels[off] * inv255;
+          const g = pixels[off + 1] * inv255;
+          const b = pixels[off + 2] * inv255;
+          const l = 0.299 * r + 0.587 * g + 0.114 * b;
+          const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+          const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+          lSum += l;
+          lSqSum += l * l;
+          cSum += mx - mn;
+        }
+      } else {
+        for (let y = orthStart; y < orthEnd; y++) {
+          const off = (y * width + pos) * stride;
+          const r = pixels[off] * inv255;
+          const g = pixels[off + 1] * inv255;
+          const b = pixels[off + 2] * inv255;
+          const l = 0.299 * r + 0.587 * g + 0.114 * b;
+          const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+          const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+          lSum += l;
+          lSqSum += l * l;
+          cSum += mx - mn;
+        }
+      }
+
+      const invSpan = 1.0 / innerSpan;
+      const meanL = lSum * invSpan;
+      const lumaStd = Math.sqrt(Math.max(0.0, lSqSum * invSpan - meanL * meanL));
+      const meanChroma = cSum * invSpan;
+
+      lineMeanL[pos] = meanL;
+      if (lumaStd < 0.020 && meanChroma < 0.055 && isEligibleBarColor(meanL)) {
+        // Verify stripe spans >= 90% of the full orthogonal axis
+        let fullMatch = 0;
+        if (isHorizontal) {
+          const rowOff = pos * width * stride;
+          for (let x = 0; x < orthDim; x++) {
+            const off = rowOff + x * stride;
+            const r = pixels[off] * inv255;
+            const g = pixels[off + 1] * inv255;
+            const b = pixels[off + 2] * inv255;
+            const l = 0.299 * r + 0.587 * g + 0.114 * b;
+            const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+            const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+            if (Math.abs(l - meanL) < 0.05 && mx - mn < 0.07) {
+              fullMatch++;
+            }
+          }
+        } else {
+          for (let y = 0; y < orthDim; y++) {
+            const off = (y * width + pos) * stride;
+            const r = pixels[off] * inv255;
+            const g = pixels[off + 1] * inv255;
+            const b = pixels[off + 2] * inv255;
+            const l = 0.299 * r + 0.587 * g + 0.114 * b;
+            const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+            const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+            if (Math.abs(l - meanL) < 0.05 && mx - mn < 0.07) {
+              fullMatch++;
+            }
+          }
+        }
+        if (fullMatch / orthDim >= 0.9) {
+          lineCandidate[pos] = 1;
+        }
       }
     }
-    const n = Math.max(1, cnt);
-    const rMean = rSum / n;
-    const gMean = gSum / n;
-    const bMean = bSum / n;
-    const mean = (rMean + gMean + bMean) / 3.0;
-    const std = Math.sqrt(Math.max(0.0, sqSum / (3.0 * n) - mean * mean));
-    const chromaSpan = Math.max(rMean, gMean, bMean) - Math.min(rMean, gMean, bMean);
-    return { rMean, gMean, bMean, mean, std, chromaSpan };
+
+    // Find maximal contiguous runs across the FULL axis so wide top/bottom skies are never sliced
+    let pos = 0;
+    while (pos < axisDim) {
+      if (lineCandidate[pos] === 0) {
+        pos++;
+        continue;
+      }
+      const runStart = pos;
+      const refL = lineMeanL[pos];
+      let runLSum = refL;
+      pos++;
+      while (
+        pos < axisDim &&
+        lineCandidate[pos] === 1 &&
+        Math.abs(lineMeanL[pos] - refL) < 0.045
+      ) {
+        runLSum += lineMeanL[pos];
+        pos++;
+      }
+      const runEnd = pos;
+      const runLen = runEnd - runStart;
+
+      if (
+        runStart < minPos ||
+        runEnd > maxPos ||
+        runLen < minThick ||
+        runLen > maxThick
+      ) {
+        continue;
+      }
+
+      const barL = runLSum / runLen;
+      if (!isEligibleBarColor(barL)) continue;
+
+      const sideAStart = Math.max(0, runStart - gap - bandDepth);
+      const sideAEnd = Math.max(0, runStart - gap);
+      const sideBStart = Math.min(axisDim, runEnd + gap);
+      const sideBEnd = Math.min(axisDim, runEnd + gap + bandDepth);
+      if (sideAEnd - sideAStart < 4 || sideBEnd - sideBStart < 4) continue;
+
+      const sideA = isHorizontal
+        ? computePixelRectStats(pixels, width, height, stride, orthStart, sideAStart, orthEnd, sideAEnd)
+        : computePixelRectStats(pixels, width, height, stride, sideAStart, orthStart, sideAEnd, orthEnd);
+      const sideB = isHorizontal
+        ? computePixelRectStats(pixels, width, height, stride, orthStart, sideBStart, orthEnd, sideBEnd)
+        : computePixelRectStats(pixels, width, height, stride, sideBStart, orthStart, sideBEnd, orthEnd);
+
+      const sideAContrasts = Math.abs(sideA.meanL - barL) > 0.16 && sideA.lumaStd > 0.055;
+      const sideBContrasts = Math.abs(sideB.meanL - barL) > 0.16 && sideB.lumaStd > 0.055;
+      if (sideAContrasts && sideBContrasts) {
+        return true;
+      }
+    }
+
+    return false;
   };
 
-  const top = rectStats(0, 0, sw, bandY);
-  const bot = rectStats(0, sh - bandY, sw, sh);
-  const left = rectStats(0, 0, bandX, sh);
-  const right = rectStats(sw - bandX, 0, sw, sh);
-  const mid = rectStats(
-    Math.round(sw * 0.15),
-    Math.round(sh * 0.15),
-    Math.round(sw * 0.85),
-    Math.round(sh * 0.85),
+  return scanAxis(true) || scanAxis(false);
+}
+
+/**
+ * All-Profile Pure-White Product Cutout / Microscope Slide Perimeter Detector.
+ * Rejects on ANY profile when all 4 outer 2% edges are flat pure white
+ * (meanL > 0.94, lumaStd < 0.020, meanChroma < 0.035) and the center 60%
+ * interior is meaningfully darker with real structure (midMeanL < 0.80, midStd > 0.06).
+ */
+export function detectWhiteCutoutPerimeter(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: 3 | 4 = 4,
+): boolean {
+  if (width < 32 || height < 32 || pixels.length < width * height * stride) {
+    return false;
+  }
+
+  const bandY = Math.max(2, Math.round(height * 0.02));
+  const bandX = Math.max(2, Math.round(width * 0.02));
+
+  const top = computePixelRectStats(pixels, width, height, stride, 0, 0, width, bandY);
+  const bot = computePixelRectStats(pixels, width, height, stride, 0, height - bandY, width, height);
+  const left = computePixelRectStats(pixels, width, height, stride, 0, 0, bandX, height);
+  const right = computePixelRectStats(pixels, width, height, stride, width - bandX, 0, width, height);
+
+  const isFlatWhiteEdge = (s: PixelRectStats) =>
+    s.meanL > 0.94 && s.lumaStd < 0.020 && s.meanChroma < 0.035;
+
+  if (
+    !isFlatWhiteEdge(top) ||
+    !isFlatWhiteEdge(bot) ||
+    !isFlatWhiteEdge(left) ||
+    !isFlatWhiteEdge(right)
+  ) {
+    return false;
+  }
+
+  const mid = computePixelRectStats(
+    pixels,
+    width,
+    height,
+    stride,
+    Math.round(width * 0.2),
+    Math.round(height * 0.2),
+    Math.round(width * 0.8),
+    Math.round(height * 0.8),
   );
 
-  const edges = [top, bot, left, right];
-  const maxEdgeStd = Math.max(top.std, bot.std, left.std, right.std);
-  const maxEdgeChroma = Math.max(top.chromaSpan, bot.chromaSpan, left.chromaSpan, right.chromaSpan);
+  return mid.meanL < 0.80 && mid.lumaStd > 0.06;
+}
+
+/**
+ * Art Profile 2%-Edge Studio-Backdrop & 4%-Edge Museum Mat / Picture Frame Detector.
+ * Catches museum photography on studio gray backdrops (allowing mild vertical studio
+ * lighting gradients |top.L - bot.L| < 0.18, |left.L - right.L| < 0.12) and uniform
+ * museum mats while protecting genuine warm cream / parchment ink-wash paintings.
+ */
+export function detectArtStudioBorder(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: 3 | 4 = 4,
+): boolean {
+  if (width < 32 || height < 32 || pixels.length < width * height * stride) {
+    return false;
+  }
+
+  // Check A: Outer 2% strip studio-backdrop check (with vertical lighting gradient tolerance)
+  const band2Y = Math.max(2, Math.round(height * 0.02));
+  const band2X = Math.max(2, Math.round(width * 0.02));
+
+  const top2 = computePixelRectStats(pixels, width, height, stride, 0, 0, width, band2Y);
+  const bot2 = computePixelRectStats(pixels, width, height, stride, 0, height - band2Y, width, height);
+  const left2 = computePixelRectStats(pixels, width, height, stride, 0, 0, band2X, height);
+  const right2 = computePixelRectStats(pixels, width, height, stride, width - band2X, 0, width, height);
+
+  const edge2MeanR = (top2.meanR + bot2.meanR + left2.meanR + right2.meanR) * 0.25;
+  const edge2MeanG = (top2.meanG + bot2.meanG + left2.meanG + right2.meanG) * 0.25;
+  const edge2MeanB = (top2.meanB + bot2.meanB + left2.meanB + right2.meanB) * 0.25;
+  const edge2MeanL = (top2.meanL + bot2.meanL + left2.meanL + right2.meanL) * 0.25;
+
+  if (!isWarmPaperHue(edge2MeanR, edge2MeanG, edge2MeanB, edge2MeanL)) {
+    const maxChroma2 = Math.max(
+      top2.meanChroma,
+      bot2.meanChroma,
+      left2.meanChroma,
+      right2.meanChroma,
+    );
+    const topBotGrad = Math.abs(top2.meanL - bot2.meanL);
+    const leftRightGrad = Math.abs(left2.meanL - right2.meanL);
+
+    if (
+      top2.lumaStd < 0.025 &&
+      bot2.lumaStd < 0.025 &&
+      maxChroma2 < 0.08 &&
+      topBotGrad < 0.18 &&
+      leftRightGrad < 0.12
+    ) {
+      const leftFlat =
+        left2.lumaStd < 0.025 ||
+        computeVerticallyDetrendedLumaStd(
+          pixels,
+          width,
+          height,
+          stride,
+          0,
+          band2X,
+          top2.meanL,
+          bot2.meanL,
+        ) < 0.025;
+      const rightFlat =
+        right2.lumaStd < 0.025 ||
+        computeVerticallyDetrendedLumaStd(
+          pixels,
+          width,
+          height,
+          stride,
+          width - band2X,
+          width,
+          top2.meanL,
+          bot2.meanL,
+        ) < 0.025;
+      const tbMidL = 0.5 * (top2.meanL + bot2.meanL);
+      const sidesConsistent =
+        Math.abs(left2.meanL - tbMidL) < 0.08 && Math.abs(right2.meanL - tbMidL) < 0.08;
+
+      if (leftFlat && rightFlat && sidesConsistent) {
+        const mid60 = computePixelRectStats(
+          pixels,
+          width,
+          height,
+          stride,
+          Math.round(width * 0.2),
+          Math.round(height * 0.2),
+          Math.round(width * 0.8),
+          Math.round(height * 0.8),
+        );
+        if (
+          Math.abs(mid60.meanL - edge2MeanL) > 0.10 ||
+          mid60.meanChroma > 0.06 ||
+          mid60.lumaStd > 0.10
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // Check B: Existing 4%-edge uniform museum mat / picture frame check
+  const band4Y = Math.max(2, Math.round(height * 0.04));
+  const band4X = Math.max(2, Math.round(width * 0.04));
+
+  const top4 = computePixelRectStats(pixels, width, height, stride, 0, 0, width, band4Y);
+  const bot4 = computePixelRectStats(pixels, width, height, stride, 0, height - band4Y, width, height);
+  const left4 = computePixelRectStats(pixels, width, height, stride, 0, 0, band4X, height);
+  const right4 = computePixelRectStats(pixels, width, height, stride, width - band4X, 0, width, height);
+  const mid70 = computePixelRectStats(
+    pixels,
+    width,
+    height,
+    stride,
+    Math.round(width * 0.15),
+    Math.round(height * 0.15),
+    Math.round(width * 0.85),
+    Math.round(height * 0.85),
+  );
+
+  const edge4MeanR = (top4.meanR + bot4.meanR + left4.meanR + right4.meanR) * 0.25;
+  const edge4MeanG = (top4.meanG + bot4.meanG + left4.meanG + right4.meanG) * 0.25;
+  const edge4MeanB = (top4.meanB + bot4.meanB + left4.meanB + right4.meanB) * 0.25;
+  const edge4MeanL = (top4.meanL + bot4.meanL + left4.meanL + right4.meanL) * 0.25;
+  if (isWarmPaperHue(edge4MeanR, edge4MeanG, edge4MeanB, edge4MeanL)) {
+    return false;
+  }
+
+  const edges = [top4, bot4, left4, right4];
+  const maxEdgeStd = Math.max(top4.rgbStd, bot4.rgbStd, left4.rgbStd, right4.rgbStd);
+  const chromaSpan = (s: PixelRectStats) =>
+    Math.max(s.meanR, s.meanG, s.meanB) - Math.min(s.meanR, s.meanG, s.meanB);
+  const maxEdgeChroma = Math.max(
+    chromaSpan(top4),
+    chromaSpan(bot4),
+    chromaSpan(left4),
+    chromaSpan(right4),
+  );
 
   // Check pairwise color consistency among all 4 matte border edges
   let maxColorDiff = 0.0;
   for (let i = 0; i < 4; i++) {
     for (let j = i + 1; j < 4; j++) {
       const d =
-        Math.abs(edges[i].rMean - edges[j].rMean) +
-        Math.abs(edges[i].gMean - edges[j].gMean) +
-        Math.abs(edges[i].bMean - edges[j].bMean);
+        Math.abs(edges[i].meanR - edges[j].meanR) +
+        Math.abs(edges[i].meanG - edges[j].meanG) +
+        Math.abs(edges[i].meanB - edges[j].meanB);
       if (d > maxColorDiff) maxColorDiff = d;
     }
   }
 
-  const borderMean = (top.mean + bot.mean + left.mean + right.mean) * 0.25;
+  const borderMean = (edge4MeanR + edge4MeanG + edge4MeanB) / 3.0;
+  const midMean = (mid70.meanR + mid70.meanG + mid70.meanB) / 3.0;
   const isNeutralMat = maxEdgeChroma < 0.14;
-  const all4UniformMat =
+  return (
     maxEdgeStd < 0.032 &&
     isNeutralMat &&
     maxColorDiff < 0.12 &&
-    mid.std > 0.08 &&
-    (Math.abs(mid.mean - borderMean) > 0.06 || mid.std > maxEdgeStd * 4.0);
+    mid70.rgbStd > 0.08 &&
+    (Math.abs(midMean - borderMean) > 0.06 || mid70.rgbStd > maxEdgeStd * 4.0)
+  );
+}
 
-  return all4UniformMat;
+/**
+ * Severe Uniform Letterbox / Pillarbox Detector (>= 6% top+bottom OR >= 6% left+right).
+ * Detects uniform pure-black (meanL < 0.03, std < 0.008) or pure-white (meanL > 0.96, std < 0.008)
+ * bars flanking an active interior (midStd > 0.09), while avoiding false positives on
+ * genuine OLED negative-space minimal canvases whose interior is itself predominantly black.
+ */
+export function detectSevereLetterbox(
+  pixels: Uint8Array | Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: 3 | 4 = 4,
+): boolean {
+  if (width < 32 || height < 32 || pixels.length < width * height * stride) {
+    return false;
+  }
+
+  // Horizontal letterbox (top + bottom >= 6% each)
+  const bandY = Math.max(2, Math.floor(height * 0.06));
+  const top = computePixelRectStats(pixels, width, height, stride, 0, 0, width, bandY);
+  const bot = computePixelRectStats(pixels, width, height, stride, 0, height - bandY, width, height);
+
+  const blackTB =
+    top.meanL < 0.03 && top.lumaStd < 0.008 && bot.meanL < 0.03 && bot.lumaStd < 0.008;
+  const whiteTB =
+    top.meanL > 0.96 && top.lumaStd < 0.008 && bot.meanL > 0.96 && bot.lumaStd < 0.008;
+
+  if (blackTB || whiteTB) {
+    const midV = computePixelRectStats(
+      pixels,
+      width,
+      height,
+      stride,
+      0,
+      Math.round(height * 0.15),
+      width,
+      Math.round(height * 0.85),
+    );
+    if (midV.lumaStd > 0.09 && (!blackTB || midV.nearBlackRatio < 0.35)) {
+      return true;
+    }
+  }
+
+  // Vertical pillarbox (left + right >= 6% each)
+  const bandX = Math.max(2, Math.floor(width * 0.06));
+  const left = computePixelRectStats(pixels, width, height, stride, 0, 0, bandX, height);
+  const right = computePixelRectStats(pixels, width, height, stride, width - bandX, 0, width, height);
+
+  const blackLR =
+    left.meanL < 0.03 && left.lumaStd < 0.008 && right.meanL < 0.03 && right.lumaStd < 0.008;
+  const whiteLR =
+    left.meanL > 0.96 && left.lumaStd < 0.008 && right.meanL > 0.96 && right.lumaStd < 0.008;
+
+  if (blackLR || whiteLR) {
+    const midH = computePixelRectStats(
+      pixels,
+      width,
+      height,
+      stride,
+      Math.round(width * 0.15),
+      0,
+      Math.round(width * 0.85),
+      height,
+    );
+    if (midH.lumaStd > 0.09 && (!blackLR || midH.nearBlackRatio < 0.35)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 4-Edge Museum Frame / Mat Border Detector (Art Profile)
+// ---------------------------------------------------------------------------
+
+function detectMuseumBorder(rgbaSmall: Uint8ClampedArray, sw: number, sh: number): boolean {
+  return detectArtStudioBorder(rgbaSmall, sw, sh, 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -3812,17 +4372,21 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
   const botStats = rgbBandStats(sh - bandRows, sh);
   const midStats = rgbBandStats(midStart, midEnd);
 
+  const hasSevereLetterbox = detectSevereLetterbox(smallRgba, sw, sh, 4);
   const hasUniformLetterbox =
-    topStats.std < 0.002 &&
-    botStats.std < 0.002 &&
-    midStats.std > 0.10 &&
-    (topStats.mean < 0.01 || topStats.mean > 0.99);
+    hasSevereLetterbox ||
+    (topStats.std < 0.002 &&
+      botStats.std < 0.002 &&
+      midStats.std > 0.10 &&
+      (topStats.mean < 0.01 || topStats.mean > 0.99));
 
+  const hasInteriorDivider = detectInteriorDividerBar(smallRgba, sw, sh, 4);
+  const hasWhiteCutout = detectWhiteCutoutPerimeter(smallRgba, sw, sh, 4);
   const hasMuseumBorder =
     resolvedProfile === "art" ? detectMuseumBorder(smallRgba, sw, sh) : false;
   const hasThinFrameBorder = Boolean(p.hasThinFrameBorder);
 
-  const letterboxPen = !theme.oledBlack && hasUniformLetterbox ? 18.0 : 0.0;
+  const letterboxPen = !theme.oledBlack && tone !== "oled" && hasUniformLetterbox ? 18.0 : 0.0;
 
   // 9. Bar-edge legibility, Widget safe-zone quietness & Hygiene notes
   const barLegibility = scoreBarEdgeLegibilityFromL(lumaGrid, sw, sh, layout, theme.polarity);
@@ -3865,7 +4429,8 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     8.0,
     (hasCameraExif ? 4.0 : 0.0) + (isPreAi ? 3.5 : 0.0) + (isHumanJuried ? 2.5 : 0.0),
   );
-  const curatorLetterboxPen = !isOledLike && hasUniformLetterbox ? 14.0 : 0.0;
+  const curatorLetterboxPen =
+    !isOledLike && !theme.oledBlack && hasUniformLetterbox ? 14.0 : 0.0;
 
   const densityClean =
     isLossy && fileSize > 0
@@ -4073,6 +4638,15 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     } else if (resolvedProfile === "digital" && logoSlabScore >= 75.0) {
       rejectReason = "Centered minimal logo slab";
       rejectedByGate = "logo_slab";
+    } else if (hasInteriorDivider) {
+      rejectReason = "Multi-panel split or interior divider bar detected";
+      rejectedByGate = "museum_border";
+    } else if (hasWhiteCutout) {
+      rejectReason = "Pure-white cutout backdrop detected";
+      rejectedByGate = "museum_border";
+    } else if (tone !== "oled" && !theme.oledBlack && hasSevereLetterbox) {
+      rejectReason = "Uniform letterbox or pillarbox bars detected";
+      rejectedByGate = "museum_border";
     } else if (isFlatSlabCurator) {
       rejectReason = "Flat / minimal logo slab";
       rejectedByGate = "flat_slab";
@@ -4135,7 +4709,7 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
     } else if (strict && (hasThinFrameBorder || (resolvedProfile === "art" && hasMuseumBorder))) {
       rejectReason =
         resolvedProfile === "art"
-          ? "Museum mat or picture frame border detected"
+          ? "Museum mat or studio backdrop border detected"
           : "Thin frame border detected around image edges";
       rejectedByGate = "museum_border";
     } else if (tone === "dark" && meanLuma > 0.58) {
@@ -4370,6 +4944,49 @@ function runPreparedAnalysis(p: PreparedPipelineInput): QualityReport {
   // -------------------------------------------------------------------------
   // Default Theme Mode Branch (100% Backwards-Compatible)
   // -------------------------------------------------------------------------
+  const themeStructuralRejectReason = hasInteriorDivider
+    ? "Multi-panel split or interior divider bar detected"
+    : hasWhiteCutout
+      ? "Pure-white cutout backdrop detected"
+      : tone !== "oled" && !theme.oledBlack && hasSevereLetterbox
+        ? "Uniform letterbox or pillarbox bars detected"
+        : "";
+
+  if (themeStructuralRejectReason) {
+    return {
+      width: w,
+      height: h,
+      fileSize,
+      dhash,
+      totalScore: 10.0,
+      qualityScore: 10.0,
+      conformityScore: round1(conformityScore),
+      gradedConformity: round1(conformityScore),
+      barLegibility,
+      widgetQuietScore,
+      sharpness: round2(sharpness),
+      activeTileRatio: round2(activeTileRatio),
+      uniqueColorBins,
+      meanLuma: round3(meanLuma),
+      darkRatio: round3(darkRatio),
+      pureBlackPct,
+      meanChroma: round3(meanChroma),
+      oledBandingPct,
+      lightGlarePct,
+      ...sharedMetrics,
+      humanQualityScore: round1(Math.min(20.0, baseHumanQualityScore)),
+      ...(forensics ? { forensics } : {}),
+      verdict: "rejected",
+      verdictReasons: [themeStructuralRejectReason],
+      rejectedByGate: "museum_border",
+      rejected: true,
+      rejectReason: themeStructuralRejectReason,
+      badges,
+      hygieneNotes,
+      dominantHex,
+    };
+  }
+
   const minTiles = theme.oledBlack ? 0.24 : 0.42;
   const isFlatSlab =
     (activeTileRatio < minTiles && uniqueColorBins < 22) ||

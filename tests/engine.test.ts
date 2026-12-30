@@ -38,7 +38,11 @@ import {
   classifyMediaProfile,
   computeDhash,
   computeSalientCropRectsFromSmall,
+  detectArtStudioBorder,
+  detectInteriorDividerBar,
+  detectSevereLetterbox,
   detectThinFrameBorderFromStrips,
+  detectWhiteCutoutPerimeter,
   getDefaultThresholdsForProfile,
   hammingDistance,
   kmeansOklab,
@@ -3026,5 +3030,249 @@ describe("4-Media-Profile Classifier, New Signal Detectors & Crop Parity", () =>
       summary: "1080p+",
       sub: "FHD+",
     });
+  });
+
+  it("rejects interior multi-panel divider bars, pure-white product cutouts, 2% art studio-backdrop gradients, and severe non-OLED letterbox/pillarbox bars with zero false positives", () => {
+    const w = 480;
+    const h = 270;
+    const oledTheme = getThemeById("oled-continuum");
+    const baseScene = makeSyntheticLandscape(w, h, { sunlitBright: false, fineDetailAmp: 22 });
+
+    // 1. Interior horizontal white divider bar (stacked 2-panel museum screen, like cma-148853)
+    const stackedSplit = new Uint8ClampedArray(baseScene);
+    // Make top half rich textured artwork too so BOTH sides have contrasting visual detail
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        if (y >= 130 && y < 140) {
+          stackedSplit[off] = 248;
+          stackedSplit[off + 1] = 248;
+          stackedSplit[off + 2] = 248;
+        } else if (y < 130) {
+          const v = Math.max(20, Math.min(180, Math.round(74 + Math.sin(x * 0.25 + y * 0.19) * 42 + Math.cos(x * 0.13 - y * 0.31) * 34)));
+          stackedSplit[off] = v + 12;
+          stackedSplit[off + 1] = v;
+          stackedSplit[off + 2] = Math.max(0, v - 14);
+        }
+      }
+    }
+    expect(detectInteriorDividerBar(stackedSplit, w, h, 4)).toBe(true);
+    const stackedRep = analyzeImageData(
+      { rgba: stackedSplit, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "art", strict: true },
+    );
+    expect(stackedRep.rejected).toBe(true);
+    expect(stackedRep.rejectedByGate).toBe("museum_border");
+    expect(stackedRep.rejectReason.toLowerCase()).toContain("divider");
+
+    // 2. Vertical book-spread spine gutter (like cma-123432)
+    const bookSpread = new Uint8ClampedArray(stackedSplit);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        // Restore textured scene across full height, then paint a crisp 8px black vertical center gutter
+        const v = Math.max(30, Math.min(200, Math.round(118 + Math.sin(x * 0.23 + y * 0.17) * 44 + Math.cos(x * 0.11 - y * 0.29) * 36)));
+        if (x >= 236 && x < 244) {
+          bookSpread[off] = 6;
+          bookSpread[off + 1] = 6;
+          bookSpread[off + 2] = 6;
+        } else {
+          bookSpread[off] = v + 10;
+          bookSpread[off + 1] = v + 4;
+          bookSpread[off + 2] = Math.max(0, v - 10);
+        }
+      }
+    }
+    expect(detectInteriorDividerBar(bookSpread, w, h, 4)).toBe(true);
+    const bookRep = analyzeImageData(
+      { rgba: bookSpread, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "art", strict: true },
+    );
+    expect(bookRep.rejected).toBe(true);
+    expect(bookRep.rejectedByGate).toBe("museum_border");
+
+    // Normal scenic landscape must NEVER trigger interior divider, white cutout, or severe letterbox
+    expect(detectInteriorDividerBar(baseScene, w, h, 4)).toBe(false);
+    expect(detectWhiteCutoutPerimeter(baseScene, w, h, 4)).toBe(false);
+    expect(detectSevereLetterbox(baseScene, w, h, 4)).toBe(false);
+
+    // 3. All-profile pure-white product cutout (like Sega Saturn on #fff / microscope slide)
+    const whiteCutout = new Uint8ClampedArray(w * h * 4);
+    whiteCutout.fill(255);
+    for (let y = Math.round(h * 0.22); y < Math.round(h * 0.78); y++) {
+      for (let x = Math.round(w * 0.2); x < Math.round(w * 0.8); x++) {
+        const off = (y * w + x) * 4;
+        const v = Math.max(25, Math.min(185, Math.round(68 + Math.sin(x * 0.31) * 38 + Math.cos(y * 0.27) * 32)));
+        whiteCutout[off] = v;
+        whiteCutout[off + 1] = v + 4;
+        whiteCutout[off + 2] = v + 10;
+        whiteCutout[off + 3] = 255;
+      }
+    }
+    expect(detectWhiteCutoutPerimeter(whiteCutout, w, h, 4)).toBe(true);
+    const cutoutRep = analyzeImageData(
+      { rgba: whiteCutout, width: w, height: h, fileSize: 320_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "photo", strict: true },
+    );
+    expect(cutoutRep.rejected).toBe(true);
+    expect(cutoutRep.rejectedByGate).toBe("museum_border");
+    expect(cutoutRep.rejectReason.toLowerCase()).toContain("white cutout");
+
+    // 4. 2% studio gray vertical gradient museum backdrop (cma-152313) -> rejected on art profile
+    const studioPottery = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const ny = y / (h - 1);
+      const bg = Math.round(212 - ny * 34); // smooth vertical studio lighting ramp (|top.L - bot.L| ~ 0.133 < 0.18)
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        const insideCenter = x >= Math.round(w * 0.03) && x < Math.round(w * 0.97) && y >= Math.round(h * 0.03) && y < Math.round(h * 0.97);
+        const dx = (x - w * 0.5) / (w * 0.34);
+        const dy = (y - h * 0.52) / (h * 0.38);
+        if (insideCenter && dx * dx + dy * dy < 1.0) {
+          const tex = Math.sin(x * 0.35 + y * 0.25) * 32 + Math.cos(x * 0.19 - y * 0.29) * 24;
+          studioPottery[off] = Math.max(0, Math.min(255, Math.round(140 + tex)));
+          studioPottery[off + 1] = Math.max(0, Math.min(255, Math.round(86 + tex * 0.7)));
+          studioPottery[off + 2] = Math.max(0, Math.min(255, Math.round(54 + tex * 0.5)));
+        } else {
+          studioPottery[off] = bg;
+          studioPottery[off + 1] = bg;
+          studioPottery[off + 2] = bg + 1;
+        }
+        studioPottery[off + 3] = 255;
+      }
+    }
+    expect(detectArtStudioBorder(studioPottery, w, h, 4)).toBe(true);
+    const potteryArtRep = analyzeImageData(
+      { rgba: studioPottery, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "art", strict: true },
+    );
+    expect(potteryArtRep.rejected).toBe(true);
+    expect(potteryArtRep.rejectedByGate).toBe("museum_border");
+
+    // Genuine warm cream / washi ink-wash painting -> NOT false-rejected on art profile!
+    const washiArt = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        const grain = ((((x * 19 + y * 37) ^ (x * 7)) & 7) - 3) * 1.0;
+        const dx = (x - w * 0.5) / (w * 0.42);
+        const dy = (y - h * 0.56) / (h * 0.36);
+        const inBrush = dx * dx + dy * dy < 0.92 && Math.sin(x * 0.08 + y * 0.06) + Math.cos(x * 0.21 - y * 0.14) > -0.35;
+        if (inBrush) {
+          const ink = Math.max(24, Math.min(180, Math.round(58 + Math.sin(x * 0.41 + y * 0.31) * 34)));
+          washiArt[off] = ink + 10;
+          washiArt[off + 1] = ink + 6;
+          washiArt[off + 2] = ink;
+        } else {
+          washiArt[off] = Math.round(234 + grain);
+          washiArt[off + 1] = Math.round(224 + grain);
+          washiArt[off + 2] = Math.round(202 + grain);
+        }
+        washiArt[off + 3] = 255;
+      }
+    }
+    expect(detectArtStudioBorder(washiArt, w, h, 4)).toBe(false);
+    expect(detectWhiteCutoutPerimeter(washiArt, w, h, 4)).toBe(false);
+    const washiRep = analyzeImageData(
+      { rgba: washiArt, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", mediaProfile: "art", strict: true },
+    );
+    expect(washiRep.rejectReason).toBe("");
+    expect(washiRep.rejected).toBe(false);
+
+    // 5. Severe non-OLED uniform letterbox & pillarbox -> rejected on non-OLED, preserved on OLED!
+    const brightScene = makeSyntheticLandscape(w, h, { sunlitBright: true, fineDetailAmp: 24 });
+    const letterboxed = new Uint8ClampedArray(brightScene);
+    const barH = Math.round(h * 0.1);
+    for (let y = 0; y < h; y++) {
+      if (y < barH || y >= h - barH) {
+        for (let x = 0; x < w; x++) {
+          const off = (y * w + x) * 4;
+          letterboxed[off] = 0;
+          letterboxed[off + 1] = 0;
+          letterboxed[off + 2] = 0;
+        }
+      }
+    }
+    expect(detectSevereLetterbox(letterboxed, w, h, 4)).toBe(true);
+
+    const lbNonOledRep = analyzeImageData(
+      { rgba: letterboxed, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", tone: "any", strict: true },
+    );
+    expect(lbNonOledRep.rejected).toBe(true);
+    expect(lbNonOledRep.rejectedByGate).toBe("museum_border");
+    expect(lbNonOledRep.rejectReason.toLowerCase()).toContain("letterbox");
+
+    // Authentic OLED dark aurora with #000000 top/bottom space -> rejected on non-OLED, accepted on OLED!
+    const oledMarginArt = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const off = (y * w + x) * 4;
+        if (y < barH || y >= h - barH) {
+          oledMarginArt[off] = 0;
+          oledMarginArt[off + 1] = 0;
+          oledMarginArt[off + 2] = 0;
+        } else {
+          const wave = 0.5 + 0.5 * Math.sin((x / w) * Math.PI * 3.0 + (y / h) * Math.PI * 2.0);
+          const fine = (((x * 37 + y * 91) ^ (x * 13)) & 15) - 7;
+          if (wave > 0.62) {
+            oledMarginArt[off] = Math.max(0, Math.min(255, Math.round(78 + wave * 115 + fine)));
+            oledMarginArt[off + 1] = Math.max(0, Math.min(255, Math.round(132 + wave * 96 + fine)));
+            oledMarginArt[off + 2] = Math.max(0, Math.min(255, Math.round(168 + wave * 72 + fine)));
+          } else {
+            oledMarginArt[off] = Math.max(8, Math.min(255, Math.round(20 + wave * 28 + fine)));
+            oledMarginArt[off + 1] = Math.max(8, Math.min(255, Math.round(26 + wave * 34 + fine)));
+            oledMarginArt[off + 2] = Math.max(12, Math.min(255, Math.round(40 + wave * 48 + fine)));
+          }
+        }
+        oledMarginArt[off + 3] = 255;
+      }
+    }
+    expect(detectSevereLetterbox(oledMarginArt, w, h, 4)).toBe(true);
+    const lbOledRep = analyzeImageData(
+      { rgba: oledMarginArt, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      oledTheme,
+      minimal,
+      { mode: "curator", tone: "oled", strict: true },
+    );
+    expect(lbOledRep.rejectReason).toBe("");
+    expect(lbOledRep.rejected).toBe(false);
+
+    // Severe left+right pillarbox (10% each) -> rejected on non-OLED
+    const pillarboxed = new Uint8ClampedArray(brightScene);
+    const barW = Math.round(w * 0.1);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (x < barW || x >= w - barW) {
+          const off = (y * w + x) * 4;
+          pillarboxed[off] = 0;
+          pillarboxed[off + 1] = 0;
+          pillarboxed[off + 2] = 0;
+        }
+      }
+    }
+    expect(detectSevereLetterbox(pillarboxed, w, h, 4)).toBe(true);
+    const pbRep = analyzeImageData(
+      { rgba: pillarboxed, width: w, height: h, fileSize: 380_000, mimeType: "image/png" },
+      mocha,
+      minimal,
+      { mode: "curator", tone: "any", strict: true },
+    );
+    expect(pbRep.rejected).toBe(true);
+    expect(pbRep.rejectedByGate).toBe("museum_border");
+    expect(pbRep.rejectReason.toLowerCase()).toContain("pillarbox");
   });
 });

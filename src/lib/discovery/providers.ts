@@ -23,6 +23,7 @@ import {
   ART_DIGITAL_FANTASY_QUERY_RE,
   MAX_IMAGE_BYTES,
   NON_WALLPAPER_CATEGORY_PATTERNS,
+  PORTRAIT_TITLE_RE,
   RAW_CAMERA_DUMP_TITLE_RE,
   SCREENSHOT_TAG_PATTERNS,
   SKETCHY_BANNED_PATTERNS,
@@ -34,6 +35,7 @@ import {
   isAllowedProxyUrl,
   isBannedTitle,
   isSpaceQuery,
+  normalizeTypography,
   stripHtml,
 } from "./filters";
 
@@ -1211,8 +1213,11 @@ const WALLHAVEN_GENERIC_TAGS = new Set([
 const WATERMARK_HARD_REJECT_TAG_RE =
   /^(?:watermark|watermarked|watermark[\s_-]*text|web[\s_-]*address|sample|copyright[\s_-]*notice|paid[\s_-]*reward)$/i;
 
+const WALLHAVEN_NON_WALLPAPER_TAG_RE =
+  /^(?:art[\s_-]*gallery|picture[\s_-]*frames?|collage|split[\s_-]*screen|comparison|comic|4koma|calendar|memes?)$/i;
+
 const BANNER_OR_TEXT_DEMOTE_TAG_RE =
-  /^(?:commission|commissioned|text|english[\s_-]*text|artist[\s_-]*name|signature|twitter[\s_-]*username|patreon[\s_-]*username|logo)$/i;
+  /^(?:commission|commissioned|text|english[\s_-]*text|artist[\s_-]*name|signature|signed|twitter[\s_-]*username|patreon[\s_-]*username|logo)$/i;
 
 const TITLE_CASE_MINOR_WORDS = new Set([
   "a",
@@ -1301,34 +1306,112 @@ const CAR_QUERY_HINT_RE =
 const ANIME_QUERY_HINT_RE =
   /\b(anime|manga|ghibli|shinkai|kyoani|frieren|evangelion|naruto|genshin|honkai|vocaloid|miku|waifu|onepiece|one\s+piece|dragonball|berserk|chainsaw|makima|gojo|sukuna|cowboy\s+bebop|akira|suzume|totoro|mononoke|nier|vtuber|mecha)\b/i;
 
+const WALLHAVEN_ALL_PROFILE_EXCLUSIONS = [
+  "-meme",
+  "-collage",
+  "-split_screen",
+  "-calendar",
+] as const;
+
+const WALLHAVEN_PHOTO_EXCLUSIONS = [
+  "-digital_art",
+  "-3d",
+  "-render",
+  "-blender",
+  "-cgi",
+  "-artwork",
+  "-illustration",
+  "-vector",
+  "-screenshot",
+  "-meme",
+  "-collage",
+] as const;
+
 const WALLHAVEN_ART_EXCLUSIONS = [
   "-digital_art",
   "-fantasy_art",
   "-concept_art",
   "-3d",
   "-cyberpunk",
+  "-art_gallery",
+  "-picture_frames",
+  "-museum",
+  "-photography",
+  "-photograph",
+  "-screenshot",
+  "-meme",
+  "-collage",
 ] as const;
+
+const WALLHAVEN_ANIME_EXCLUSIONS = [
+  "-photography",
+  "-photograph",
+  "-cosplay",
+  "-screenshot",
+  "-comic",
+  "-4koma",
+  "-meme",
+] as const;
+
+const MAX_WALLHAVEN_QUERY_LEN = 220;
+
+function queryMentionsNegativeToken(queryLower: string, negTok: string): boolean {
+  const raw = negTok.replace(/^-/, "");
+  const spaced = raw.replace(/_/g, " ");
+  const escapedRaw = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`(?<![a-z0-9])${escapedRaw}(?![a-z0-9])`, "i").test(queryLower)) {
+    return true;
+  }
+  if (spaced !== raw) {
+    const escapedSpaced = spaced.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(?<![a-z0-9])${escapedSpaced}(?![a-z0-9])`, "i").test(queryLower)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function appendWallhavenExclusions(
+  base: string,
+  tokens: readonly string[],
+  maxLen = MAX_WALLHAVEN_QUERY_LEN,
+): string {
+  const queryLower = base.toLowerCase();
+  const seen = new Set<string>();
+  let acc = base;
+  for (const tok of tokens) {
+    const lowerTok = tok.toLowerCase();
+    if (seen.has(lowerTok)) continue;
+    seen.add(lowerTok);
+    if (queryMentionsNegativeToken(queryLower, tok)) continue;
+    const next = acc ? `${acc} ${tok}` : tok;
+    if (next.length > maxLen) break;
+    acc = next;
+  }
+  return acc;
+}
 
 export function buildWallhavenQueryString(
   qText: string,
   mediaProfile: MediaProfile = "photo",
   isEmptyUserQuery = false,
+  opts?: { explicitPhoto?: boolean },
 ): string {
   const trimmed = qText.trim();
   if (mediaProfile === "anime") {
-    return trimmed;
+    return appendWallhavenExclusions(trimmed, [
+      ...WALLHAVEN_ANIME_EXCLUSIONS,
+      ...WALLHAVEN_ALL_PROFILE_EXCLUSIONS,
+    ]);
   }
   if (mediaProfile === "art") {
     if (ART_DIGITAL_FANTASY_QUERY_RE.test(trimmed)) {
-      return trimmed;
+      return appendWallhavenExclusions(trimmed, WALLHAVEN_ALL_PROFILE_EXCLUSIONS);
     }
-    let acc = trimmed;
-    for (const tok of WALLHAVEN_ART_EXCLUSIONS) {
-      const next = acc ? `${acc} ${tok}` : tok;
-      if (next.length > 160) break;
-      acc = next;
-    }
-    return acc;
+    return appendWallhavenExclusions(trimmed, [
+      ...WALLHAVEN_ART_EXCLUSIONS,
+      ...WALLHAVEN_ALL_PROFILE_EXCLUSIONS,
+    ]);
   }
 
   const negs: string[] = [];
@@ -1338,7 +1421,11 @@ export function buildWallhavenQueryString(
   if (isEmptyUserQuery && !CAR_QUERY_HINT_RE.test(trimmed)) {
     negs.push("-car");
   }
-  return [trimmed, ...negs].filter(Boolean).join(" ");
+  if (mediaProfile === "photo" && opts?.explicitPhoto !== false) {
+    negs.push(...WALLHAVEN_PHOTO_EXCLUSIONS);
+  }
+  negs.push(...WALLHAVEN_ALL_PROFILE_EXCLUSIONS);
+  return appendWallhavenExclusions(trimmed, negs);
 }
 
 interface WallhavenSearchItem {
@@ -1978,9 +2065,9 @@ export async function collectWallhavenCandidates(
 
     const formattedQ = likeId
       ? rawQ
-      : resolvedProfile === "art" && !isTraditionalArtSearch
-        ? rawQ
-        : buildWallhavenQueryString(rawQ, resolvedProfile, !hasUserQuery);
+      : buildWallhavenQueryString(rawQ, resolvedProfile, !hasUserQuery, {
+          explicitPhoto: isExplicitPhotoProfile,
+        });
 
     for (let passIdx = 0; passIdx < passes.length; passIdx++) {
       const pass = passes[passIdx];
@@ -2117,10 +2204,14 @@ export async function collectWallhavenCandidates(
 
         const tagsVerified = meta.tags.length > 0;
 
-        // Hard-reject explicit watermark / web-address / sample / paid-reward tags
+        // Hard-reject explicit watermark / web-address / sample / paid-reward and non-wallpaper tags
         if (
           tagsVerified &&
-          meta.tags.some((t) => WATERMARK_HARD_REJECT_TAG_RE.test(t.trim()))
+          meta.tags.some(
+            (t) =>
+              WATERMARK_HARD_REJECT_TAG_RE.test(t.trim()) ||
+              WALLHAVEN_NON_WALLPAPER_TAG_RE.test(t.trim()),
+          )
         ) {
           if (stats) stats.nonWallpaper++;
           return null;
@@ -2169,6 +2260,16 @@ export async function collectWallhavenCandidates(
           isExplicitPhotoProfile &&
           tagsVerified &&
           (inferredProfile === "digital" || inferredProfile === "anime")
+        ) {
+          if (stats) stats.nonWallpaper++;
+          return null;
+        }
+
+        // In Anime mode, exclude DSLR photos / cosplay misfiled under Wallhaven's Anime category
+        if (
+          resolvedProfile === "anime" &&
+          tagsVerified &&
+          inferredProfile === "photo"
         ) {
           if (stats) stats.nonWallpaper++;
           return null;
@@ -2341,6 +2442,61 @@ const WIKIMEDIA_FINE_ART_CATEGORY_RE =
 const WIKIMEDIA_SPACE_CATEGORY_RE = /\b(astronomy|nebula|nebulae|galaxy|galaxies|astrophotography|space)\b/i;
 const WIKIMEDIA_CURATED_BUSY_TEXTURE_RE =
   /\b(?:geolog[a-z]*|erosion|eroded|pinnacles?|badlands|macro|close-?ups?|textures?|minerals?|fossils?|bark|soil|mud)\b/i;
+const WIKIMEDIA_NON_WALLPAPER_DESC_RE =
+  /(?:\b(?:conference|workshop|seminar|symposium|auditorium|press\s+briefing|edit-a-thon|wikimania|wikiforhumanrights|microscope|microscopic|histology|stained\s+section|cross[- ]section\s+of\s+(?:a\s+)?(?:leaf|stem|root|needle|stomata)|scale\s+model|model\s+of\s+a|on\s+display\s+at|exhibition\s+label|museum\s+plaque|cement\s+mixer|concrete\s+trucks?|construction\s+site|emergency\s+spillway|2nd[- ]floor\s+lobby|street\s+food\s+stall|yatai)\b|二階ロビー)/i;
+const WIKIMEDIA_PARENT_FEATURED_CATEGORIES = new Set([
+  "Featured_pictures_of_paintings",
+  "Featured_pictures_of_artwork",
+  "Featured_pictures_of_night_scenes",
+  "Featured_pictures_of_astronomy",
+]);
+
+function normalizeWikimediaSeriesPrefix(title: string): string {
+  const cleaned = normalizeTypography(title)
+    .toLowerCase()
+    .replace(/\b(?:19|20)\d{2}[-./]\d{1,2}[-./]\d{1,2}\b/g, " ")
+    .replace(/\b\d+\b/g, " ")
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = cleaned.split(" ").filter((w) => w.length >= 2);
+  if (words.length < 2) return "";
+  return words.slice(0, Math.min(3, words.length)).join(" ");
+}
+
+function applyWikimediaPass2DiversityCap(
+  items: DiscoveryCandidate[],
+  maxPerUploader = 2,
+  maxPerSeries = 2,
+): DiscoveryCandidate[] {
+  const sorted = [...items].sort((a, b) => b.preScore - a.preScore);
+  const uploaderCounts = new Map<string, number>();
+  const seriesCounts = new Map<string, number>();
+  const kept: DiscoveryCandidate[] = [];
+
+  for (const cand of sorted) {
+    if (cand.provenance?.isHumanJuried) {
+      kept.push(cand);
+      continue;
+    }
+    const uploaderKey = (cand.attribution ?? "").trim().toLowerCase();
+    if (uploaderKey && (uploaderCounts.get(uploaderKey) ?? 0) >= maxPerUploader) {
+      continue;
+    }
+    const seriesKey = normalizeWikimediaSeriesPrefix(cand.title);
+    if (seriesKey && (seriesCounts.get(seriesKey) ?? 0) >= maxPerSeries) {
+      continue;
+    }
+    if (uploaderKey) {
+      uploaderCounts.set(uploaderKey, (uploaderCounts.get(uploaderKey) ?? 0) + 1);
+    }
+    if (seriesKey) {
+      seriesCounts.set(seriesKey, (seriesCounts.get(seriesKey) ?? 0) + 1);
+    }
+    kept.push(cand);
+  }
+  return kept;
+}
 
 function parseWikimediaPages(
   res: WikimediaQueryResponse,
@@ -2430,6 +2586,9 @@ function parseWikimediaPages(
 
     const extMeta = ii.extmetadata ?? {};
     const categoriesStr = stripHtml(extMeta.Categories?.value ?? "");
+    const imageDescStr = normalizeTypography(stripHtml(extMeta.ImageDescription?.value ?? ""));
+    const normRawFileTitle = normalizeTypography(rawFileTitle);
+    const normCleanTitle = normalizeTypography(cleanTitle);
 
     if (
       strictAi &&
@@ -2439,8 +2598,14 @@ function parseWikimediaPages(
       continue;
     }
 
-    // Apply NON_WALLPAPER_CATEGORY_PATTERNS strictly to categoriesStr (NOT prose ImageDescription)
-    if (NON_WALLPAPER_CATEGORY_PATTERNS.test(categoriesStr)) {
+    // Apply NON_WALLPAPER_CATEGORY_PATTERNS strictly to categoriesStr (NOT prose ImageDescription),
+    // and apply crisp WIKIMEDIA_NON_WALLPAPER_DESC_RE to ImageDescription + filename/title.
+    if (
+      NON_WALLPAPER_CATEGORY_PATTERNS.test(categoriesStr) ||
+      WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(imageDescStr) ||
+      WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(normRawFileTitle) ||
+      WIKIMEDIA_NON_WALLPAPER_DESC_RE.test(normCleanTitle)
+    ) {
       if (stats) stats.nonWallpaper++;
       continue;
     }
@@ -2754,7 +2919,7 @@ export async function collectWikimediaCandidates(
         const pass2 = await runCirrusPass(
           `${primaryQ} filetype:bitmap ${dimFilter} ${exclusions}`,
         );
-        out.push(...pass2);
+        out.push(...applyWikimediaPass2DiversityCap(pass2, 2, 2));
       } catch (err) {
         if (pass1Error && out.length === 0) {
           throw err;
@@ -2806,15 +2971,59 @@ export async function collectWikimediaCandidates(
     try {
       const res = await fetchWikimediaJson(url, PROVIDER_TIMEOUT_MS, signal);
       fulfilledCount++;
-      out.push(
-        ...parseWikimediaPages(res, aspect, "", seenUrls, {
-          fromFeaturedCategory: /^Featured_pictures/i.test(cat),
-          stats,
-          mediaProfile: resolvedProfile,
-          allowSketchy: payload.allowSketchy,
-          strictAi,
-        }),
-      );
+      const parsed = parseWikimediaPages(res, aspect, "", seenUrls, {
+        fromFeaturedCategory: /^Featured_pictures/i.test(cat),
+        stats,
+        mediaProfile: resolvedProfile,
+        allowSketchy: payload.allowSketchy,
+        strictAi,
+      });
+      out.push(...parsed);
+
+      // The 4 parent Featured categories hold mostly subcategories with few/zero direct files;
+      // fall back to CirrusSearch deepcategory:"..." when categorymembers yields < 3 usable files.
+      if (
+        WIKIMEDIA_PARENT_FEATURED_CATEGORIES.has(cat) &&
+        parsed.length < 3 &&
+        !signal?.aborted &&
+        !isWikimediaInCooldown()
+      ) {
+        const dimFilter = `filew:>${aspect.minWidth - 40} fileh:>${aspect.minHeight - 40} -incategory:"AI-generated_images"`;
+        const deepParams = new URLSearchParams({
+          action: "query",
+          generator: "search",
+          gsrnamespace: "6",
+          gsrsearch: `deepcategory:"${cat}" filetype:bitmap ${dimFilter}`,
+          gsrlimit: "36",
+          prop: "imageinfo",
+          iiprop: "url|size|mime|extmetadata|metadata",
+          iiurlwidth: "960",
+          format: "json",
+        });
+        const deepOffset = (page - 1) * 20;
+        if (deepOffset > 0) {
+          deepParams.set("gsroffset", String(deepOffset));
+        }
+        const deepUrl = `https://commons.wikimedia.org/w/api.php?${deepParams.toString()}`;
+        try {
+          const deepRes = await fetchWikimediaJson(
+            deepUrl,
+            Math.min(7_500, PROVIDER_TIMEOUT_MS),
+            signal,
+          );
+          out.push(
+            ...parseWikimediaPages(deepRes, aspect, "", seenUrls, {
+              fromFeaturedCategory: true,
+              stats,
+              mediaProfile: resolvedProfile,
+              allowSketchy: payload.allowSketchy,
+              strictAi,
+            }),
+          );
+        } catch {
+          // Non-fatal fallback; keep any primary hits
+        }
+      }
     } catch (err) {
       if (!rejectedErr) {
         rejectedErr = err;
@@ -2834,17 +3043,31 @@ export async function collectWikimediaCandidates(
 // Provider 3: NASA Image and Video Library (Zero-Key, Public Domain)
 // ---------------------------------------------------------------------------
 
+interface NasaSearchLink {
+  rel?: string;
+  href?: string;
+  render?: string;
+  width?: number;
+  height?: number;
+  size?: number;
+}
+
 interface NasaSearchEntry {
   href?: string;
   data?: Array<{
     nasa_id?: string;
     title?: string;
+    description?: string;
+    description_508?: string;
+    keywords?: string[];
+    location?: string;
+    album?: string[];
     photographer?: string;
     secondary_creator?: string;
     center?: string;
     date_created?: string;
   }>;
-  links?: Array<{ rel?: string; href?: string }>;
+  links?: NasaSearchLink[];
 }
 
 interface NasaSearchResponse {
@@ -2853,8 +3076,45 @@ interface NasaSearchResponse {
   };
 }
 
-const NASA_NON_WALLPAPER_RE =
-  /\b(portrait|ceremony|briefing|conference|signing|award|meeting|press|speech|interview|crew\s+photo|official\s+photo|diagram|chart|infographic|patch|emblem|logo|clean\s+room|laboratory|training|hardware|rollout)\b/i;
+const NASA_HUMAN_SPACEFLIGHT_QUERY_RE =
+  /\b(?:rockets?|launch(?:es|ing)?|shuttles?|astronauts?|spacesuits?)\b/i;
+
+const NASA_HQ_ID_RE = /(?:^NHQ\d|\dHQ$)/i;
+
+const NASA_FACILITY_OR_EVENT_ID_RE =
+  /^(?:jsc\d{4}e\d+|ARC-\d+|ACD\d+|KSC-|com-axiom-|axemu-|axiom-|GSFC_\d{8}_\d{4}-\d+)|-ACD\d+/i;
+
+const NASA_TERRESTRIAL_LOCATION_RE =
+  /\b(?:Headquarters|Moscone\s+Center|Convention\s+Center|Auditorium|Mockup\s+Facility|Visitor\s+Complex|Vehicle\s+Assembly|Launch\s+Complex|Test\s+Chamber|Clean\s*Room|University|College|School|Museum)\b/i;
+
+const NASA_PRESS_EVENTS_PEOPLE_RE =
+  /\b(?:ceremony|briefing|press\s+conference|conference|symposium|keynote|town\s+hall|plenary|auditorium|podium|broadcast|members\s+of\s+the\s+media|audience|guests\s+watch|on\s+a\s+screen|shown\s+on\s+a\s+screen|video\s+wall|speaks\s+about|speaks\s+during|delivers\s+a|moderates\s+a\s+panel|panel\s+discussion|Q\s+and\s+A|interview|signing|award|meeting|unveils\s+the|visits\s+.*telescope|google\+\s*hangout|clean\s*room|mockup|mock-?up|training|test\s+chamber|alignment\s+testing|payload\s+processing|rollout|laboratory|containerized\s+server|server\s+rack|data\s+center|supercomputer|wind\s+tunnel|hangar|shipping\s+container|technicians?|engineers?\s+(?:work|kneel|use|enclose|lift|inspect|install)|crew\s+selfie|selfie|by\s+touch|visually\s+impaired|mission\s+patch|official\s+emblem|insignia|configuration)\b/i;
+
+const NASA_SPACESUIT_RE = /\bspacesuits?\b/i;
+
+const NASA_ARTIST_CONCEPT_OR_DIAGRAM_RE =
+  /(?:\(\s*(?:illustration|animation)\s*\)|^\s*(?:illustration\s+of|this\s+animation\s+shows|this\s+video\s+clip\s+shows)\b|\b(?:artist'?s?\s+(?:concept(?:ion)?|impression|illustration|rendering|rendition|view|depiction|animation)|artist\s+concept|in\s+this\s+illustration|diagram|infographic|finder\s+chart|chart|graph|spectra|spectrum|poster|logo|emblem|patch|movie|time\s+series|figure\s+\d+)\b)/i;
+
+const NASA_MULTIPANEL_OR_OVERLAY_RE =
+  /\b(?:side[- ]by[- ]side\s+(?:comparison|view|views|image|images)|images?\s+side[- ]by[- ]side|set\s+side[- ]by[- ]side|left\s+panel|right\s+panel|remaining\s+three\s+panels?|in\s+the\s+image\s+at\s+left|at\s+left\b[^.]{0,120}\bat\s+right|component\s+images\s+are\s+also\s+available|postage[- ]stamp\s+images?|trio\s+of\s+(?:ghostly\s+)?images|collage\s+of|this\s+collage|four\s+famous\s+nebulae|montage|series\s+of\s+enhanced[- ]color\s+images|white\s+box|pullout|inset\s+(?:image|box|view)|drawing\s+overlaid|overlaid\s+(?:on\s+a\s+map|with\s+a\s+map)|annotated|compass\s+arrows?|scale\s+bar)\b/i;
+
+const NASA_HUMAN_PORTRAIT_RE =
+  /\b(?:(?:crew|astronaut)\s+portrait|official\s+(?:portrait|photo)|portrait\s+of\s+(?:nasa|astronaut|administrator|director|engineer|scientist)\b|portrait\s+of\s+dr\.(?:\s|$)|portrait\s+of\s+dr\b)/i;
+
+const NASA_INSTITUTIONAL_CREDIT_RE =
+  /\b(?:NASA\s+ESA|STScI|JPL|Hubble|Spitzer|Chandra|Webb|Cassini|Juno|SOHO|SDO|ESA)\b/i;
+
+const NASA_CELESTIAL_OBS_RE =
+  /\b(?:nebula|galaxy|galaxies|star[- ]forming|constellation|milky\s+way|aurora|earth\s+limb|earthrise|saturn|jupiter|mars\s+surface|lunar\s+surface|crater|comet|supernova|exoplanet|cluster\s+of\s+stars)\b/i;
+
+const NASA_OLED_DAYLIGHT_RE =
+  /\b(?:daylight|day\s+pass|sunlit\s+ground|observatory\s+in\s+chile)\b/i;
+
+function buildNasaUid(nasaId: string): string {
+  return /^[a-z0-9._:-]{2,88}$/i.test(nasaId) && nasaId.length <= 70
+    ? `nasa-${nasaId}`
+    : `nasa-${stableShortHash(nasaId)}`;
+}
 
 function upgradeNasaHttps(rawUrl: string): string {
   return rawUrl.replace(/^http:\/\/images-assets\.nasa\.gov\//i, "https://images-assets.nasa.gov/");
@@ -2875,6 +3135,10 @@ export async function collectNasaCandidates(
   stats?: DiscoverFilteredStats,
 ): Promise<DiscoveryCandidate[]> {
   const customQ = (payload.query ?? "").trim();
+  if (payload.tone === "light" && customQ === "") {
+    return [];
+  }
+
   const query = customQ || (payload.nasaQuery ?? "").trim();
   if (!query) {
     return [];
@@ -2885,12 +3149,81 @@ export async function collectNasaCandidates(
   const resolvedProfile = resolveMediaProfile(payload);
   const strictAi = payload.strictAiFilter !== false;
   const isPortrait = aspect.orientation === "portrait";
-  const pageSize = Math.min(20, Math.max(6, maxItems * 2));
-  const relaxedQueries = buildRelaxedQueries(query);
+  const userAskedForHumanSpaceflight = NASA_HUMAN_SPACEFLIGHT_QUERY_RE.test(query);
+  const userAskedForSpacesuit = NASA_SPACESUIT_RE.test(query);
+  const pageSize = 50;
 
-  let rawItems: NasaSearchEntry[] = [];
+  const relaxedQueries = buildRelaxedQueries(query);
+  if (/\b(?:webb|jwst)\b/i.test(query)) {
+    for (const fallbackQ of ["spitzer nebula", "hubble nebula", "andromeda galaxy"]) {
+      if (!relaxedQueries.some((q) => q.toLowerCase() === fallbackQ)) {
+        relaxedQueries.push(fallbackQ);
+      }
+    }
+  }
+
+  interface PreparedNasaEntry {
+    nasaId: string;
+    title: string;
+    collHref: string;
+    thumbUrl: string;
+    credit: string;
+    era: { createdYear?: number; isPreAiEra?: boolean };
+    directUrl?: string;
+    directIsOrig?: boolean;
+    width?: number;
+    height?: number;
+    fileSize?: number;
+  }
+
+  const out: DiscoveryCandidate[] = [];
+  const seenUrls = new Set<string>();
+  const seenNasaIds = new Set<string>();
+
+  const buildCandidate = (
+    item: PreparedNasaEntry,
+    origUrl: string,
+    isOrig: boolean,
+    orderIdx: number,
+  ): DiscoveryCandidate => {
+    const ext = fileExtFromUrl(origUrl, ".jpg");
+    const slug = sanitizeSlug(item.nasaId, 48);
+    const pre = Math.max(68.0, Math.min(92.0, (isOrig ? 85.0 : 79.0) - orderIdx * 0.9));
+    const resolutionHint =
+      item.width && item.height
+        ? `${item.width}x${item.height}`
+        : isOrig
+          ? "4K+ NASA"
+          : "NASA Large";
+
+    return {
+      uid: buildNasaUid(item.nasaId),
+      title: item.title,
+      filename: `nasa-${slug}${ext}`,
+      url: origUrl,
+      thumbUrl: item.thumbUrl || origUrl,
+      provider: "nasa",
+      resolutionHint,
+      width: item.width,
+      height: item.height,
+      fileSize: item.fileSize,
+      preScore: Math.round(pre * 10) / 10,
+      license: "Public Domain (NASA)",
+      attribution: item.credit,
+      sourceUrl: `https://images.nasa.gov/details/${encodeURIComponent(item.nasaId)}`,
+      provenance: {
+        createdYear: item.era.createdYear,
+        isPreAiEra: item.era.isPreAiEra,
+        fileSizeBytes: item.fileSize,
+        providerCategory: "space",
+        detectedProfile: "photo",
+      },
+    };
+  };
+
   for (let qi = 0; qi < relaxedQueries.length; qi++) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || out.length >= maxItems) break;
+
     const params = new URLSearchParams({
       q: relaxedQueries[qi],
       media_type: "image",
@@ -2902,127 +3235,334 @@ export async function collectNasaCandidates(
       timeoutMs: Math.min(7_000, PROVIDER_TIMEOUT_MS),
       signal,
     });
-    rawItems = res?.collection?.items ?? [];
-    if (rawItems.length > 0) break;
-  }
+    const rawItems = res?.collection?.items ?? [];
+    if (rawItems.length === 0) continue;
 
-  const rawEntries = rawItems.slice(0, Math.min(16, maxItems * 2));
-  const candidatesToResolve = rawEntries
-    .map((entry) => {
-      if (stats) stats.totalScanned++;
+    const prepared: PreparedNasaEntry[] = [];
+    const remainingBudget = maxItems - out.length;
+    let directReadyCount = 0;
+
+    for (const entry of rawItems) {
       const meta = entry.data?.[0];
       const nasaId = String(meta?.nasa_id ?? "").trim();
-      const rawTitle = String(meta?.title ?? nasaId).trim();
       const collHref = upgradeNasaHttps(String(entry.href ?? "").trim());
-      if (!nasaId || !collHref) return null;
-      if (!isAllowedProxyUrl(collHref).ok) return null;
+      if (!nasaId || seenNasaIds.has(nasaId.toLowerCase())) continue;
+      seenNasaIds.add(nasaId.toLowerCase());
+      if (stats) stats.totalScanned++;
 
-      if (NASA_NON_WALLPAPER_RE.test(rawTitle)) {
+      const rawTitle = String(meta?.title ?? nasaId).trim();
+      const center = String(meta?.center ?? "").trim();
+      const location = normalizeTypography(stripHtml(String(meta?.location ?? "")));
+      const photographer = String(meta?.photographer ?? "").trim();
+
+      // 1. Center & ID prefix & terrestrial event location gate
+      if (!userAskedForHumanSpaceflight) {
+        if (
+          center.toUpperCase() === "HQ" ||
+          NASA_HQ_ID_RE.test(nasaId) ||
+          NASA_FACILITY_OR_EVENT_ID_RE.test(nasaId) ||
+          (location.length > 0 && NASA_TERRESTRIAL_LOCATION_RE.test(location))
+        ) {
+          if (stats) stats.nonWallpaper++;
+          continue;
+        }
+      }
+
+      // 2. Full-metadata normalized text gates (title, description, description_508, keywords, album)
+      const normTitle = normalizeTypography(stripHtml(rawTitle));
+      const normDesc = normalizeTypography(stripHtml(String(meta?.description ?? "")));
+      const normDesc508 = normalizeTypography(stripHtml(String(meta?.description_508 ?? "")));
+      const keywordsStr = normalizeTypography(
+        stripHtml(
+          Array.isArray(meta?.keywords) ? meta.keywords.join(" ") : String(meta?.keywords ?? ""),
+        ),
+      );
+      const albumStr = normalizeTypography(
+        stripHtml(
+          Array.isArray(meta?.album) ? meta.album.join(" ") : String(meta?.album ?? ""),
+        ),
+      );
+      const metaFields = [normTitle, normDesc, normDesc508, keywordsStr, albumStr].filter(Boolean);
+      const fullMetaText = metaFields.join(" ");
+
+      if (
+        NASA_PRESS_EVENTS_PEOPLE_RE.test(fullMetaText) ||
+        (!userAskedForSpacesuit && NASA_SPACESUIT_RE.test(fullMetaText)) ||
+        metaFields.some((f) => NASA_ARTIST_CONCEPT_OR_DIAGRAM_RE.test(f)) ||
+        NASA_MULTIPANEL_OR_OVERLAY_RE.test(fullMetaText) ||
+        NASA_HUMAN_PORTRAIT_RE.test(fullMetaText)
+      ) {
         if (stats) stats.nonWallpaper++;
-        return null;
+        continue;
+      }
+
+      // OLED tone: skip terrestrial daylight/observatory shots
+      if (payload.tone === "oled" && NASA_OLED_DAYLIGHT_RE.test(fullMetaText)) {
+        if (stats) stats.nonWallpaper++;
+        continue;
+      }
+
+      // Staff photojournalist heuristic
+      if (
+        !userAskedForHumanSpaceflight &&
+        photographer.length > 0 &&
+        center.toUpperCase() !== "JSC" &&
+        !NASA_INSTITUTIONAL_CREDIT_RE.test(photographer) &&
+        !NASA_CELESTIAL_OBS_RE.test(normDesc || normTitle)
+      ) {
+        if (stats) stats.nonWallpaper++;
+        continue;
+      }
+
+      // Banned title check (allowPortrait=true so "Mars Portrait" passes; vertical dims enforced via links[] & PORTRAIT_TITLE_RE)
+      if (!isPortrait) {
+        const dimMatch = PORTRAIT_TITLE_RE.exec(normTitle);
+        if (dimMatch) {
+          const tw = Number.parseInt(dimMatch[1], 10);
+          const th = Number.parseInt(dimMatch[2], 10);
+          if (tw > 0 && th > 0 && th > tw) {
+            if (stats) stats.nonWallpaper++;
+            continue;
+          }
+        }
       }
       if (
-        isBannedTitle(rawTitle, isPortrait, query, {
+        isBannedTitle(normTitle, true, query, {
           mediaProfile: resolvedProfile,
           allowSketchy: payload.allowSketchy,
           strictAi,
         })
       ) {
         if (stats) {
-          if (strictAi && AI_TAG_PATTERNS.test(rawTitle)) stats.aiBlocked++;
+          if (strictAi && AI_TAG_PATTERNS.test(normTitle)) stats.aiBlocked++;
           else stats.nonWallpaper++;
         }
-        return null;
+        continue;
       }
 
-      let thumbUrl = "";
+      // 3. Zero-extra-RTT dimension, aspect & size gate via entry.links[]
+      let canonicalLink: NasaSearchLink | undefined;
+      let canonicalRawLink: NasaSearchLink | undefined;
+      let largeLink: NasaSearchLink | undefined;
+      let mediumLink: NasaSearchLink | undefined;
+      let previewLink: NasaSearchLink | undefined;
+      let variantCount = 0;
+
       for (const lnk of entry.links ?? []) {
-        if (lnk.rel === "preview" && lnk.href) {
-          const upgraded = upgradeNasaHttps(String(lnk.href).trim());
-          if (isAllowedProxyUrl(upgraded).ok) {
-            thumbUrl = upgraded;
-            break;
+        const href = upgradeNasaHttps(String(lnk.href ?? "").trim());
+        if (!href) continue;
+        const lower = href.toLowerCase();
+        const rel = String(lnk.rel ?? "").toLowerCase();
+        const isRaster = /\.(?:jpe?g|png)$/.test(lower);
+
+        if (rel === "preview" || /~thumb\.(?:jpe?g|png)$/.test(lower)) {
+          if (!previewLink && isAllowedProxyUrl(href).ok) {
+            previewLink = { ...lnk, href };
+          }
+          continue;
+        }
+
+        variantCount++;
+        if (rel === "canonical") {
+          canonicalRawLink = { ...lnk, href };
+        }
+        if (
+          (rel === "canonical" || /~orig\.(?:jpe?g|png)$/.test(lower)) &&
+          /~orig\.(?:jpe?g|png)$/.test(lower)
+        ) {
+          if (!canonicalLink && isAllowedProxyUrl(href).ok) {
+            canonicalLink = { ...lnk, href };
+          }
+        } else if (isRaster && /~large\.(?:jpe?g|png)$/.test(lower)) {
+          if (!largeLink && isAllowedProxyUrl(href).ok) {
+            largeLink = { ...lnk, href };
+          }
+        } else if (isRaster && /~medium\.(?:jpe?g|png)$/.test(lower)) {
+          if (!mediumLink && isAllowedProxyUrl(href).ok) {
+            mediumLink = { ...lnk, href };
           }
         }
       }
+
+      const thumbUrl =
+        previewLink?.href || mediumLink?.href || largeLink?.href || "";
       const credit = String(
-        meta?.photographer || meta?.secondary_creator || meta?.center || "NASA",
+        photographer || meta?.secondary_creator || center || "NASA",
       ).trim();
       const era = parseCreatedEra(meta?.date_created);
-      const title = cleanNasaTitle(rawTitle) || nasaId;
-      return { nasaId, title, collHref, thumbUrl, credit, era };
-    })
-    .filter((v): v is NonNullable<typeof v> => v !== null);
+      const title = cleanNasaTitle(normTitle) || nasaId;
 
-  // Resolve up to 3 NASA asset manifests concurrently with a 6s timeout each
-  const resolved = await mapWithConcurrency(candidatesToResolve, 3, async (item, idx) => {
-    if (signal?.aborted) return null;
-    try {
-      const assets = await fetchJsonWithTimeout<unknown>(item.collHref, {
-        timeoutMs: SUBREQUEST_TIMEOUT_MS,
-        signal,
-      });
-      if (!Array.isArray(assets)) return null;
+      const canonicalW = Number(canonicalLink?.width ?? canonicalRawLink?.width ?? 0);
+      const canonicalH = Number(canonicalLink?.height ?? canonicalRawLink?.height ?? 0);
+      const canonicalSize = Number(canonicalLink?.size ?? canonicalRawLink?.size ?? 0);
 
-      let origUrl = "";
-      let isOrig = false;
-      for (const a of assets) {
-        const s = upgradeNasaHttps(String(a));
-        const sl = s.toLowerCase();
-        if (sl.includes("~orig.") && /\.(jpg|jpeg|png)$/.test(sl)) {
-          origUrl = s;
-          isOrig = true;
-          break;
-        }
+      if (canonicalSize > MAX_IMAGE_BYTES) {
+        if (stats) stats.lowResOrDensity++;
+        continue;
       }
-      if (!origUrl) {
+
+      if (canonicalLink && canonicalW > 0 && canonicalH > 0) {
+        const ratio = canonicalW / Math.max(1, canonicalH);
+        if (
+          canonicalW < aspect.minWidth ||
+          canonicalH < aspect.minHeight ||
+          ratio < aspect.minRatio ||
+          ratio > aspect.maxRatio
+        ) {
+          if (stats) stats.lowResOrDensity++;
+          continue;
+        }
+        prepared.push({
+          nasaId,
+          title,
+          collHref,
+          thumbUrl,
+          credit,
+          era,
+          directUrl: canonicalLink.href,
+          directIsOrig: true,
+          width: canonicalW,
+          height: canonicalH,
+          fileSize: canonicalSize > 0 ? canonicalSize : undefined,
+        });
+        directReadyCount++;
+      } else if (variantCount > 0) {
+        // Legacy canonical with 0x0 dims (e.g. GSFC_20171208_Archive_*, iss*, as*):
+        // require ~large to exist (proves original > 1920px) and verify aspect ratio on ~large/~medium/~thumb.
+        if (!largeLink) {
+          if (stats) stats.lowResOrDensity++;
+          continue;
+        }
+        const ratioSource =
+          Number(largeLink.width ?? 0) > 0 && Number(largeLink.height ?? 0) > 0
+            ? largeLink
+            : Number(mediumLink?.width ?? 0) > 0 && Number(mediumLink?.height ?? 0) > 0
+              ? mediumLink
+              : Number(previewLink?.width ?? 0) > 0 && Number(previewLink?.height ?? 0) > 0
+                ? previewLink
+                : undefined;
+        if (ratioSource) {
+          const rw = Number(ratioSource.width ?? 0);
+          const rh = Number(ratioSource.height ?? 0);
+          const ratio = rw / Math.max(1, rh);
+          if (ratio < aspect.minRatio || ratio > aspect.maxRatio) {
+            if (stats) stats.lowResOrDensity++;
+            continue;
+          }
+        }
+
+        if (canonicalLink?.href) {
+          prepared.push({
+            nasaId,
+            title,
+            collHref,
+            thumbUrl,
+            credit,
+            era,
+            directUrl: canonicalLink.href,
+            directIsOrig: true,
+            fileSize: canonicalSize > 0 ? canonicalSize : undefined,
+          });
+          directReadyCount++;
+        } else if (collHref && isAllowedProxyUrl(collHref).ok) {
+          prepared.push({
+            nasaId,
+            title,
+            collHref,
+            thumbUrl,
+            credit,
+            era,
+          });
+        } else if (largeLink.href) {
+          prepared.push({
+            nasaId,
+            title,
+            collHref,
+            thumbUrl,
+            credit,
+            era,
+            directUrl: largeLink.href,
+            directIsOrig: false,
+            width: Number(largeLink.width ?? 0) || undefined,
+            height: Number(largeLink.height ?? 0) || undefined,
+            fileSize: Number(largeLink.size ?? 0) || undefined,
+          });
+          directReadyCount++;
+        }
+      } else {
+        // Legacy responses & Vitest mocks with only preview or no links[]: fall back to collection.json
+        if (!collHref || !isAllowedProxyUrl(collHref).ok) continue;
+        prepared.push({
+          nasaId,
+          title,
+          collHref,
+          thumbUrl,
+          credit,
+          era,
+        });
+      }
+
+      if (directReadyCount >= remainingBudget) {
+        break;
+      }
+    }
+
+    // Resolve prepared items (0 extra HTTP calls for direct links[]; concurrency-3 cap for collection.json fallback)
+    const manifestCap = Math.min(prepared.length, remainingBudget + 6);
+    const sliceToResolve = prepared.slice(0, manifestCap);
+
+    const resolved = await mapWithConcurrency(sliceToResolve, 3, async (item, idx) => {
+      if (signal?.aborted) return null;
+      const orderIdx = out.length + idx;
+
+      if (item.directUrl) {
+        return buildCandidate(item, item.directUrl, item.directIsOrig !== false, orderIdx);
+      }
+
+      try {
+        const assets = await fetchJsonWithTimeout<unknown>(item.collHref, {
+          timeoutMs: SUBREQUEST_TIMEOUT_MS,
+          signal,
+        });
+        if (!Array.isArray(assets)) return null;
+
+        let origUrl = "";
+        let isOrig = false;
         for (const a of assets) {
           const s = upgradeNasaHttps(String(a));
           const sl = s.toLowerCase();
-          if (sl.includes("~large.") && /\.(jpg|jpeg|png)$/.test(sl)) {
+          if (sl.includes("~orig.") && /\.(jpg|jpeg|png)$/.test(sl)) {
             origUrl = s;
+            isOrig = true;
             break;
           }
         }
+        if (!origUrl) {
+          for (const a of assets) {
+            const s = upgradeNasaHttps(String(a));
+            const sl = s.toLowerCase();
+            if (sl.includes("~large.") && /\.(jpg|jpeg|png)$/.test(sl)) {
+              origUrl = s;
+              break;
+            }
+          }
+        }
+        if (!origUrl || !isAllowedProxyUrl(origUrl).ok) return null;
+
+        return buildCandidate(item, origUrl, isOrig, orderIdx);
+      } catch {
+        return null;
       }
-      if (!origUrl || !isAllowedProxyUrl(origUrl).ok) return null;
+    });
 
-      const ext = fileExtFromUrl(origUrl, ".jpg");
-      const slug = sanitizeSlug(item.nasaId, 48);
-      const pre = Math.max(68.0, Math.min(92.0, (isOrig ? 85.0 : 79.0) - idx * 0.9));
-      const candidate: DiscoveryCandidate = {
-        uid: `nasa-${stableShortHash(item.nasaId)}`,
-        title: item.title,
-        filename: `nasa-${slug}${ext}`,
-        url: origUrl,
-        thumbUrl: item.thumbUrl || origUrl,
-        provider: "nasa",
-        resolutionHint: isOrig ? "4K+ NASA" : "NASA Large",
-        preScore: Math.round(pre * 10) / 10,
-        license: "Public Domain (NASA)",
-        attribution: item.credit,
-        sourceUrl: `https://images.nasa.gov/details/${encodeURIComponent(item.nasaId)}`,
-        provenance: {
-          createdYear: item.era.createdYear,
-          isPreAiEra: item.era.isPreAiEra,
-          providerCategory: "space",
-          detectedProfile: "photo",
-        },
-      };
-      return candidate;
-    } catch {
-      return null;
+    for (const cand of resolved) {
+      if (!cand || seenUrls.has(cand.url)) continue;
+      seenUrls.add(cand.url);
+      out.push(cand);
+      if (out.length >= maxItems) break;
     }
-  });
-
-  const out: DiscoveryCandidate[] = [];
-  const seen = new Set<string>();
-  for (const cand of resolved) {
-    if (!cand || seen.has(cand.url)) continue;
-    seen.add(cand.url);
-    out.push(cand);
-    if (out.length >= maxItems) break;
   }
+
   return out;
 }
 
@@ -3051,10 +3591,24 @@ interface KonachanPost {
 }
 
 const KONACHAN_EXPLICIT_TAG_RE =
-  /^(?:nude|nudity|uncensored|hentai|nsfw|sex|explicit|gore|pussy|penis|nipples|areola|genitals|rape|bdsm)$/i;
+  /^(?:nude|nudity|uncensored|hentai|nsfw|sex|explicit|gore|pussy|penis|nipples|areola|genitals|rape|bdsm|loli)$/i;
 
 const KONACHAN_SFW_BLOCK_TAG_RE =
-  /^(?:swimsuit|bikini|lingerie|underwear|panties|cleavage|ecchi|nudity|nude|uncensored|breasts|boobs|lewd|erotic|ass|bra|thong|nopan|cameltoe|see_through|micro_bikini|school_swimsuit)$/i;
+  /^(?:swimsuit|bikini|lingerie|underwear|panties|cleavage|ecchi|nudity|nude|uncensored|breasts|boobs|lewd|erotic|ass|bra|thong|nopan|cameltoe|see_through|micro_bikini|school_swimsuit|bottomless|naked_shirt|naked_apron|naked_ribbon|topless|skirt_lift|pantyshot|panty_peek|spread_legs|sideboob|underboob|sports_bra|loli)$/i;
+
+const KONACHAN_NON_WALLPAPER_TAG_RE =
+  /^(?:aliasing|jpeg_artifacts|lowres|comic|4koma|manga|speech_bubble|calendar|poster|cover|magazine|dakimakura|character_sheet|reference_sheet|model_sheet|turnaround|multiple_views|split_screen|collage|border|white_border|letterboxed|pillarboxed|black_bars|logo|english_text|japanese_text|text|meme|cosplay|photo|sketch|wip|lineart|third-party_edit)$/i;
+
+function konachanTagJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  for (const tok of small) {
+    if (big.has(tok)) inter++;
+  }
+  const union = a.size + b.size - inter;
+  return union > 0 ? inter / union : 0;
+}
 
 const KONACHAN_GENERIC_TAGS = new Set([
   "wallpaper",
@@ -3190,7 +3744,13 @@ export async function collectKonachanCandidates(
     }
   }
 
-  const out: DiscoveryCandidate[] = [];
+  interface ScoredKonachanItem {
+    numId: number;
+    tagSet: Set<string>;
+    candidate: DiscoveryCandidate;
+  }
+
+  const validItems: ScoredKonachanItem[] = [];
   const seen = new Set<string>();
 
   for (let idx = 0; idx < posts.length; idx++) {
@@ -3284,18 +3844,20 @@ export async function collectKonachanCandidates(
       continue;
     }
 
-    // Hard-reject explicit watermark / web_address / sample / copyright_notice / paid_reward tags
-    const hasWatermarkTag = rawTags.some(
+    // Hard-reject explicit watermark / web_address / sample / copyright_notice / paid_reward
+    // and non-wallpaper quality/format tags (calendar, logo, aliasing, sketch, text, comic, etc.)
+    const hasHardRejectTag = rawTags.some(
       (t) =>
         WATERMARK_HARD_REJECT_TAG_RE.test(t) ||
-        WATERMARK_HARD_REJECT_TAG_RE.test(t.replace(/_/g, " ")),
+        WATERMARK_HARD_REJECT_TAG_RE.test(t.replace(/_/g, " ")) ||
+        KONACHAN_NON_WALLPAPER_TAG_RE.test(t),
     );
-    if (hasWatermarkTag) {
+    if (hasHardRejectTag) {
       if (stats) stats.nonWallpaper++;
       continue;
     }
 
-    // When SFW (!allowSketchy), also block swimsuit/bikini/lingerie/ecchi/cleavage/breasts tags
+    // When SFW (!allowSketchy), also block swimsuit/bikini/lingerie/ecchi/cleavage/breasts/bottomless/etc. tags
     if (!allowSketchy) {
       const hasSketchyTag =
         rawTags.some((t) => KONACHAN_SFW_BLOCK_TAG_RE.test(t)) ||
@@ -3306,12 +3868,14 @@ export async function collectKonachanCandidates(
       }
     }
 
-    // Strongly demote posts tagged with commission / text / artist-signature / banner tags
+    // Strongly demote posts tagged with commission / artist-signature / signed / banner tags (-14)
+    // and soft-demote print scans (-8)
     const hasBannerOrTextTag = rawTags.some(
       (t) =>
         BANNER_OR_TEXT_DEMOTE_TAG_RE.test(t) ||
         BANNER_OR_TEXT_DEMOTE_TAG_RE.test(t.replace(/_/g, " ")),
     );
+    const hasScanTag = rawTags.some((t) => /^scan$/i.test(t));
 
     const rawThumb =
       normalizeKonachanUrl(post.sample_url) || normalizeKonachanUrl(post.preview_url);
@@ -3329,42 +3893,66 @@ export async function collectKonachanCandidates(
       62.0,
       Math.min(94.0, 74.0 + scoreBoost + resBonus + eraBonus - idx * 0.8),
     );
-    const pre = Math.max(0.0, basePre - (hasBannerOrTextTag ? 14.0 : 0.0));
+    const pre = Math.max(
+      0.0,
+      basePre - (hasBannerOrTextTag ? 14.0 : 0.0) - (hasScanTag ? 8.0 : 0.0),
+    );
 
-    out.push({
-      uid: `kn-${id}`,
-      title: buildKonachanTitle(rawTags, id),
-      filename: `konachan-${id}${ext}`,
-      url: fileUrl,
-      thumbUrl,
-      provider: "konachan",
-      resolutionHint: `${w}x${h}`,
-      width: w,
-      height: h,
-      fileSize: fsize || undefined,
-      preScore: Math.round(pre * 10) / 10,
-      // Never miscredit the booru uploader (`post.author`) as the original artist;
-      // surface `provenance.uploader` separately and expose clickable `artistSourceUrl`.
-      attribution: undefined,
-      sourceUrl: `https://konachan.net/post/show/${encodeURIComponent(id)}`,
-      artistSourceUrl,
-      provenance: {
-        uploader,
-        sourceDomain,
-        createdYear: era.createdYear,
-        isPreAiEra: era.isPreAiEra,
-        tagsVerified: true,
-        tags: spaceTags.slice(0, 8),
-        fileSizeBytes: fsize || undefined,
-        providerCategory: "anime",
-        detectedProfile: "anime",
+    const numId = Number.parseInt(id, 10);
+    validItems.push({
+      numId: Number.isFinite(numId) ? numId : Number.NaN,
+      tagSet: new Set(rawTags.map((t) => t.toLowerCase())),
+      candidate: {
+        uid: `kn-${id}`,
+        title: buildKonachanTitle(rawTags, id),
+        filename: `konachan-${id}${ext}`,
+        url: fileUrl,
+        thumbUrl,
+        provider: "konachan",
+        resolutionHint: `${w}x${h}`,
+        width: w,
+        height: h,
+        fileSize: fsize || undefined,
+        preScore: Math.round(pre * 10) / 10,
+        // Never miscredit the booru uploader (`post.author`) as the original artist;
+        // surface `provenance.uploader` separately and expose clickable `artistSourceUrl`.
+        attribution: undefined,
+        sourceUrl: `https://konachan.net/post/show/${encodeURIComponent(id)}`,
+        artistSourceUrl,
+        provenance: {
+          uploader,
+          sourceDomain,
+          createdYear: era.createdYear,
+          isPreAiEra: era.isPreAiEra,
+          tagsVerified: true,
+          tags: spaceTags.slice(0, 8),
+          fileSizeBytes: fsize || undefined,
+          providerCategory: "anime",
+          detectedProfile: "anime",
+        },
       },
     });
-    if (out.length >= maxItems) break;
   }
 
-  out.sort((a, b) => b.preScore - a.preScore);
-  return out.slice(0, maxItems);
+  // Sort highest-scored first, then collapse consecutive-ID (|id1 - id2| <= 5) variant posts
+  // sharing >= 0.85 tag Jaccard similarity (retaining the highest-scored variant).
+  validItems.sort((a, b) => b.candidate.preScore - a.candidate.preScore);
+  const kept: ScoredKonachanItem[] = [];
+  for (const item of validItems) {
+    const isNearDuplicateVariant =
+      Number.isFinite(item.numId) &&
+      kept.some(
+        (existing) =>
+          Number.isFinite(existing.numId) &&
+          Math.abs(item.numId - existing.numId) <= 5 &&
+          konachanTagJaccard(item.tagSet, existing.tagSet) >= 0.85,
+      );
+    if (isNearDuplicateVariant) continue;
+    kept.push(item);
+    if (kept.length >= maxItems) break;
+  }
+
+  return kept.map((item) => item.candidate);
 }
 
 // ---------------------------------------------------------------------------
@@ -3401,6 +3989,41 @@ interface ClevelandSearchResponse {
 
 const CLEVELAND_NON_PAINTING_QUERY_RE =
   /\b(print|prints|woodblock|ukiyo[\s-]?e|drawing|drawings|watercolor|etching|engraving|pastel|sketch|photograph|ink|scroll|ceramic|sculpture)\b/i;
+
+const CLEVELAND_PRINT_QUERY_RE =
+  /\b(?:woodblock|ukiyo[\s-]?e|prints?|etching|engraving)\b/i;
+
+const CLEVELAND_PHOTO_QUERY_RE =
+  /\b(?:photo|photograph|daguerreotype|portrait)\b/i;
+
+const CLEVELAND_ALLOWED_2D_TYPES = new Set(["painting", "print", "drawing"]);
+
+const CLEVELAND_REJECTED_TYPES = new Set([
+  "manuscript",
+  "ceramic",
+  "sculpture",
+  "lacquer",
+  "miscellaneous",
+  "textile",
+  "furniture",
+  "metalwork",
+  "jewelry",
+  "arms and armor",
+  "coin",
+  "vessel",
+  "book",
+  "garment",
+  "glass",
+  "wood",
+  "ivory",
+  "stone",
+  "basketry",
+  "enamel",
+  "miniature",
+]);
+
+const CLEVELAND_NON_WALLPAPER_ARTIFACT_RE =
+  /\b(?:text\s+page|(?<!\bone\s+of\s+a\s+)pair\s+of\s+(?:two|four|six|eight)[- ](?:panel|fold)\s+screens?|recto\)\s*;\s*.*verso|frame\s+with\s+velvet|copper\s+alloy\s+frame|locket|miniature\s+case)\b/i;
 
 function parseClevelandYear(artwork: ClevelandArtwork): number | undefined {
   if (
@@ -3439,7 +4062,9 @@ export async function collectClevelandCandidates(
       limit: "40",
       skip: String(skip),
     });
-    if (!queryStr || !CLEVELAND_NON_PAINTING_QUERY_RE.test(queryStr)) {
+    if (queryStr && CLEVELAND_PRINT_QUERY_RE.test(queryStr)) {
+      params.set("type", "Print");
+    } else if (!queryStr || !CLEVELAND_NON_PAINTING_QUERY_RE.test(queryStr)) {
       params.set("type", "Painting");
     }
     if (queryStr) {
@@ -3495,7 +4120,29 @@ export async function collectClevelandCandidates(
         continue;
       }
 
-      const title = stripHtml(String(art.title ?? "")).slice(0, 72) || `CMA Artwork #${id}`;
+      const rawType = String(art.type ?? "").trim().toLowerCase();
+      if (rawType) {
+        const allowPhoto = CLEVELAND_PHOTO_QUERY_RE.test(customQ);
+        const isAllowedType =
+          CLEVELAND_ALLOWED_2D_TYPES.has(rawType) ||
+          (allowPhoto && rawType === "photograph");
+        if (!isAllowedType || CLEVELAND_REJECTED_TYPES.has(rawType)) {
+          if (stats) stats.nonWallpaper++;
+          continue;
+        }
+      }
+
+      const fullTitle = normalizeTypography(stripHtml(String(art.title ?? "")));
+      const techniqueStr = normalizeTypography(stripHtml(String(art.technique ?? "")));
+      if (
+        CLEVELAND_NON_WALLPAPER_ARTIFACT_RE.test(fullTitle) ||
+        CLEVELAND_NON_WALLPAPER_ARTIFACT_RE.test(techniqueStr)
+      ) {
+        if (stats) stats.nonWallpaper++;
+        continue;
+      }
+
+      const title = fullTitle.slice(0, 72) || `CMA Artwork #${id}`;
       if (
         isBannedTitle(title, isPortrait, customQ, {
           mediaProfile: "art",
@@ -3644,10 +4291,15 @@ const ESA_NON_WALLPAPER_DESC_LEAD_RE =
   /^(?:an?\s+|this\s+)?(?:artist'?s?\s+impression|diagram|chart|graph|infographic|spectrum|annotated\s+image)\b/i;
 
 const ESA_ANNOTATION_OR_DIAGRAM_RE =
-  /\b(?:annotated|labelled|labeled|compass(?:\s+image)?|inset|callout|comparison|side[- ]by[- ]side|infographic|diagrams?|finder\s+chart|spectra|spectrum|graphs?|charts?|poster|logo|zoom[- ]in|zoom\s+box|white\s+box|pullout|artist'?s?\s+(?:impression|concept|illustration))\b/i;
+  /\b(?:annotated|labelled|labeled|compass(?:\s+image)?|inset|callout|comparison|side[- ]by[- ]side|infographic|diagrams?|finder\s+chart|spectra|spectrum|graphs?|charts?|poster|logo|zoom[- ]in|zoom\s+box|white\s+box|pullout|artist'?s?\s+(?:impression|concept|illustration)|this\s+graphic\s+shows|graph\s+titled|graphic\s+titled|collage|quadrants?|two\s+views\s+of|three\s+views\s+of|labels?\s+reads?|dashed\s+circle|zoomed[- ]in\s+version|zoom\s+in\s+of\s+the\s+region|crosshair|calendar|cover\s+page|season'?s?\s+greetings|happy\s+holidays|careers?|recruit(?:ing|ment)?|work\s+placements?|newsletter|banner|workshop|visitors?\s+may\s+have|visitors?\s+can\s+explore|accompanied\s+by\s+guides|combined\s+analysis\s+of\b.*\bdata|safety\s+harness|hard\s+hat|red\s+helmets?|large\s+wrench|protective\s+cover|re-?installing|recoated|platform\s+lift|engineers?\s+(?:work(?:s|ing)?|put(?:s|ting)?|watch(?:es|ing)?|paus(?:e|es|ed|ing)|follow(?:s|ing)?))\b/i;
 
 const ESA_MULTI_INSTRUMENT_CALLOUT_RE =
-  /\b(?:nircam|miri|nirspec|niriss)\s*(?:\+|&|and)\s*(?:nircam|miri|nirspec|niriss)\b/i;
+  /(?:\(\s*[^)]*(?:(?:hubble|spitzer)[^)]*,\s*[^)]*webb|webb[^)]*,\s*[^)]*(?:hubble|spitzer))[^)]*\bimages\s*\)|\b(?:nircam|miri|nirspec|niriss)\s*\+\s*(?:nircam|miri|nirspec|niriss)\b)/i;
+
+const ESA_CROP_VARIANT_TITLE_RE = /\(\s*crop\s*\)$/i;
+
+const ESA_ESO_DAYLIGHT_OR_DOME_RE =
+  /\b(?:daylight|daytime|sunny|sunlit|blue\s+sky|bright\s+sky|midday|afternoon|morning\s+sun|sunrise|telescope\s+domes?|observatory\s+domes?|elt\s+dome|vlt\s+dome|domes?\s+at\s+(?:paranal|la\s+silla|armazones)|domes?\s+(?:of|under)|enclosure|observatory\s+buildings?|mirror\s+segments?|antenna\s+transporter|paranal\s+residen[cz]ia)\b/i;
 
 const ESA_ANNOTATED_ID_RE = /(?:[-_]annotated|[-_]?compass)$/i;
 
@@ -3758,14 +4410,15 @@ function parseEsaRssFeed(xml: string, spec: EsaFeedSpec): ParsedEsaRssItem[] {
     const id = extractEsaImageId(sourceUrl);
     if (!id) continue;
 
-    const title = stripHtml(unwrapXmlCdata(extractXmlTag(block, "title"))).slice(0, 72);
+    const rawTitle = decodeBasicXmlEntities(unwrapXmlCdata(extractXmlTag(block, "title")));
+    const title = stripHtml(rawTitle).slice(0, 72);
     if (!title) continue;
 
-    const description = stripHtml(unwrapXmlCdata(extractXmlTag(block, "description"))).slice(
-      0,
-      600,
+    const rawDesc = decodeBasicXmlEntities(unwrapXmlCdata(extractXmlTag(block, "description")));
+    const description = stripHtml(rawDesc).slice(0, 6000);
+    const pubRaw = stripHtml(
+      decodeBasicXmlEntities(unwrapXmlCdata(extractXmlTag(block, "pubDate"))),
     );
-    const pubRaw = stripHtml(unwrapXmlCdata(extractXmlTag(block, "pubDate")));
     const pub = parseRssPubDate(pubRaw);
 
     items.push({
@@ -3835,6 +4488,9 @@ export async function collectEsaCandidates(
   const strictAi = payload.strictAiFilter !== false;
   const isPortrait = aspect.orientation === "portrait";
   const customQ = (payload.query ?? "").trim();
+  if (payload.tone === "light" && customQ === "") {
+    return [];
+  }
   const query = customQ || (payload.nasaQuery ?? "").trim();
 
   const settled = await Promise.allSettled(
@@ -3914,6 +4570,7 @@ export async function collectEsaCandidates(
 
   const scored: ScoredEsaCandidate[] = [];
   const seenKeys = new Set<string>();
+  const seenWebbHubbleTitles = new Set<string>();
 
   for (const item of allItems) {
     const dedupeKey = `${item.agency}:${item.id.toLowerCase()}`;
@@ -3921,33 +4578,67 @@ export async function collectEsaCandidates(
     seenKeys.add(dedupeKey);
     if (stats) stats.totalScanned++;
 
+    const normTitle = normalizeTypography(item.title);
+    const normDesc = normalizeTypography(item.description);
+
+    // Reject empty/tiny descriptions (catches ST-ECF-Newsletters-Banner, sci26005, etc.)
+    if (normDesc.length < 40) {
+      if (stats) stats.nonWallpaper++;
+      continue;
+    }
+
+    // Reject (crop) duplicate variants
+    if (ESA_CROP_VARIANT_TITLE_RE.test(normTitle)) {
+      if (stats) stats.nonWallpaper++;
+      continue;
+    }
+
+    // In OLED tone, skip bright daylight/dome observatory shots on ESO
     if (
-      NON_WALLPAPER_CATEGORY_PATTERNS.test(item.title) ||
-      ESA_NON_WALLPAPER_TITLE_RE.test(item.title) ||
-      ESA_NON_WALLPAPER_DESC_LEAD_RE.test(item.description) ||
-      ESA_ANNOTATION_OR_DIAGRAM_RE.test(item.title) ||
-      ESA_ANNOTATION_OR_DIAGRAM_RE.test(item.description) ||
-      ESA_MULTI_INSTRUMENT_CALLOUT_RE.test(item.title) ||
-      ESA_MULTI_INSTRUMENT_CALLOUT_RE.test(item.description) ||
-      ESA_ANNOTATED_ID_RE.test(item.id) ||
-      ESA_ANNOTATED_TITLE_RE.test(item.title)
+      payload.tone === "oled" &&
+      item.agency === "eso" &&
+      ESA_ESO_DAYLIGHT_OR_DOME_RE.test(`${normTitle} ${normDesc}`)
     ) {
       if (stats) stats.nonWallpaper++;
       continue;
     }
 
     if (
-      isBannedTitle(item.title, isPortrait, query, {
+      NON_WALLPAPER_CATEGORY_PATTERNS.test(normTitle) ||
+      ESA_NON_WALLPAPER_TITLE_RE.test(normTitle) ||
+      ESA_NON_WALLPAPER_DESC_LEAD_RE.test(normDesc) ||
+      ESA_ANNOTATION_OR_DIAGRAM_RE.test(normTitle) ||
+      ESA_ANNOTATION_OR_DIAGRAM_RE.test(normDesc) ||
+      ESA_MULTI_INSTRUMENT_CALLOUT_RE.test(normTitle) ||
+      ESA_MULTI_INSTRUMENT_CALLOUT_RE.test(normDesc) ||
+      ESA_ANNOTATED_ID_RE.test(item.id) ||
+      ESA_ANNOTATED_TITLE_RE.test(normTitle)
+    ) {
+      if (stats) stats.nonWallpaper++;
+      continue;
+    }
+
+    if (
+      isBannedTitle(normTitle, isPortrait, query, {
         mediaProfile: resolvedProfile,
         allowSketchy: payload.allowSketchy,
         strictAi,
       })
     ) {
       if (stats) {
-        if (strictAi && AI_TAG_PATTERNS.test(item.title)) stats.aiBlocked++;
+        if (strictAi && AI_TAG_PATTERNS.test(normTitle)) stats.aiBlocked++;
         else stats.nonWallpaper++;
       }
       continue;
+    }
+
+    // Deduplicate identical normalized titles across webb + hubble feeds (preferring webb, which runs first)
+    if (item.agency === "webb" || item.agency === "hubble") {
+      const normTitleKey = normTitle.toLowerCase().replace(/\s+/g, " ").trim();
+      if (seenWebbHubbleTitles.has(normTitleKey)) {
+        continue;
+      }
+      seenWebbHubbleTitles.add(normTitleKey);
     }
 
     const imgUrl = `${item.imageBase}/large/${encodeURIComponent(item.id)}.jpg`;
@@ -4047,6 +4738,7 @@ type BlenderRawTag = string | { id?: number; name?: string; slug?: string };
 
 interface BlenderTopicSummary {
   id?: number;
+  category_id?: number;
   title?: string;
   slug?: string;
   image_url?: string | null;
@@ -4078,6 +4770,7 @@ interface BlenderTopicPost {
 
 interface BlenderTopicDetail {
   id?: number;
+  category_id?: number;
   title?: string;
   slug?: string;
   image_url?: string | null;
@@ -4152,6 +4845,49 @@ function parseBlenderFileSizeBytes(infoStr: string): number | undefined {
   return Math.round(val * 1024);
 }
 
+const BLENDER_BREAKDOWN_IMAGE_RE =
+  /\b(?:wireframe|wire|clay|solid|matcap|ao|ambient[\s_-]*occlusion|viewport|screenshot|screen[\s_-]*shot|nodes?|node[\s_-]*tree|shader|uv[\s_-]*map|uvs?|3view|turnaround|turntable|phases?|breakdown|wip|process|compo|passes?|ref(?:erence)?|topology|retopo)\b/i;
+
+function normalizeBlenderLabel(raw: string): string {
+  if (!raw) return "";
+  let text = raw;
+  try {
+    text = decodeURIComponent(text);
+  } catch {
+    // keep raw if malformed percent encoding
+  }
+  return stripHtml(decodeBasicXmlEntities(text))
+    .replace(/\.(?:jpe?g|png|webp|gif|bmp|tiff?)$/i, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_\-./]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractBlenderFilename(rawUrl: string): string {
+  try {
+    const pathname = new URL(rawUrl).pathname;
+    const base = pathname.slice(pathname.lastIndexOf("/") + 1);
+    return base;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function extractBlenderUploadStem(rawUrl: string): string {
+  const base = extractBlenderFilename(rawUrl);
+  return base
+    .replace(/_2_\d+x\d+(?=\.[^.]+$)/i, "")
+    .replace(/\.[^.]+$/, "")
+    .toLowerCase();
+}
+
+function isBlenderBreakdownLabel(raw: string): boolean {
+  const normalized = normalizeBlenderLabel(raw);
+  if (!normalized) return false;
+  return BLENDER_BREAKDOWN_IMAGE_RE.test(normalized);
+}
+
 function extractBlenderLightboxImages(cookedHtml: string): BlenderLightboxImage[] {
   if (!cookedHtml) return [];
   const out: BlenderLightboxImage[] = [];
@@ -4168,6 +4904,20 @@ function extractBlenderLightboxImages(cookedHtml: string): BlenderLightboxImage[
     const rawHref = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? "") : "";
     const origUrl = normalizeBlenderUrl(rawHref);
     if (!origUrl || !origUrl.includes("/uploads/") || !isAllowedProxyUrl(origUrl).ok) {
+      continue;
+    }
+
+    // Reject breakdown / wireframe / clay / viewport / node-tree / reference images via title, alt, or filename
+    const titleMatch = /\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const anchorTitle = titleMatch ? (titleMatch[1] ?? titleMatch[2] ?? "") : "";
+    const altMatch = /<img\b[^>]*\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(inner);
+    const imgAlt = altMatch ? (altMatch[1] ?? altMatch[2] ?? "") : "";
+    const urlFilename = extractBlenderFilename(origUrl);
+    if (
+      isBlenderBreakdownLabel(anchorTitle) ||
+      isBlenderBreakdownLabel(imgAlt) ||
+      isBlenderBreakdownLabel(urlFilename)
+    ) {
       continue;
     }
 
@@ -4279,11 +5029,14 @@ export async function collectBlenderArtistsCandidates(
   const cleanedQ = customQ ? buildRelaxedQueries(customQ)[0] ?? customQ : "";
   const isBroadOrEmpty = !cleanedQ || BLENDER_BROAD_QUERY_RE.test(cleanedQ);
 
-  let topics: BlenderTopicSummary[] = [];
+  const topicEntries: Array<{ topic: BlenderTopicSummary; fromSearch: boolean }> = [];
   let searchError: unknown = null;
 
   if (isBroadOrEmpty) {
-    topics = await fetchBlenderTopTopics(page - 1, signal);
+    const topTopics = await fetchBlenderTopTopics(page - 1, signal);
+    for (const t of topTopics) {
+      topicEntries.push({ topic: t, fromSearch: false });
+    }
   } else {
     try {
       const searchUrl = `https://blenderartists.org/search.json?q=${encodeURIComponent(
@@ -4293,16 +5046,19 @@ export async function collectBlenderArtistsCandidates(
         timeoutMs: Math.min(7_500, PROVIDER_TIMEOUT_MS),
         signal,
       });
-      topics = Array.isArray(res?.topics)
+      const searchTopics = Array.isArray(res?.topics)
         ? res.topics
         : Array.isArray(res?.topic_list?.topics)
           ? res.topic_list.topics
           : [];
+      for (const t of searchTopics) {
+        topicEntries.push({ topic: t, fromSearch: true });
+      }
     } catch (err) {
       searchError = err;
     }
 
-    if (topics.length < 3 && !signal?.aborted) {
+    if (topicEntries.length < 3 && !signal?.aborted) {
       try {
         const topTopics = await fetchBlenderTopTopics(page - 1, signal);
         const queryTokens = cleanedQ
@@ -4319,7 +5075,11 @@ export async function collectBlenderArtistsCandidates(
               t !== "render" &&
               t !== "renders",
           );
-        const existingIds = new Set(topics.map((t) => t.id).filter((id): id is number => typeof id === "number"));
+        const existingIds = new Set(
+          topicEntries
+            .map((e) => e.topic.id)
+            .filter((id): id is number => typeof id === "number"),
+        );
         const filteredTop =
           queryTokens.length > 0
             ? topTopics.filter((t) => {
@@ -4330,35 +5090,36 @@ export async function collectBlenderArtistsCandidates(
         for (const t of filteredTop) {
           if (typeof t.id === "number" && !existingIds.has(t.id)) {
             existingIds.add(t.id);
-            topics.push(t);
+            topicEntries.push({ topic: t, fromSearch: false });
           }
         }
       } catch (err) {
-        if (topics.length === 0 && searchError) {
+        if (topicEntries.length === 0 && searchError) {
           throw searchError;
         }
-        if (topics.length === 0) {
+        if (topicEntries.length === 0) {
           throw err;
         }
       }
     }
   }
 
-  const dedupedTopics: BlenderTopicSummary[] = [];
+  const dedupedTopics: Array<{ topic: BlenderTopicSummary; fromSearch: boolean }> = [];
   const seenIds = new Set<number>();
-  for (const t of topics) {
-    const tid = Number(t.id ?? 0);
+  for (const entry of topicEntries) {
+    const tid = Number(entry.topic.id ?? 0);
     if (!Number.isInteger(tid) || tid <= 0 || seenIds.has(tid)) continue;
     seenIds.add(tid);
-    dedupedTopics.push(t);
+    dedupedTopics.push(entry);
     if (dedupedTopics.length >= 10) break;
   }
 
   const minW = isPortrait ? aspect.minWidth : Math.min(aspect.minWidth, 2560);
   const minH = isPortrait ? aspect.minHeight : Math.min(aspect.minHeight, 1440);
 
-  const resolved = await mapWithConcurrency(dedupedTopics, 4, async (topic, idx) => {
+  const resolved = await mapWithConcurrency(dedupedTopics, 4, async (entry, idx) => {
     if (signal?.aborted) return null;
+    const { topic, fromSearch } = entry;
     const topicId = Number(topic.id);
     if (stats) stats.totalScanned++;
 
@@ -4382,6 +5143,12 @@ export async function collectBlenderArtistsCandidates(
 
     const detail = await fetchBlenderTopicDetail(topicId, signal);
     if (!detail) return null;
+
+    // On search.json results, strictly require Finished Projects (category_id === 18)
+    if (fromSearch && detail.category_id !== 18) {
+      if (stats) stats.nonWallpaper++;
+      return null;
+    }
 
     const firstPost = detail.post_stream?.posts?.[0];
     if (!firstPost?.cooked) return null;
@@ -4412,19 +5179,42 @@ export async function collectBlenderArtistsCandidates(
     }
 
     const images = extractBlenderLightboxImages(firstPost.cooked);
-    let bestImg: BlenderLightboxImage | null = null;
-    let bestArea = 0;
+    // Consider only the first 3 non-square-thumbnail, non-breakdown images in post 1
+    // and select the hero render (preferring detail.image_url if valid, else first matching bounds)
+    const heroCandidates = images
+      .filter((img) => Math.abs(img.width / Math.max(1, img.height) - 1) > 0.06)
+      .slice(0, 3);
 
-    for (const img of images) {
-      if (img.width < minW || img.height < minH) continue;
+    const meetsBounds = (img: BlenderLightboxImage): boolean => {
+      if (img.width < minW || img.height < minH) return false;
       const ratio = img.width / Math.max(1, img.height);
-      if (ratio < aspect.minRatio || ratio > aspect.maxRatio) continue;
-      if (img.fileSize && img.fileSize > Math.min(28_000_000, MAX_IMAGE_BYTES)) continue;
-      const area = img.width * img.height;
-      if (area > bestArea) {
-        bestArea = area;
-        bestImg = img;
+      if (ratio < aspect.minRatio || ratio > aspect.maxRatio) return false;
+      if (img.fileSize && img.fileSize > Math.min(28_000_000, MAX_IMAGE_BYTES)) return false;
+      return true;
+    };
+
+    const topicThumb = normalizeBlenderUrl(detail.image_url ?? topic.image_url);
+    const topicThumbIsBreakdown =
+      topicThumb.length > 0 && isBlenderBreakdownLabel(extractBlenderFilename(topicThumb));
+    const topicThumbStem = topicThumb ? extractBlenderUploadStem(topicThumb) : "";
+
+    let bestImg: BlenderLightboxImage | null = null;
+    if (topicThumb && !topicThumbIsBreakdown) {
+      const matchedHero = heroCandidates.find(
+        (img) =>
+          meetsBounds(img) &&
+          (img.url === topicThumb ||
+            img.thumbUrl === topicThumb ||
+            (topicThumbStem.length >= 6 &&
+              (extractBlenderUploadStem(img.url) === topicThumbStem ||
+                extractBlenderUploadStem(img.thumbUrl) === topicThumbStem))),
+      );
+      if (matchedHero) {
+        bestImg = matchedHero;
       }
+    }
+    if (!bestImg) {
+      bestImg = heroCandidates.find(meetsBounds) ?? null;
     }
 
     if (!bestImg) {
@@ -4432,11 +5222,10 @@ export async function collectBlenderArtistsCandidates(
       return null;
     }
 
-    const topicThumb = normalizeBlenderUrl(detail.image_url ?? topic.image_url);
     const thumbUrl =
       bestImg.thumbUrl !== bestImg.url
         ? bestImg.thumbUrl
-        : topicThumb && isAllowedProxyUrl(topicThumb).ok
+        : topicThumb && !topicThumbIsBreakdown && isAllowedProxyUrl(topicThumb).ok
           ? topicThumb
           : bestImg.url;
 
@@ -4889,7 +5678,13 @@ export async function collectFlickrCandidates(
         mediaProfile: resolvedProfile,
         allowSketchy: payload.allowSketchy,
         strictAi,
-      })
+      }) ||
+      (tagsStr.length > 0 &&
+        isBannedTitle(tagsStr, isPortrait, query, {
+          mediaProfile: resolvedProfile,
+          allowSketchy: payload.allowSketchy,
+          strictAi,
+        }))
     ) {
       if (stats) stats.nonWallpaper++;
       continue;
@@ -5935,16 +6730,20 @@ export async function discoverWallpapers(
       return (b[0]?.preScore ?? 0) - (a[0]?.preScore ?? 0);
     });
 
-    // Server-side crop-invariant perceptual deduplication on compact (~15 KB) thumbnails
+    // Server-side crop-invariant perceptual deduplication & visual curation on compact (~15 KB) thumbnails
     // (runs outside Vitest mocks; caches dual dHashes in-process + Edge CDN at 0 FOT cost).
     if (process.env.NODE_ENV !== "test" && !process.env.VITEST && buckets.length > 0) {
       const previewSlice = interleaveRoundRobin(buckets, {
         limit: Math.min(60, limit + 12),
       });
-      if (previewSlice.length > 1) {
-        const deduped = await enrichAndDeduplicateCandidates(previewSlice, {
+      if (previewSlice.length > 0) {
+        const enrichOpts = {
           userAgent: getWallroomUserAgent(),
-        });
+          tone: payload.tone,
+          mediaProfile: effectiveResolvedProfile,
+          stats: filteredStats,
+        };
+        const deduped = await enrichAndDeduplicateCandidates(previewSlice, enrichOpts);
         const keptByUid = new Map<string, DiscoveryCandidate>(
           deduped.map((c) => [c.uid, c]),
         );
