@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Aperture,
   ArrowLeft,
@@ -20,6 +21,7 @@ import {
   Palette,
   Shuffle,
   SlidersHorizontal,
+  Smartphone,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -799,7 +801,13 @@ export function DiscoveryNav({
               </button>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div
+            className={
+              isMobile
+                ? "grid grid-cols-8 gap-1.5"
+                : "flex flex-wrap items-center gap-2"
+            }
+          >
             {CURATED_COLOR_SWATCHES.map((swatch) => {
               const active =
                 colorOverride.toLowerCase() === swatch.hex.toLowerCase();
@@ -812,7 +820,7 @@ export function DiscoveryNav({
                   title={swatch.label}
                   onClick={() => onChangeColor(active ? "" : swatch.hex)}
                   className={`wr-press flex items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 ${
-                    isMobile ? "h-10 w-10" : "h-7 w-7"
+                    isMobile ? "h-10 w-full" : "h-7 w-7"
                   }`}
                 >
                   <span
@@ -844,8 +852,8 @@ export function DiscoveryNav({
               id={isMobile ? "wr-source-mobile" : "wr-source-desktop"}
               value={sourceFilter}
               onChange={(e) => onChangeSource(e.target.value as ProviderId | "all")}
-              className={`wr-glass-pill w-full cursor-pointer appearance-none rounded-[10px] pl-3 pr-9 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-visible)] focus:border-[var(--accent-brass)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/75 ${
-                isMobile ? "h-[44px]" : "h-9"
+              className={`wr-glass-pill w-full cursor-pointer appearance-none rounded-[10px] pl-3 pr-9 font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-visible)] focus:border-[var(--accent-brass)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/75 ${
+                isMobile ? "h-[44px] text-[16px]" : "h-9 text-[12.5px]"
               }`}
             >
               {SOURCE_OPTIONS.map((opt) => (
@@ -1119,13 +1127,17 @@ export function DiscoveryNav({
                   onClick={() =>
                     setOpenMenu((prev) => (prev === "display" ? null : "display"))
                   }
-                  className={`wr-press wr-press-sm inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] sm:h-[33px] sm:px-3 sm:text-[12.5px] ${
+                  className={`wr-press wr-press-sm inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full text-[12px] sm:h-[33px] sm:w-auto sm:px-3 sm:text-[12.5px] ${
                     openMenu === "display"
                       ? "wr-glass-active-pill text-[var(--ink-primary)]"
                       : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.65} />
+                  {aspectRatio === "9:19.5" ? (
+                    <Smartphone className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                  ) : (
+                    <Monitor className="h-3.5 w-3.5 shrink-0" strokeWidth={1.65} />
+                  )}
                   <span className="hidden md:inline">Display</span>
                   <span className="font-mono-tabular hidden text-[11px] text-[var(--ink-muted)] sm:inline">
                     {displaySummary}
@@ -1142,7 +1154,7 @@ export function DiscoveryNav({
                   <div
                     role="dialog"
                     aria-label="Display settings"
-                    className="wr-popover-enter wr-glass-dock absolute top-full right-0 z-40 mt-2 hidden w-[296px] rounded-[15px] p-4 shadow-[var(--popover-shadow)] sm:block"
+                    className="wr-popover-enter wr-sheet-surface absolute top-full right-0 z-40 mt-2 hidden w-[296px] rounded-[15px] p-4 sm:block"
                   >
                     {renderDisplayPanelBody(false)}
                   </div>
@@ -1160,7 +1172,7 @@ export function DiscoveryNav({
                   onClick={() =>
                     setOpenMenu((prev) => (prev === "filters" ? null : "filters"))
                   }
-                  className={`wr-press wr-press-sm relative inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] sm:h-[33px] sm:px-3 sm:text-[12.5px] ${
+                  className={`wr-press wr-press-sm relative inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full text-[12px] sm:h-[33px] sm:w-auto sm:px-3 sm:text-[12.5px] ${
                     openMenu === "filters"
                       ? "wr-glass-active-pill text-[var(--ink-primary)]"
                       : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1174,7 +1186,7 @@ export function DiscoveryNav({
                   {hasNonDefaultFilters && (
                     <span
                       aria-label="Active filters"
-                      className="h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)] shadow-[0_0_7px_var(--accent-brass)]"
+                      className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent-brass)] shadow-[0_0_7px_var(--accent-brass)] sm:static"
                     />
                   )}
                 </button>
@@ -1184,7 +1196,7 @@ export function DiscoveryNav({
                   <div
                     role="dialog"
                     aria-label="Gallery filters"
-                    className="wr-popover-enter wr-glass-dock absolute top-full right-0 z-40 mt-2 hidden w-[334px] rounded-[15px] p-4 shadow-[var(--popover-shadow)] sm:block"
+                    className="wr-popover-enter wr-sheet-surface absolute top-full right-0 z-40 mt-2 hidden w-[334px] rounded-[15px] p-4 sm:block"
                   >
                     {renderFiltersPanelBody(false)}
                   </div>
@@ -1199,7 +1211,7 @@ export function DiscoveryNav({
                 aria-label="Shuffle fresh wallpapers"
                 aria-busy={shuffling || undefined}
                 title="Shuffle fresh wallpapers (R)"
-                className="wr-press wr-press-sm wr-glass-active-pill group inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-brass)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 disabled:cursor-wait disabled:opacity-60 sm:h-[33px] sm:w-auto sm:px-3.5"
+                className="wr-press wr-press-sm wr-glass-active-pill group inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-brass)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 disabled:cursor-wait disabled:opacity-60 sm:h-[33px] sm:w-auto sm:px-3.5"
               >
                 <span
                   className={`inline-flex shrink-0 ${
@@ -1303,7 +1315,7 @@ export function DiscoveryNav({
             </div>
 
             {statusIndicator && (
-              <div className="flex shrink-0 items-center gap-2 pl-0.5">
+              <div className="hidden shrink-0 items-center gap-2 pl-0.5 sm:flex">
                 {statusIndicator}
               </div>
             )}
@@ -1415,44 +1427,47 @@ export function DiscoveryNav({
         </div>
       </div>
 
-      {/* Mobile Native-Feeling Bottom Sheets (< 640px) with 44px Tap Targets */}
-      {openMenu && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label={
-            openMenu === "display" ? "Display settings" : "Gallery filters"
-          }
-        >
+      {/* Mobile Native-Feeling Bottom Sheets (< 640px) — Portaled to body above TopBar & MobileBottomNav */}
+      {openMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-[4px]"
-            onClick={() => setOpenMenu(null)}
-          />
-          <div className="wr-popover-enter wr-glass-dock relative max-h-[82vh] w-full overflow-y-auto rounded-t-[18px] border-x-0 border-b-0 px-4 pt-3 pb-7 shadow-[var(--popover-shadow)]">
+            className="fixed inset-0 z-[60] flex items-end sm:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              openMenu === "display" ? "Display settings" : "Gallery filters"
+            }
+          >
             <div
-              aria-hidden="true"
-              className="mx-auto mb-3 h-1 w-9 rounded-full bg-[var(--border-visible)]"
+              className="absolute inset-0 bg-black/65 backdrop-blur-[6px]"
+              onClick={() => setOpenMenu(null)}
             />
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-serif text-[18px] font-normal text-[var(--ink-primary)]">
-                {openMenu === "display" ? "Display" : "Filters"}
-              </h2>
-              <button
-                type="button"
-                aria-label="Close panel"
-                onClick={() => setOpenMenu(null)}
-                className="wr-press wr-press-sm flex h-10 w-10 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            <div className="wr-popover-enter wr-sheet-surface relative max-h-[84dvh] w-full overflow-y-auto rounded-t-[20px] border-x-0 border-b-0 px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+              <div
+                aria-hidden="true"
+                className="mx-auto mb-3 h-1 w-9 rounded-full bg-[var(--border-visible)]"
+              />
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="font-serif text-[19px] font-normal text-[var(--ink-primary)]">
+                  {openMenu === "display" ? "Display" : "Filters"}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close panel"
+                  onClick={() => setOpenMenu(null)}
+                  className="wr-press wr-press-sm wr-glass-pill flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {openMenu === "display"
+                ? renderDisplayPanelBody(true)
+                : renderFiltersPanelBody(true)}
             </div>
-            {openMenu === "display"
-              ? renderDisplayPanelBody(true)
-              : renderFiltersPanelBody(true)}
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 }

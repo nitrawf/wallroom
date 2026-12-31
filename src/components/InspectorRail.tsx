@@ -847,10 +847,12 @@ export function InspectorRail({
   return (
     <aside
       aria-label="Wallpaper Studio Controls"
-      className="wr-lightbox-rail flex w-full shrink-0 flex-col border-t border-[var(--border-subtle)] text-[var(--ink-primary)] lg:h-full lg:w-[360px] lg:overflow-hidden lg:border-t-0 lg:border-l"
+      className={`wr-lightbox-rail w-full flex-col overflow-hidden border-t border-[var(--border-subtle)] text-[var(--ink-primary)] lg:flex lg:h-full lg:w-[360px] lg:flex-none lg:border-t-0 lg:border-l ${
+        activeItem ? "flex min-h-0 flex-1" : "hidden"
+      }`}
     >
       {/* 1. COMPACT STUDIO HEADER + 2-TAB SEGMENTED SWITCHER */}
-      <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 pt-3.5 pb-3">
+      <div className="shrink-0 border-b border-[var(--border-subtle)] px-3.5 pt-2.5 pb-2.5 sm:px-4 sm:pt-3.5 sm:pb-3">
         <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
@@ -1365,7 +1367,7 @@ export function InspectorRail({
                     value={pasteText}
                     onChange={(e) => setPasteText(e.target.value)}
                     placeholder="#1e1e2e, #89b4fa, #cba6f7, #f5c2e7…"
-                    className="font-mono-tabular w-full resize-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent-brass)] focus:outline-none"
+                    className="font-mono-tabular w-full resize-none rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[16px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:border-[var(--accent-brass)] focus:outline-none sm:text-[11px]"
                   />
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
@@ -1398,8 +1400,8 @@ export function InspectorRail({
         )}
       </div>
 
-      {/* 3. ALWAYS-PINNED BOTTOM EXPORT DOCK */}
-      <div className="sticky bottom-0 z-20 shrink-0 space-y-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] px-4 pt-3 pb-3.5 backdrop-blur-xl lg:static">
+      {/* 3. ALWAYS-PINNED BOTTOM EXPORT DOCK (Solid opaque surface so scrolling controls never bleed behind) */}
+      <div className="z-20 shrink-0 space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 pt-2.5 pb-2.5 sm:space-y-2.5 sm:px-4 sm:pt-3 sm:pb-3.5">
         <div
           aria-disabled={!activeItem || undefined}
           className={`space-y-2.5 transition-opacity ${

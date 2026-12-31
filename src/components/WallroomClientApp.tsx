@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Undo2, X } from "lucide-react";
+import { Bookmark, Compass, Sliders, Undo2, X } from "lucide-react";
 import {
   CuratorView,
   type CuratorDiscoveryRouteSnapshot,
@@ -1803,7 +1803,13 @@ export function WallroomClientApp() {
 
       {/* Flagship Darkroom Studio */}
       {activeTab === "darkroom" && (
-        <main className="flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row lg:overflow-hidden">
+        <main
+          className={
+            activeItem
+              ? "flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row"
+              : "flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto bg-[var(--bg-canvas)] text-[var(--ink-primary)] lg:flex-row lg:overflow-hidden"
+          }
+        >
           <LightTableCanvas
             items={visibleItems}
             activeItem={activeItem}
@@ -1851,6 +1857,103 @@ export function WallroomClientApp() {
         </main>
       )}
 
+      {/* Thumb-Zone Mobile Bottom Navigation (< 640px) — docked in flex shell so it never overlaps content */}
+      <nav
+        aria-label="Mobile navigation"
+        className="wr-mobile-nav z-30 shrink-0 px-3 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:hidden"
+      >
+        <div className="mx-auto grid max-w-[440px] grid-cols-3 gap-1">
+          <button
+            type="button"
+            onClick={() => navigateToAppTab("curate", "push")}
+            aria-current={activeTab === "curate" ? "page" : undefined}
+            className={`wr-press relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 py-1 text-[11px] transition-colors ${
+              activeTab === "curate"
+                ? "bg-[var(--bg-chip)] font-medium text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            {activeTab === "curate" && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0 inset-x-5 h-[2px] rounded-full bg-[var(--accent-brass)] shadow-[0_0_8px_var(--accent-brass)]"
+              />
+            )}
+            <Compass
+              className={`h-[18px] w-[18px] ${
+                activeTab === "curate" ? "text-[var(--accent-brass)]" : ""
+              }`}
+              strokeWidth={activeTab === "curate" ? 2 : 1.7}
+            />
+            <span>Discover</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateToAppTab("saved", "push")}
+            aria-current={activeTab === "saved" ? "page" : undefined}
+            className={`wr-press relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 py-1 text-[11px] transition-colors ${
+              activeTab === "saved"
+                ? "bg-[var(--bg-chip)] font-medium text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            {activeTab === "saved" && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0 inset-x-5 h-[2px] rounded-full bg-[var(--accent-brass)] shadow-[0_0_8px_var(--accent-brass)]"
+              />
+            )}
+            <span className="relative inline-flex">
+              <Bookmark
+                className={`h-[18px] w-[18px] ${
+                  activeTab === "saved" ? "text-[var(--accent-brass)]" : ""
+                }`}
+                strokeWidth={activeTab === "saved" ? 2 : 1.7}
+              />
+              {pins.length > 0 && (
+                <span className="font-mono-tabular absolute -top-1 -right-2.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[var(--accent-brass)] px-1 text-[9.5px] leading-none font-semibold text-[#0B0B0E]">
+                  {pins.length > 99 ? "99+" : pins.length}
+                </span>
+              )}
+            </span>
+            <span>Saved</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateToAppTab("darkroom", "push")}
+            aria-current={activeTab === "darkroom" ? "page" : undefined}
+            className={`wr-press relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 py-1 text-[11px] transition-colors ${
+              activeTab === "darkroom"
+                ? "bg-[var(--bg-chip)] font-medium text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            {activeTab === "darkroom" && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0 inset-x-5 h-[2px] rounded-full bg-[var(--accent-brass)] shadow-[0_0_8px_var(--accent-brass)]"
+              />
+            )}
+            <span className="relative inline-flex">
+              <Sliders
+                className={`h-[18px] w-[18px] ${
+                  activeTab === "darkroom" ? "text-[var(--accent-brass)]" : ""
+                }`}
+                strokeWidth={activeTab === "darkroom" ? 2 : 1.7}
+              />
+              {visibleItems.length > 0 && (
+                <span className="font-mono-tabular absolute -top-1 -right-2.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[var(--accent-brass)] px-1 text-[9.5px] leading-none font-semibold text-[#0B0B0E]">
+                  {visibleItems.length}
+                </span>
+              )}
+            </span>
+            <span>Darkroom</span>
+          </button>
+        </div>
+      </nav>
+
       {/* Scrutable "What Wallroom Learned" Inspector Drawer */}
       <LearningInspectorDrawer
         open={learningDrawerOpen}
@@ -1862,13 +1965,13 @@ export function WallroomClientApp() {
         onNotify={(msg) => showToast(msg)}
       />
 
-      {/* Calm Adaptive Toast with Optional Reason Chips & Undo */}
+      {/* Calm Adaptive Toast — Dynamic-Island top banner on mobile (never blocks nav, stage, or export), bottom on sm+ */}
       {toast && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-3">
+        <div className="pointer-events-none fixed inset-x-0 top-[max(0.5rem,env(safe-area-inset-top))] z-[70] flex justify-center px-3 sm:top-auto sm:bottom-5 sm:z-50">
           <div
             key={toast.id}
             role="status"
-            className="wr-popover-enter wr-glass-dock pointer-events-auto flex max-w-[94vw] flex-wrap items-center gap-2 rounded-[14px] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)] shadow-[var(--popover-shadow)]"
+            className="wr-popover-enter wr-sheet-surface pointer-events-auto flex max-w-[94vw] flex-wrap items-center gap-2 rounded-[14px] px-3.5 py-2 text-[12.5px] text-[var(--ink-primary)]"
           >
             <span className="text-[var(--ink-primary)]">{toast.message}</span>
             {toast.reasonUpgrades && (

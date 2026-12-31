@@ -61,6 +61,9 @@
   --dock-bg-scrolled: rgba(12, 12, 16, 0.86);
   --dock-border: rgba(255, 255, 255, 0.10);
   --dock-border-scrolled: rgba(255, 255, 255, 0.15);
+  --sheet-bg: rgba(19, 19, 24, 0.96);
+  --sheet-border: rgba(255, 255, 255, 0.12);
+  --mobile-nav-bg: rgba(14, 14, 18, 0.94);
   --dock-shadow:
     0 12px 36px -10px rgba(0, 0, 0, 0.56),
     0 2px 10px -2px rgba(0, 0, 0, 0.38),
@@ -228,6 +231,9 @@
   --dock-bg-scrolled: rgba(255, 254, 251, 0.90);
   --dock-border: rgba(28, 24, 19, 0.095);
   --dock-border-scrolled: rgba(28, 24, 19, 0.145);
+  --sheet-bg: rgba(253, 251, 247, 0.97);
+  --sheet-border: rgba(28, 24, 19, 0.11);
+  --mobile-nav-bg: rgba(252, 250, 246, 0.95);
   --dock-shadow:
     0 12px 34px -12px rgba(28, 24, 19, 0.12),
     0 2px 8px -2px rgba(28, 24, 19, 0.06),
@@ -345,6 +351,7 @@
 
   body {
     overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   :where(button, a, select, summary, [role="button"], [role="tab"], [role="switch"]):focus-visible {
@@ -495,6 +502,23 @@
     -webkit-backdrop-filter: blur(18px) saturate(1.5);
     backdrop-filter: blur(18px) saturate(1.5);
     box-shadow: var(--glass-active-shadow);
+  }
+
+  /* High-legibility opaque-frosted surface for mobile sheets, search panels, and popovers */
+  .wr-sheet-surface {
+    background: var(--sheet-bg);
+    border: 1px solid var(--sheet-border);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    backdrop-filter: blur(24px) saturate(1.4);
+    box-shadow: var(--popover-shadow);
+  }
+
+  /* Thumb-zone mobile bottom navigation bar */
+  .wr-mobile-nav {
+    background: var(--mobile-nav-bg);
+    border-top: 1px solid var(--border-subtle);
+    -webkit-backdrop-filter: blur(22px) saturate(1.45);
+    backdrop-filter: blur(22px) saturate(1.45);
   }
 }
 
@@ -1408,6 +1432,31 @@ input[type="range"].wr-studio-slider:focus-visible::-moz-range-thumb {
   box-shadow:
     0 0 0 2px var(--bg-surface),
     0 0 0 4px var(--accent-brass);
+}
+
+@media (pointer: coarse) {
+  input[type="range"].wr-studio-slider {
+    height: 32px;
+  }
+
+  input[type="range"].wr-studio-slider::-webkit-slider-runnable-track {
+    height: 5px;
+  }
+
+  input[type="range"].wr-studio-slider::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+    margin-top: -8.5px;
+  }
+
+  input[type="range"].wr-studio-slider::-moz-range-track {
+    height: 5px;
+  }
+
+  input[type="range"].wr-studio-slider::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

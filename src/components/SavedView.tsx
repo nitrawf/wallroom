@@ -689,7 +689,7 @@ function BoardAssignPopover({
             onChange={(e) => setNewBoardDraft(e.target.value)}
             placeholder="+ New board…"
             maxLength={48}
-            className="min-w-0 flex-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1 text-[11.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-visible)] focus:outline-none"
+            className="min-w-0 flex-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1 text-[16px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-visible)] focus:outline-none sm:text-[11.5px]"
           />
           <button
             type="submit"
@@ -1466,7 +1466,7 @@ export function SavedView({
                     onClick={onExportLibrary}
                     title="Export Saved & Boards JSON"
                     aria-label="Export Saved & Boards JSON"
-                    className="wr-glass-pill wr-press inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    className="wr-glass-pill wr-press inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
                   >
                     <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
                     <span className="hidden sm:inline">Export</span>
@@ -1477,7 +1477,7 @@ export function SavedView({
                     onClick={() => importInputRef.current?.click()}
                     title="Import Saved & Boards JSON"
                     aria-label="Import Saved & Boards JSON"
-                    className="wr-glass-pill wr-press inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    className="wr-glass-pill wr-press inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-full text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
                   >
                     <Upload className="h-3.5 w-3.5" strokeWidth={1.7} />
                     <span className="hidden sm:inline">Import</span>
@@ -1636,7 +1636,7 @@ export function SavedView({
                         setCreatingBoard(false);
                       }
                     }}
-                    className="wr-popover-enter wr-glass-dock flex flex-wrap items-center gap-2.5 rounded-[12px] px-3 py-2.5 sm:inline-flex"
+                    className="wr-popover-enter wr-sheet-surface flex flex-wrap items-center gap-2.5 rounded-[12px] px-3 py-2.5 sm:inline-flex"
                   >
                     <input
                       ref={newBoardInputRef}
@@ -1645,7 +1645,7 @@ export function SavedView({
                       onChange={(e) => setNewBoardName(e.target.value)}
                       placeholder="Board name…"
                       maxLength={48}
-                      className="min-w-[160px] flex-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-visible)] focus:outline-none sm:w-52 sm:flex-none"
+                      className="min-w-[160px] flex-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[16px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-visible)] focus:outline-none sm:w-52 sm:flex-none sm:text-[12.5px]"
                     />
 
                     <div
@@ -1713,7 +1713,7 @@ export function SavedView({
                       onChange={(e) => setEditBoardName(e.target.value)}
                       placeholder="Board name…"
                       maxLength={48}
-                      className="min-w-[160px] flex-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-visible)] focus:outline-none sm:w-52 sm:flex-none"
+                      className="min-w-[160px] flex-1 rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-2.5 py-1.5 text-[16px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--border-visible)] focus:outline-none sm:w-52 sm:flex-none sm:text-[12.5px]"
                     />
 
                     <div

@@ -525,6 +525,16 @@ export const WallpaperCard = React.memo(function WallpaperCard({
             </span>
           </div>
 
+          {/* Mobile subtle saved indicator (< 640px) so touch users spot bookmarked art at a glance */}
+          {isPinned && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-2.5 right-2.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/58 text-[#E8C998] shadow-[0_6px_18px_rgba(0,0,0,0.45)] ring-1 ring-[#D4B281]/40 backdrop-blur-md sm:hidden"
+            >
+              <Bookmark className="h-3.5 w-3.5" fill="currentColor" strokeWidth={1.75} />
+            </div>
+          )}
+
           {/* Floating Liquid-Glass Hover Action Dock (no muddy dark slab!) */}
           <div
             className="pointer-events-none absolute inset-x-2.5 bottom-2.5 z-10 hidden items-center justify-center sm:flex"

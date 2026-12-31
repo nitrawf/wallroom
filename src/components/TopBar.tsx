@@ -7,13 +7,12 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Clock,
   Fingerprint,
   Moon,
-  MoreHorizontal,
   Search,
-  Sliders,
   Sun,
   Upload,
   X,
@@ -231,7 +230,6 @@ export function TopBar({
   const desktopSearchContainerRef = useRef<HTMLDivElement>(null);
   const desktopInputRef = useRef<HTMLInputElement>(null);
   const mobileInputRef = useRef<HTMLInputElement>(null);
-  const mobileMenuRef = useRef<HTMLDivElement>(null);
   const modeTrackRef = useRef<HTMLElement>(null);
   const modeBtnRefs = useRef<Map<AppTab, HTMLButtonElement>>(new Map());
   const modeInitializedRef = useRef(false);
@@ -239,7 +237,6 @@ export function TopBar({
   const [draft, setDraft] = useState(searchQuery ?? "");
   const [desktopSheetOpen, setDesktopSheetOpen] = useState(false);
   const [internalMobileSearchOpen, setInternalMobileSearchOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [detectedScrolled, setDetectedScrolled] = useState(false);
   const [themeMode, setThemeMode] = useState<ThemeMode>("dark");
   const [modeIndicator, setModeIndicator] =
@@ -406,10 +403,6 @@ export function TopBar({
           desktopInputRef.current?.blur();
           return;
         }
-        if (mobileMenuOpen) {
-          setMobileMenuOpen(false);
-          return;
-        }
         return;
       }
 
@@ -444,31 +437,23 @@ export function TopBar({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [desktopSheetOpen, mobileMenuOpen, mobileSearchOpen, setMobileSearchOpen]);
+  }, [desktopSheetOpen, mobileSearchOpen, setMobileSearchOpen]);
 
-  // Close desktop search sheet & mobile menu on outside pointerdown (works on touch & iOS Safari)
+  // Close desktop search sheet on outside pointerdown (works on touch & iOS Safari)
   useEffect(() => {
-    if (!desktopSheetOpen && !mobileMenuOpen) return;
+    if (!desktopSheetOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const node = e.target as Node;
       if (
-        desktopSheetOpen &&
         desktopSearchContainerRef.current &&
         !desktopSearchContainerRef.current.contains(node)
       ) {
         setDesktopSheetOpen(false);
       }
-      if (
-        mobileMenuOpen &&
-        mobileMenuRef.current &&
-        !mobileMenuRef.current.contains(node)
-      ) {
-        setMobileMenuOpen(false);
-      }
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [desktopSheetOpen, mobileMenuOpen]);
+  }, [desktopSheetOpen]);
 
   // Focus mobile search input when mobile sheet opens
   useEffect(() => {
@@ -556,7 +541,6 @@ export function TopBar({
     if (!isMobileSearchControlled) {
       setInternalMobileSearchOpen(false);
     }
-    setMobileMenuOpen(false);
     if (onResetHome) {
       onResetHome();
     } else {
@@ -607,7 +591,13 @@ export function TopBar({
         <span className="block text-[11px] font-medium tracking-[0.05em] text-[var(--ink-muted)] uppercase">
           Color
         </span>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div
+          className={
+            compact
+              ? "grid grid-cols-8 gap-1.5"
+              : "flex flex-wrap items-center gap-2.5"
+          }
+        >
           {CURATED_COLOR_SWATCHES.map((swatch) => (
             <button
               key={swatch.hex}
@@ -615,10 +605,14 @@ export function TopBar({
               onClick={() => handleSelectColor(swatch.hex)}
               aria-label={`Browse ${swatch.label} wallpapers`}
               title={swatch.label}
-              className="group relative flex h-7 w-7 items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80"
+              className={`group relative flex items-center justify-center rounded-full transition-transform duration-150 hover:scale-125 active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 ${
+                compact ? "h-10 w-full" : "h-7 w-7"
+              }`}
             >
               <span
-                className="h-5 w-5 rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.22)] ring-1 ring-inset ring-[var(--border-visible)] transition-shadow group-hover:ring-[var(--ink-primary)]/50"
+                className={`rounded-full shadow-[inset_0_1px_1px_rgba(255,255,255,0.22)] ring-1 ring-inset ring-[var(--border-visible)] transition-shadow group-hover:ring-[var(--ink-primary)]/50 ${
+                  compact ? "h-6 w-6" : "h-5 w-5"
+                }`}
                 style={{ backgroundColor: swatch.hex }}
               />
             </button>
@@ -758,7 +752,7 @@ export function TopBar({
               {desktopSheetOpen && (
                 <div
                   aria-label="Search suggestions"
-                  className="wr-popover-enter wr-glass-dock absolute top-full left-1/2 z-50 mt-2.5 w-[390px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[16px] p-4 shadow-[var(--popover-shadow)] lg:w-[430px]"
+                  className="wr-popover-enter wr-sheet-surface absolute top-full left-1/2 z-50 mt-2.5 w-[390px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[16px] p-4 lg:w-[430px]"
                 >
                   {renderSearchSheetBody(false)}
                 </div>
@@ -783,45 +777,37 @@ export function TopBar({
               />
 
               {activeTab === "darkroom" && (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label="Import local wallpaper files"
-                  title="Import local wallpaper files (or Ctrl+V to paste)"
-                  className="wr-press wr-press-sm wr-glass-pill hidden h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:inline-flex lg:px-3"
-                >
-                  <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
-                  <span className="hidden lg:inline">Import</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="Import local wallpaper files"
+                    title="Import local wallpaper files"
+                    className="wr-press wr-press-sm wr-glass-pill flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:hidden"
+                  >
+                    <Upload className="h-[16px] w-[16px] shrink-0" strokeWidth={1.7} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="Import local wallpaper files"
+                    title="Import local wallpaper files (or Ctrl+V to paste)"
+                    className="wr-press wr-press-sm wr-glass-pill hidden h-8 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:inline-flex lg:px-3"
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                    <span className="hidden lg:inline">Import</span>
+                  </button>
+                </>
               )}
 
-              {/* Mobile search trigger (< 640px) */}
+              {/* Mobile search trigger (< 640px) — generous 36px touch target */}
               <button
                 type="button"
                 onClick={() => setMobileSearchOpen(true)}
                 aria-label="Search wallpapers"
-                className="wr-press wr-press-sm wr-glass-pill flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:hidden"
+                className="wr-press wr-press-sm wr-glass-pill flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] sm:hidden"
               >
-                <Search className="h-[15px] w-[15px]" strokeWidth={1.75} />
-              </button>
-
-              {/* Mobile compact Saved pill (< 640px) */}
-              <button
-                type="button"
-                onClick={() => onTabChange("saved")}
-                aria-current={activeTab === "saved" ? "page" : undefined}
-                className={`wr-press inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium sm:hidden ${
-                  activeTab === "saved"
-                    ? "wr-glass-active-pill text-[var(--ink-primary)]"
-                    : "wr-glass-pill text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <span>Saved</span>
-                {pinnedCount > 0 && (
-                  <span className="font-mono-tabular text-[11px] font-normal text-[var(--ink-muted)]">
-                    {pinnedCount}
-                  </span>
-                )}
+                <Search className="h-[16px] w-[16px]" strokeWidth={1.75} />
               </button>
 
               {/* Desktop (sm+): Recessed Glass Segmented Mode Switcher with Measured Sliding Pill */}
@@ -921,9 +907,9 @@ export function TopBar({
                   onClick={onOpenLearningInspector}
                   aria-label="Your Taste & Curation"
                   title="Your Taste — locally learned preferences"
-                  className="wr-press wr-press-sm wr-glass-pill relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:h-[34px] sm:w-[34px]"
+                  className="wr-press wr-press-sm wr-glass-pill relative flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:h-[34px] sm:w-[34px]"
                 >
-                  <Fingerprint className="h-[15px] w-[15px]" strokeWidth={1.65} />
+                  <Fingerprint className="h-[16px] w-[16px] sm:h-[15px] sm:w-[15px]" strokeWidth={1.65} />
                   {feedbackCount > 0 && (
                     <span
                       aria-hidden="true"
@@ -937,12 +923,12 @@ export function TopBar({
                   onClick={handleToggleTheme}
                   aria-label={themeToggleLabel}
                   title={themeToggleLabel}
-                  className="wr-press wr-press-sm wr-glass-pill relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:h-[34px] sm:w-[34px]"
+                  className="wr-press wr-press-sm wr-glass-pill relative flex h-9 w-9 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brass)]/80 sm:h-[34px] sm:w-[34px]"
                 >
                   <span className="relative flex h-4 w-4 items-center justify-center">
                     <Sun
                       aria-hidden="true"
-                      className={`absolute h-[15px] w-[15px] transition-[transform,rotate,scale,opacity] duration-300 ease-out ${
+                      className={`absolute h-[16px] w-[16px] transition-[transform,rotate,scale,opacity] duration-300 ease-out sm:h-[15px] sm:w-[15px] ${
                         themeMode === "dark"
                           ? "rotate-0 scale-100 opacity-100"
                           : "rotate-90 scale-50 opacity-0"
@@ -951,7 +937,7 @@ export function TopBar({
                     />
                     <Moon
                       aria-hidden="true"
-                      className={`absolute h-[15px] w-[15px] transition-[transform,rotate,scale,opacity] duration-300 ease-out ${
+                      className={`absolute h-[16px] w-[16px] transition-[transform,rotate,scale,opacity] duration-300 ease-out sm:h-[15px] sm:w-[15px] ${
                         themeMode === "light"
                           ? "rotate-0 scale-100 opacity-100"
                           : "-rotate-90 scale-50 opacity-0"
@@ -961,143 +947,79 @@ export function TopBar({
                   </span>
                 </button>
               </div>
-
-              {/* Mobile Overflow Menu (< 640px) for Discover / Darkroom / Import */}
-              <div ref={mobileMenuRef} className="relative sm:hidden">
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen((v) => !v)}
-                  aria-label="More views"
-                  aria-expanded={mobileMenuOpen}
-                  className="wr-press wr-press-sm wr-glass-pill flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                >
-                  <MoreHorizontal className="h-[17px] w-[17px]" strokeWidth={1.7} />
-                </button>
-
-                {mobileMenuOpen && (
-                  <div className="wr-popover-enter wr-glass-dock absolute top-full right-0 z-50 mt-2 w-44 rounded-[14px] p-1.5 shadow-[var(--popover-shadow)]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        onTabChange("curate");
-                      }}
-                      className={`wr-press flex w-full items-center justify-between rounded-[9px] px-3 py-2 text-left text-[13px] ${
-                        activeTab === "curate"
-                          ? "bg-[var(--bg-chip)] font-medium text-[var(--ink-primary)]"
-                          : "text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <span>Discover</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        onTabChange("darkroom");
-                      }}
-                      className={`wr-press flex w-full items-center justify-between rounded-[9px] px-3 py-2 text-left text-[13px] ${
-                        activeTab === "darkroom"
-                          ? "bg-[var(--bg-chip)] font-medium text-[var(--ink-primary)]"
-                          : "text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <Sliders className="h-3.5 w-3.5" strokeWidth={1.65} />
-                        Darkroom
-                      </span>
-                      {studioCount > 0 && (
-                        <span className="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-                          {studioCount}
-                        </span>
-                      )}
-                    </button>
-                    {activeTab === "darkroom" && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMobileMenuOpen(false);
-                          fileInputRef.current?.click();
-                        }}
-                        className="wr-press flex w-full items-center gap-2 rounded-[9px] px-3 py-2 text-left text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-chip)] hover:text-[var(--ink-primary)]"
-                      >
-                        <Upload className="h-3.5 w-3.5" strokeWidth={1.65} />
-                        <span>Import local file</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
             </div>
           </div>
         </div>
       </header>
 
-      {/* Mobile Full-Width Top Search Sheet (< 640px) */}
-      {mobileSearchOpen && (
-        <div
-          className="fixed inset-0 z-50 sm:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Search wallpapers"
-        >
+      {/* Mobile Full-Width Top Search Sheet (< 640px) — Portaled to body so it layers above TopBar & MobileBottomNav */}
+      {mobileSearchOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-[4px]"
-            onClick={() => setMobileSearchOpen(false)}
-          />
-          <div className="wr-popover-enter wr-glass-dock relative max-h-[85dvh] overflow-y-auto rounded-b-[18px] border-x-0 border-t-0 px-4 pt-3 pb-5 shadow-[var(--popover-shadow)]">
-            <form
-              role="search"
-              onSubmit={(e) => {
-                e.preventDefault();
-                submitQuery(draft);
-              }}
-              className="mb-4 flex items-center gap-2.5"
-            >
-              <div className="wr-gemini-focus flex h-11 flex-1 items-center gap-2 rounded-full border border-[var(--border-visible)] bg-[var(--bg-recessed)] px-3.5 transition-[border-color,box-shadow] duration-200">
-                <Search
-                  className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-                  strokeWidth={1.75}
-                />
-                <input
-                  ref={mobileInputRef}
-                  type="text"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Search moods, artists, colors…"
-                  aria-label="Search wallpapers"
-                  className="w-full min-w-0 bg-transparent text-[14px] text-[var(--ink-primary)] caret-[var(--accent-brass)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-                />
-                {draft && (
-                  <button
-                    type="button"
-                    aria-label="Clear search"
-                    onClick={() => {
-                      setDraft("");
-                      if (searchQuery) {
-                        onSearchSubmit?.("");
-                      }
-                      mobileInputRef.current?.focus();
-                    }}
-                    className="wr-press wr-press-sm flex h-7 w-7 items-center justify-center rounded-full text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setMobileSearchOpen(false)}
-                className="wr-press h-11 shrink-0 px-2 text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+            className="fixed inset-0 z-[60] sm:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search wallpapers"
+          >
+            <div
+              className="absolute inset-0 bg-black/65 backdrop-blur-[6px]"
+              onClick={() => setMobileSearchOpen(false)}
+            />
+            <div className="wr-popover-enter wr-sheet-surface relative max-h-[85dvh] overflow-y-auto rounded-b-[20px] border-x-0 border-t-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-5">
+              <form
+                role="search"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitQuery(draft);
+                }}
+                className="mb-4 flex items-center gap-2.5"
               >
-                Cancel
-              </button>
-            </form>
+                <div className="wr-gemini-focus flex h-11 flex-1 items-center gap-2 rounded-full border border-[var(--border-visible)] bg-[var(--bg-recessed)] px-3.5 transition-[border-color,box-shadow] duration-200">
+                  <Search
+                    className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+                    strokeWidth={1.75}
+                  />
+                  <input
+                    ref={mobileInputRef}
+                    type="text"
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    placeholder="Search moods, artists, colors…"
+                    aria-label="Search wallpapers"
+                    className="w-full min-w-0 bg-transparent text-[16px] text-[var(--ink-primary)] caret-[var(--accent-brass)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                  />
+                  {draft && (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => {
+                        setDraft("");
+                        if (searchQuery) {
+                          onSearchSubmit?.("");
+                        }
+                        mobileInputRef.current?.focus();
+                      }}
+                      className="wr-press wr-press-sm flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileSearchOpen(false)}
+                  className="wr-press h-11 shrink-0 px-2 text-[14px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  Cancel
+                </button>
+              </form>
 
-            {renderSearchSheetBody(true)}
-          </div>
-        </div>
-      )}
+              {renderSearchSheetBody(true)}
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

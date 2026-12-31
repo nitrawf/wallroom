@@ -1407,16 +1407,44 @@ export function WallpaperLightbox({
           }
         }}
       >
-        {/* Dedicated Non-Overlapping Top Stage Bar (Ambient, OS Preview, 1:1, Close) */}
+        {/* Dedicated Non-Overlapping Top Stage Bar (Mobile Prev/Next + Ambient, OS Preview, 1:1, Share, Close) */}
         <div
-          className={`z-20 flex w-full shrink-0 flex-nowrap items-center justify-end gap-1.5 px-3 pt-3 pb-1 transition-opacity duration-500 sm:gap-2 sm:px-5 sm:pt-4 ${controlsFadeClass}`}
+          className={`z-20 flex w-full shrink-0 flex-nowrap items-center justify-between gap-1.5 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-1 transition-opacity duration-500 sm:justify-end sm:gap-2 sm:px-5 sm:pt-4 ${controlsFadeClass}`}
         >
+          {/* Mobile-only compact Prev / Next buttons (keeps artwork 100% unobstructed on phones) */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+            {!zoom100 && (hasPrev || hasNext) && (
+              <>
+                <button
+                  type="button"
+                  disabled={!hasPrev}
+                  onClick={onPrev}
+                  aria-label="Previous wallpaper"
+                  className="wr-press flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md disabled:opacity-30"
+                >
+                  <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasNext}
+                  onClick={onNext}
+                  aria-label="Next wallpaper"
+                  className="wr-press flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md disabled:opacity-30"
+                >
+                  <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="flex min-w-0 flex-nowrap items-center justify-end gap-1.5 sm:gap-2">
           {/* Ambient Mode Toggle */}
           <button
             type="button"
             aria-pressed={ambientEnabled}
+            aria-label={ambientEnabled ? "Ambient mode on" : "Ambient mode off"}
             onClick={toggleAmbient}
-            className={`wr-press flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md sm:px-3 ${
+            className={`wr-press flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md sm:h-8 sm:w-auto sm:px-3 ${
               ambientEnabled && !zoom100
                 ? "border-[#D4B281]/55 bg-[#161412]/88 text-[#F4F1EC] shadow-[0_0_16px_rgba(212,178,129,0.20)] hover:border-[#D4B281]/80 hover:bg-[#161412]/95"
                 : ambientEnabled && zoom100
@@ -1437,7 +1465,7 @@ export function WallpaperLightbox({
               }`}
               strokeWidth={1.7}
             />
-            <span>Ambient</span>
+            <span className="hidden sm:inline">Ambient</span>
           </button>
 
           {/* OS Preview Trigger */}
@@ -1487,7 +1515,7 @@ export function WallpaperLightbox({
               setMockupOn(false);
               setZoom100((v) => !v);
             }}
-            className={`wr-press font-mono-tabular flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md sm:px-3 ${
+            className={`wr-press font-mono-tabular flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium backdrop-blur-md sm:h-8 sm:px-3 ${
               zoom100
                 ? "border-[#F4F1EC] bg-[#F4F1EC] text-[#0D0D10]"
                 : "border-white/15 bg-[#11100F]/80 text-[#F4F1EC] hover:border-white/30 hover:bg-[#11100F]/95"
@@ -1510,7 +1538,7 @@ export function WallpaperLightbox({
             onClick={() => void handleCopyShareLink()}
             aria-label={linkCopied ? "Link copied" : "Copy shareable link"}
             title={linkCopied ? "Link copied!" : "Copy shareable link"}
-            className={`wr-press flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md sm:w-auto sm:px-2.5 ${
+            className={`wr-press flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-full border text-[11px] font-medium backdrop-blur-md sm:h-8 sm:w-auto sm:px-2.5 ${
               linkCopied
                 ? "border-[var(--ok)]/55 bg-[#11100F]/92 text-[var(--ok)]"
                 : "border-white/15 bg-[#11100F]/80 text-[#F4F1EC]/85 hover:border-white/30 hover:bg-[#11100F]/95 hover:text-[#F4F1EC]"
@@ -1532,20 +1560,21 @@ export function WallpaperLightbox({
             onClick={onClose}
             aria-label="Close preview"
             title="Close (Esc)"
-            className="wr-press flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95"
+            className="wr-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:h-8 sm:w-8"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
+          </div>
         </div>
 
-        {/* Prev / Next Navigation */}
+        {/* Desktop Prev / Next Navigation (hidden on <640px where swipe & top-bar arrows keep artwork unobstructed) */}
         {hasPrev && !zoom100 && (
           <button
             type="button"
             onClick={onPrev}
             aria-label="Previous wallpaper"
             title="Previous (K)"
-            className={`wr-press absolute top-1/2 left-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:left-4 ${controlsFadeClass}`}
+            className={`wr-press absolute top-1/2 left-4 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:flex ${controlsFadeClass}`}
           >
             <ChevronLeft className="h-5 w-5" strokeWidth={1.6} />
           </button>
@@ -1556,7 +1585,7 @@ export function WallpaperLightbox({
             onClick={onNext}
             aria-label="Next wallpaper"
             title="Next (J)"
-            className={`wr-press absolute top-1/2 right-3 z-20 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:right-4 ${controlsFadeClass}`}
+            className={`wr-press absolute top-1/2 right-4 z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-[#11100F]/80 text-[#F4F1EC] backdrop-blur-md hover:border-white/30 hover:bg-[#11100F]/95 sm:flex ${controlsFadeClass}`}
           >
             <ChevronRight className="h-5 w-5" strokeWidth={1.6} />
           </button>
@@ -1734,10 +1763,15 @@ export function WallpaperLightbox({
       {/* Frosted Translucent Glass Inspector Rail (340px desktop / bottom sheet mobile) */}
       <aside
         data-ambient={ambientVisible ? "true" : "false"}
-        className="wr-lightbox-rail relative z-20 flex max-h-[50vh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto rounded-t-[16px] border-t p-5 text-[var(--ink-primary)] lg:max-h-none lg:w-[340px] lg:rounded-none lg:border-t-0 lg:border-l lg:p-6"
+        className="wr-lightbox-rail relative z-20 flex max-h-[52dvh] w-full shrink-0 flex-col justify-between gap-6 overflow-y-auto rounded-t-[20px] border-t px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-[var(--ink-primary)] sm:px-5 sm:pt-4 lg:max-h-none lg:w-[340px] lg:rounded-none lg:border-t-0 lg:border-l lg:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="space-y-5">
+        <div className="space-y-4 sm:space-y-5">
+          {/* Mobile bottom-sheet pull handle */}
+          <div
+            aria-hidden="true"
+            className="mx-auto -mt-0.5 mb-1 h-1 w-9 rounded-full bg-[var(--border-visible)] lg:hidden"
+          />
           {/* Title, Mono Specs & Quiet Artist/License Credit */}
           <div className="space-y-1.5">
             <h2 className="font-serif text-[22px] leading-[1.2] font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
@@ -1765,7 +1799,7 @@ export function WallpaperLightbox({
                 type="button"
                 disabled={downloading}
                 onClick={() => onDownload(item, getZoomDwellMs())}
-                className="wr-cta-shine wr-press flex flex-1 items-center justify-center gap-2 rounded-l-[5px] bg-[var(--cta-bg)] px-4 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] hover:opacity-90 disabled:opacity-50"
+                className="wr-cta-shine wr-press flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-l-[8px] bg-[var(--cta-bg)] px-4 py-2.5 text-[13px] font-medium text-[var(--cta-ink)] hover:opacity-90 disabled:opacity-50 sm:min-h-0 sm:rounded-l-[5px]"
               >
                 {downloading ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1783,14 +1817,14 @@ export function WallpaperLightbox({
                   setNotForMeOpen(false);
                   setCropMenuOpen((v) => !v);
                 }}
-                className="wr-press-sm flex items-center justify-center rounded-r-[5px] border-l border-[var(--cta-ink)]/20 bg-[var(--cta-bg)] px-3 text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                className="wr-press-sm flex min-h-[44px] items-center justify-center rounded-r-[8px] border-l border-[var(--cta-ink)]/20 bg-[var(--cta-bg)] px-3.5 text-[var(--cta-ink)] transition-opacity hover:opacity-90 disabled:opacity-50 sm:min-h-0 sm:rounded-r-[5px] sm:px-3"
                 title="Download cropped to screen ratio"
               >
                 <Crop className="h-4 w-4" strokeWidth={1.75} />
               </button>
 
               {cropMenuOpen && (
-                <div className="wr-popover-enter absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[var(--popover-shadow)]">
+                <div className="wr-popover-enter wr-sheet-surface absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[10px] p-1.5">
                   <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                     Crop to Screen
                   </div>
@@ -1823,7 +1857,7 @@ export function WallpaperLightbox({
               <button
                 type="button"
                 onClick={() => onTogglePin(item, getZoomDwellMs())}
-                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-2 text-[12px] font-medium ${
+                className={`wr-press flex min-h-[42px] items-center justify-center gap-1.5 rounded-[8px] border px-2.5 py-2 text-[12.5px] font-medium sm:min-h-0 sm:rounded-[5px] sm:text-[12px] ${
                   isPinned
                     ? "border-[var(--accent-brass)]/45 bg-[var(--accent-brass-dim)] text-[var(--accent-brass)]"
                     : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
@@ -1847,7 +1881,7 @@ export function WallpaperLightbox({
                 onClick={() => {
                   onOpenInDarkroom(item);
                 }}
-                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
+                className="wr-press flex min-h-[42px] items-center justify-center gap-1.5 rounded-[8px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-2 text-[12.5px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)] sm:min-h-0 sm:rounded-[5px] sm:text-[12px]"
                 title="Edit in Darkroom (E)"
               >
                 <Sliders className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
@@ -1859,7 +1893,7 @@ export function WallpaperLightbox({
                 onClick={() => {
                   onMoreLikeThis(item);
                 }}
-                className="wr-press flex items-center justify-center gap-1.5 rounded-[5px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-2 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
+                className="wr-press flex min-h-[42px] items-center justify-center gap-1.5 rounded-[8px] border border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] px-2.5 py-2 text-[12.5px] font-medium text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)] sm:min-h-0 sm:rounded-[5px] sm:text-[12px]"
                 title="Find visually similar wallpapers (F)"
               >
                 <Compass className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
@@ -1873,7 +1907,7 @@ export function WallpaperLightbox({
                   setCropMenuOpen(false);
                   setNotForMeOpen((v) => !v);
                 }}
-                className={`wr-press flex items-center justify-center gap-1.5 rounded-[5px] border px-2.5 py-2 text-[12px] font-medium ${
+                className={`wr-press flex min-h-[42px] items-center justify-center gap-1.5 rounded-[8px] border px-2.5 py-2 text-[12.5px] font-medium sm:min-h-0 sm:rounded-[5px] sm:text-[12px] ${
                   notForMeOpen
                     ? "border-[var(--lightbox-rail-control-border-hover)] bg-[var(--lightbox-rail-control-hover)] text-[var(--ink-primary)]"
                     : "border-[var(--lightbox-rail-control-border)] bg-[var(--lightbox-rail-control-bg)] text-[var(--ink-secondary)] hover:border-[var(--lightbox-rail-control-border-hover)] hover:bg-[var(--lightbox-rail-control-hover)] hover:text-[var(--ink-primary)]"
@@ -1885,7 +1919,7 @@ export function WallpaperLightbox({
               </button>
 
               {notForMeOpen && (
-                <div className="wr-popover-enter absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[6px] border border-[var(--border-visible)] bg-[var(--bg-surface)] p-1.5 shadow-[var(--popover-shadow)]">
+                <div className="wr-popover-enter wr-sheet-surface absolute top-full right-0 z-30 mt-1.5 w-52 rounded-[10px] p-1.5">
                   <div className="px-2.5 py-1 text-[10px] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                     Hide &amp; Tell Us Why
                   </div>

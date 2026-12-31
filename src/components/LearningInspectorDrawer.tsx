@@ -169,7 +169,7 @@ export function LearningInspectorDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-6 py-5">
+        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-4 sm:px-6 sm:py-5">
           <div className="space-y-1">
             <h2 className="font-serif text-[22px] leading-tight font-normal tracking-[-0.015em] text-[var(--ink-primary)]">
               Your Taste
@@ -182,14 +182,14 @@ export function LearningInspectorDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close Your Taste drawer"
-            className="wr-press flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+            className="wr-press flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)] sm:h-8 sm:w-8 sm:rounded-[5px]"
           >
             <X className="h-4 w-4" strokeWidth={1.65} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+        <div className="flex-1 space-y-6 overflow-y-auto px-4 py-5 sm:px-6">
           {summary && (
             <>
               {/* Overview & Pause Control */}
@@ -717,7 +717,7 @@ export function LearningInspectorDrawer({
         </div>
 
         {/* Footer Actions: Export & Clear */}
-        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-6 py-4">
+        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-recessed)] px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
           <button
             type="button"
             disabled={exporting}

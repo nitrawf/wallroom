@@ -618,7 +618,7 @@ export function LightTableCanvas({
 
       {/* Floating Liquid-Glass Top Stage Toolbar (Loaded State) */}
       {activeItem && (
-        <div className="relative z-30 flex w-full shrink-0 flex-col gap-2 px-3 pt-3 pb-1 sm:px-5 sm:pt-4">
+        <div className="relative z-30 flex w-full shrink-0 flex-col gap-1.5 px-3 pt-2 pb-1 sm:gap-2 sm:px-5 sm:pt-4">
           <div className="flex w-full min-w-0 items-center justify-between gap-2">
             {/* Left Stage Controls */}
             <div className="flex min-w-0 items-center gap-1.5">
@@ -703,7 +703,7 @@ export function LightTableCanvas({
                   <div
                     role="menu"
                     aria-label="Crop frame presets"
-                    className="wr-glass-dock wr-popover-enter absolute top-full left-0 z-40 mt-2 w-[212px] max-w-[calc(100vw-24px)] rounded-[16px] p-1.5 shadow-[var(--popover-shadow)]"
+                    className="wr-sheet-surface wr-popover-enter absolute top-full left-0 z-40 mt-2 w-[212px] max-w-[calc(100vw-24px)] rounded-[16px] p-1.5"
                   >
                     {STUDIO_CROP_PRESETS.map((preset) => {
                       const active = preset.id === cropPreset;
@@ -845,8 +845,8 @@ export function LightTableCanvas({
         ref={stageRef}
         className={`relative z-10 flex w-full items-center justify-center overflow-hidden ${
           activeItem
-            ? "h-[44dvh] min-h-[250px] max-h-[420px] shrink-0 lg:h-auto lg:min-h-[320px] lg:max-h-none lg:flex-1"
-            : "min-h-[380px] shrink-0 px-4 py-6 sm:px-8 sm:py-10 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+            ? "h-[28dvh] min-h-[175px] max-h-[240px] shrink-0 sm:h-[34dvh] sm:max-h-[300px] lg:h-auto lg:min-h-[320px] lg:max-h-none lg:flex-1"
+            : "min-h-full shrink-0 px-3.5 py-5 sm:px-8 sm:py-10 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
         }`}
       >
         {/* Case 1: Active Wallpaper Ready on Cinema Stage */}
@@ -1034,11 +1034,15 @@ export function LightTableCanvas({
 
               <p className="mt-2 max-w-[420px] text-[13px] leading-relaxed text-[var(--ink-secondary)]">
                 Refine tone, icon dim, lockscreen blur, OLED blacks, and exact
-                device crops locally in your browser — or press{" "}
-                <kbd className="font-mono-tabular rounded-[5px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--ink-primary)]">
-                  Ctrl+V
-                </kbd>{" "}
-                to paste.
+                device crops locally in your browser
+                <span className="hidden sm:inline">
+                  {" "}— or press{" "}
+                  <kbd className="font-mono-tabular rounded-[5px] border border-[var(--border-visible)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--ink-primary)]">
+                    Ctrl+V
+                  </kbd>{" "}
+                  to paste
+                </span>
+                .
               </p>
 
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -1269,7 +1273,7 @@ export function LightTableCanvas({
                       }}
                       aria-label={`Remove ${item.name} from studio`}
                       title="Remove from studio"
-                      className="wr-press-sm absolute -top-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-white/25 bg-black/80 text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                      className="wr-press-sm absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border border-white/25 bg-black/85 text-white opacity-90 shadow-sm transition-opacity sm:h-4.5 sm:w-4.5 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <X className="h-2.5 w-2.5" strokeWidth={2.2} />
                     </button>
